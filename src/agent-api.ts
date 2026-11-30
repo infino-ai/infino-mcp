@@ -126,6 +126,26 @@ export interface ColumnLookup {
   limit?: number;
 }
 
+/** Column entries a lookup lists when it names no `limit`, the service's own
+ * default. */
+export const DESCRIBE_COLUMNS_LIMIT = 40;
+
+/** Whether `err` is the service's 404 on a card or join route: the table has
+ * no card yet (it has not been optimized since it was created), or the
+ * service does not know it. The caller then answers from the regular API, as
+ * it would on an account without the agent routes. */
+export function noCard(err: unknown): boolean {
+  return err instanceof AgentApiError && err.status === 404;
+}
+
+/** A test of column names against a lookup's pattern, as the service reads
+ * it: the name matched whole, `*` for any run of characters, case ignored. */
+export function columnMatcher(pattern: string): (name: string) => boolean {
+  const literal = (part: string) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${pattern.split("*").map(literal).join(".*")}$`, "i");
+  return (name) => re.test(name);
+}
+
 type Fetch = typeof fetch;
 
 /** The agent-route client for one hosted database. */

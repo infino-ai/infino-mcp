@@ -39,7 +39,10 @@ import { errText as translate, guardSql } from "./guards.js";
 import {
   AgentApi,
   AgentApiError,
+  DESCRIBE_COLUMNS_LIMIT,
+  columnMatcher,
   hostedEndpoint,
+  noCard,
   searchedTextColumn,
   validationUnavailable,
 } from "./agent-api.js";
@@ -1173,7 +1176,8 @@ if (agentApi && agentTools) {
         "type, index role, rows with a value, distinct count, range and most frequent values. A wide table has " +
         "more columns than infino_describe_table usefully shows; call this with a column's name, or a family " +
         "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
-        "and the first 40 by rows with a value, or `limit` of them.",
+        "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
+        "its schema, names and types only, with `card: false`.",
       inputSchema: {
         table: z.string().min(1).describe("The table to describe."),
         pattern: z
@@ -1199,7 +1203,20 @@ if (agentApi && agentTools) {
         const matched = typeof record.matched === "number" ? record.matched : columns.length;
         return ok({ table, pattern, matched, listed: columns.length, columns });
       } catch (err) {
-        return fail(`describe_columns failed: ${agentErr(err)}`);
+        if (!noCard(err)) return fail(`describe_columns failed: ${agentErr(err)}`);
+      }
+      // No card for the table yet: answer from its schema, as infino_describe_table does.
+      try {
+        const matches = columnMatcher(pattern);
+        const all = db
+          .openTable(table)
+          .schema()
+          .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }))
+          .filter((c: { name: string }) => matches(c.name));
+        const columns = all.slice(0, limit ?? DESCRIBE_COLUMNS_LIMIT);
+        return ok({ table, pattern, matched: all.length, listed: columns.length, columns, card: false });
+      } catch (err) {
+        return fail(`describe_columns failed: ${errText(err)}`);
       }
     },
   );
@@ -1214,7 +1231,8 @@ if (agentApi && agentTools) {
         "column names: which columns hold each other's values, and through which expression where they meet " +
         "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
         "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
-        "writing a statement across tables.",
+        "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
+        "write the join from infino_describe_table, and infino_sql runs it as written.",
       inputSchema: {
         tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
       },
@@ -1223,7 +1241,16 @@ if (agentApi && agentTools) {
       try {
         return ok(await agentApi.joinKeys(tables));
       } catch (err) {
-        return fail(`join_keys failed: ${agentErr(err)}`);
+        if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);
+        // A table with no card yet has no keys found on its values: the join is
+        // written from the regular API's columns and infino_sql runs it unchecked.
+        return ok({
+          joins: [],
+          card: false,
+          note:
+            `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
+            "infino_sql runs it as written.",
+        });
       }
     },
   );
