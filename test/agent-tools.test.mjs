@@ -256,7 +256,10 @@ test("an account with the agent routes on gets the agent tools, and they reach t
 
 test("join_keys over a table with no card yet answers no keys, not an error", async () => {
   const { client } = await serve({ agent_apis: true });
-  const joined = await client.callTool({ name: "infino_join_keys", arguments: { tables: ["a", "uncarded"] } });
+  const joined = await client.callTool({
+    name: "infino_join_keys",
+    arguments: { tables: ["a", "uncarded"] },
+  });
   assert.ok(!joined.isError, joined.content[0].text);
   const body = JSON.parse(joined.content[0].text);
   assert.deepEqual(body.joins, []);
