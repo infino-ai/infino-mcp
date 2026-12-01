@@ -973,9 +973,20 @@ export class PlatformDb {
   /** `POST /v1/query_sql/{db}` with `{query, validate}`, sent once, on the
    * client's own budgets: a refusal is thrown as it came, never answered by
    * resending the statement plain as `querySqlChecked` does. For a caller
-   * that decides for itself what a refused check means. */
-  async querySqlValidated(sql: string, validate: NonNullable<ReadChecks["validate"]>): Promise<CheckedRows> {
-    return this.checkedRows(await this.postJson("query_sql", { query: sql, validate }, true), "query_sql");
+   * that decides for itself what a refused check means. With `rerank`, the
+   * rows are also ordered by the service's grader, and a service that
+   * offers no rerank is asked again without it (`withRerank`): the one
+   * resend this makes, and the check still travels on it. */
+  async querySqlValidated(
+    sql: string,
+    validate: ReadChecks["validate"],
+    rerank?: ReadChecks["rerank"],
+  ): Promise<CheckedRows> {
+    return this.withRerank({ validate, rerank }, (asked) =>
+      this.postJson("query_sql", { query: sql, ...readChecks(asked) }, true).then((exchange) =>
+        this.checkedRows(exchange, "query_sql"),
+      ),
+    );
   }
 
   /** `read` with `checks`, and, when the service refuses the `rerank`

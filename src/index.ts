@@ -118,7 +118,6 @@ const server = new McpServer(
 const ctx: ToolContext = { db, hosted: isHosted };
 
 registerCatalogTools(server, ctx);
-registerSearchTools(server, ctx);
 
 // --- Infino Cloud: the account's features, asked once at startup -------------
 //
@@ -139,6 +138,9 @@ if (agentApi) {
   }
 }
 
+// The search tools come second in the list; on an account with the agent
+// tools on, the hybrid search can also be run by the service.
+registerSearchTools(server, ctx, agentApi && agentTools ? agentApi : null);
 registerSqlTool(server, ctx, agentApi ? { api: agentApi, tools: agentTools } : null);
 registerDocumentTools(server, ctx);
 
