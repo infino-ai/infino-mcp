@@ -15,7 +15,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AgentApi, AgentApiError, hostedEndpoint } from "../dist/agent-api.js";
+import { AgentApi, AgentApiError, columnMatcher, hostedEndpoint, noCard } from "../dist/agent-api.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const AGENT_TOOLS = ["infino_describe_columns", "infino_join_keys", "infino_ask"];
@@ -83,6 +83,24 @@ test("describe_columns reads the card with the pattern and limit", async () => {
   assert.equal(url.searchParams.get("pattern"), "property_*");
   assert.equal(url.searchParams.get("limit"), "5");
   assert.equal(calls[0].init.method, "GET");
+});
+
+test("a column pattern matches whole names, * for any run, case ignored", () => {
+  const names = ["property_a", "Property_B", "monthly_total", "id", "a.b"];
+  const pick = (pattern) => names.filter(columnMatcher(pattern));
+  assert.deepEqual(pick("property_*"), ["property_a", "Property_B"]);
+  assert.deepEqual(pick("*monthly*"), ["monthly_total"]);
+  assert.deepEqual(pick("ID"), ["id"]);
+  assert.deepEqual(pick("*"), names);
+  assert.deepEqual(pick("a.b"), ["a.b"], "a dot is a dot, not any character");
+  assert.deepEqual(pick("prop"), [], "a name is matched whole");
+});
+
+test("only the service's 404 reads as no card; other failures stay failures", () => {
+  assert.equal(noCard(new AgentApiError("table_card", 404, "no lean card for table t")), true);
+  assert.equal(noCard(new AgentApiError("table_card", 500, "store unavailable")), false);
+  assert.equal(noCard(new AgentApiError("join_keys", 400, "fewer than two tables")), false);
+  assert.equal(noCard(new Error("network")), false);
 });
 
 test("join_keys posts the tables, and a refusal keeps the service's words", async () => {
@@ -155,6 +173,13 @@ async function standIn(features) {
         return send(200, { matched: 3, card: { schema: [{ name: "property_a" }, { name: "property_b" }] } });
       }
       if (req.url === "/v1/join_keys/catalog") {
+        if (body.includes("uncarded")) {
+          return send(404, {
+            error:
+              "no card for table uncarded in database catalog: the table has not been optimized " +
+              "since it was created, or does not exist",
+          });
+        }
         return send(200, { joins: [{ predicate: "a.id = b.a_id" }] });
       }
       if (req.url === "/v1/sub_agent/catalog") {
@@ -227,6 +252,20 @@ test("an account with the agent routes on gets the agent tools, and they reach t
     asked.every((r) => r.auth === "Bearer inf_test"),
     "every call carries the key",
   );
+});
+
+test("join_keys over a table with no card yet answers no keys, not an error", async () => {
+  const { client } = await serve({ agent_apis: true });
+  const joined = await client.callTool({
+    name: "infino_join_keys",
+    arguments: { tables: ["a", "uncarded"] },
+  });
+  assert.ok(!joined.isError, joined.content[0].text);
+  const body = JSON.parse(joined.content[0].text);
+  assert.deepEqual(body.joins, []);
+  assert.equal(body.card, false);
+  assert.match(body.note, /no card for table uncarded/);
+  assert.match(body.note, /infino_describe_table/);
 });
 
 for (const value of [undefined, "0", "no"]) {
