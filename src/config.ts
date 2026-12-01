@@ -20,6 +20,21 @@ import { errText as translate } from "./guards.js";
 //   - an https://<host>/<database> URI       → the hosted Infino Cloud service,
 //     authenticated with an API key (INFINO_API_KEY).
 
+/** How much of an Infino Cloud account a connection with the features on
+ * reaches (INFINO_MCP_SCOPE), widest first:
+ * - `account` (the default): the connected database, and any other database
+ *   of the account a call names in `database`, with infino_list_databases to
+ *   name them.
+ * - `database`: the connected database alone. No tool takes `database`, and
+ *   infino_list_databases is not offered.
+ * - `table`: the fixed table (INFINO_MCP_TABLE) of the connected database
+ *   alone. The Infino Cloud tools take neither `database` nor `table`, every
+ *   other tool refuses another table, infino_sql refuses a statement that
+ *   names one, and the tools that span tables are not offered.
+ * A narrower scope is added here, after the ones it narrows. */
+export const SCOPES = ["account", "database", "table"] as const;
+export type Scope = (typeof SCOPES)[number];
+
 export interface ServerConfig {
   /** What the server serves: a local path, an s3://|az:// bucket, or https://<host>/<database>. */
   uri: string;
@@ -29,6 +44,14 @@ export interface ServerConfig {
   apiKey: string | undefined;
   /** Whether infino_ask was asked for (INFINO_MCP_ASK). */
   askTool: boolean;
+  /** Whether infino_web_fetch was asked for (INFINO_MCP_WEB_FETCH). */
+  webFetchTool: boolean;
+  /** Whether the server offers nothing that changes data (INFINO_MCP_READ_ONLY). */
+  readOnly: boolean;
+  /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
+  scope: Scope;
+  /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
+  table: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
 }
@@ -116,6 +139,53 @@ export function readConfig(): ServerConfig {
   // when asked for, and only on an account with the agent tools on.
   const askTool = ["1", "true", "yes"].includes((process.env.INFINO_MCP_ASK ?? "").toLowerCase());
 
+  // infino_web_fetch has the service fetch an address the agent chooses, so it
+  // too is offered only when asked for, on an account with the agent tools on.
+  const webFetchTool = ["1", "true", "yes"].includes((process.env.INFINO_MCP_WEB_FETCH ?? "").toLowerCase());
+
+  // Read-only mode is an extra a host turns on when it embeds this server for
+  // someone who must not change the data: the tools that write are not
+  // offered, and infino_sql runs reads only. Off, nothing here holds a write
+  // back, on any kind of connection. It is a safety switch, so unlike the
+  // settings above a value it does not know stops the server: a typo read as
+  // off would serve writes to someone who was meant to have none.
+  const readOnlyNamed = (process.env.INFINO_MCP_READ_ONLY ?? "").trim().toLowerCase();
+  const readOnly = ["1", "true", "yes", "on"].includes(readOnlyNamed);
+  if (!readOnly && !["", "0", "false", "no", "off"].includes(readOnlyNamed)) {
+    console.error(
+      `INFINO_MCP_READ_ONLY=${readOnlyNamed} is not understood: set it to 1, true, yes or on for read-only ` +
+        "mode, to 0, false, no or off (or leave it unset) for none. The server did not start.",
+    );
+    process.exit(1);
+  }
+
+  // How much of the account the server reaches. Blank is the default, as for
+  // every setting a client may template in empty. A value that names no scope
+  // stops the server here, as one read-only mode does not know does: starting
+  // anyway could only mean falling back to the whole account, which is more
+  // than whoever set a scope meant to offer.
+  const scopeNamed = (process.env.INFINO_MCP_SCOPE ?? "").trim().toLowerCase() || "account";
+  if (!(SCOPES as readonly string[]).includes(scopeNamed)) {
+    console.error(
+      `INFINO_MCP_SCOPE=${scopeNamed} is not a scope: set it to one of ${SCOPES.join(", ")}, or leave it unset ` +
+        "for account. The server did not start.",
+    );
+    process.exit(1);
+  }
+  const scope = scopeNamed as Scope;
+
+  // The one table a host points the server at for its user. Blank is unset.
+  // The `table` scope holds the session to it, so that scope with no table
+  // named stops the server, as a value that names no scope does.
+  const table = process.env.INFINO_MCP_TABLE?.trim() || undefined;
+  if (scope === "table" && table === undefined) {
+    console.error(
+      "INFINO_MCP_SCOPE=table holds the server to one table and INFINO_MCP_TABLE names none: set " +
+        "INFINO_MCP_TABLE to the table, or choose another scope. The server did not start.",
+    );
+    process.exit(1);
+  }
+
   const connectOptions: ConnectOptions = {};
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
@@ -139,5 +209,5 @@ export function readConfig(): ServerConfig {
   }
   if (validate) connectOptions.validate = true;
 
-  return { uri, isHosted, apiKey, askTool, connectOptions };
+  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, table, connectOptions };
 }

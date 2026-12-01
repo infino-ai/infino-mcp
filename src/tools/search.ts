@@ -2,13 +2,35 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // Retrieval over one table: semantic, keyword and hybrid search, the unranked
-// token and exact filters, and the keyword count.
+// token and exact filters, and the keyword count. On an Infino Cloud account
+// with the agent tools on, a hybrid search given the question it serves is
+// run by the service, which orders the hits for that question.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { AgentApi } from "../agent-api.js";
 import { embed } from "../embedding.js";
-import { assertVectorWidth, inferTextColumn, inferVectorColumn } from "./columns.js";
-import { annotations, errTextFor, fail, ok, timed, type ToolContext } from "./context.js";
+import type { PlatformDb, RowRecord } from "../platform/client.js";
+import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
+import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } from "./columns.js";
+import {
+  agentErrFor,
+  annotations,
+  batched,
+  databaseArg,
+  errTextFor,
+  fail,
+  heldTable,
+  ok,
+  otherDatabase,
+  queryArgs,
+  reachesAccount,
+  tableArg,
+  tableOf,
+  timed,
+  type ToolContext,
+} from "./context.js";
+import { fixedSearchLead } from "./table-text.js";
 
 // Build the returned-column projection for a search hit. A caller-supplied
 // `columns` list is honored so clients can retrieve the fields they need
@@ -29,9 +51,164 @@ const SCORE_KIND = {
   hybrid: "reciprocal-rank fusion of keyword and semantic ranks: higher is better",
 } as const;
 
-export function registerSearchTools(server: McpServer, { db, hosted }: ToolContext): void {
+/** The sentence a tool that embeds a query gains on an Infino Cloud account
+ * with the features on, where the service may embed it instead. */
+const SERVICE_EMBEDS_NOTE =
+  " On Infino Cloud, the query for a table the service embedded is embedded by the service, with the " +
+  "model that filled the table, not by this server.";
+
+/** What the three ranked searches say of `queries`, in their descriptions
+ * and on the argument. */
+const SEVERAL_SEARCHES = " Several searches at once: pass `queries`.";
+const SEARCH_QUERIES_PARAM =
+  "Several queries in one call, run at the same time over the one table and sharing the other arguments; " +
+  "the result is then `results`, one search's result per query in the same order, each under its `query`, " +
+  "a failed one as its `error`. Use it in place of one call per query. With it, `query` is not read.";
+
+/** A keyword mode as the service's routes spell it. */
+const wireMode = (mode: "or" | "and" | undefined): "Or" | "And" => (mode === "and" ? "And" : "Or");
+
+// The card tier a table's shape is read from: the measured one, which every
+// optimized table has and which carries the index roles.
+const SHAPE_CARD_TIER = "lean";
+
+/** `agent` is the Infino Cloud client of an account with the agent tools on,
+ * or null on every other connection, where each tool is as it always was. */
+export function registerSearchTools(
+  server: McpServer,
+  ctx: ToolContext,
+  agent: AgentApi | null = null,
+): void {
+  const { db, hosted, data, scope, described } = ctx;
+  // Whether the session is held to the fixed table (the `table` scope).
+  const held = heldTable(ctx) !== undefined;
+  // `database` is offered, and said, only where the scope is the account.
+  const account = reachesAccount({ data, scope });
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
+  const agentErr = agentErrFor(hosted);
+  // The three ranked searches take several queries in one call (`queries`)
+  // on an account with the agent tools on.
+  const several = agent !== null;
+
+  // Each table's shape as the service describes it (its full-text column,
+  // the vector column the service fills), read on the first search that
+  // needs it. The read asks the service, once, whether it embeds a query
+  // for the table's vector column: a column this server's embedder filled
+  // is not one it does, and the search is then ranked by keywords alone
+  // rather than refused.
+  const shapes = new Map<string, Promise<TableShape>>();
+  const shapeOf = (table: string): Promise<TableShape> => {
+    let shape = shapes.get(table);
+    if (!shape) {
+      shape = resolveTableShape(agent!.rows, table, SHAPE_CARD_TIER, undefined, true);
+      shapes.set(table, shape);
+    }
+    return shape;
+  };
+
+  // A hybrid search the service runs, for a caller that gave the question it
+  // is answering: the service embeds the query with the model that filled
+  // the table's vector column, fuses that with BM25, and its grader orders a
+  // wider pool for the question, returning the first `k`. A table with no
+  // vector column the service fills is ranked by BM25 alone. Then, when the
+  // caller asked (`expand`), the rows the service's graph links to the hits.
+  // With `database`, another database of the account is searched, through
+  // its own client and its own remembered shape (DataPlane).
+  async function searchForQuestion(
+    api: AgentApi,
+    question: string,
+    args: {
+      table: string;
+      query: string;
+      k: number;
+      column?: string;
+      vectorColumn?: string;
+      columns?: string[];
+      expand?: boolean;
+      database?: string;
+    },
+  ) {
+    const { table, query, k, database } = args;
+    const rowsOf = database === undefined ? api.rows : data!.client(database);
+    try {
+      const shape =
+        database === undefined
+          ? await shapeOf(table)
+          : await data!.shape(database, table, { checkVector: true });
+      const textCol = args.column ?? shape.primaryText;
+      if (!textCol) {
+        return fail(`hybrid_search: no column of '${table}' is full-text indexed; pass 'column'.`);
+      }
+      const vecCol = args.vectorColumn ?? shape.vectorColumn;
+      const projection = searchProjection(args.columns, textCol);
+      const rerank = { question, k };
+      const t0 = performance.now();
+      const rows = vecCol
+        ? await rowsOf.hybridSearch(table, textCol, vecCol, query, k, projection, rerank)
+        : await rowsOf.bm25Search(table, textCol, query, k, projection, rerank);
+      const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
+      const ranking = vecCol ? "hybrid" : "keyword";
+      const connected = args.expand ? await api.connected(table, rows, { query }) : null;
+      return ok({
+        table,
+        ...(database === undefined ? {} : { database }),
+        query,
+        // A service that runs no grader returned the search's own order.
+        score_kind: rowsOf.reranksOnRead
+          ? `ordered by the service's grader for the question; score is the ${SCORE_KIND[ranking]}`
+          : SCORE_KIND[ranking],
+        ranking,
+        results: rows.slice(0, k),
+        ...(connected ? { connected } : {}),
+        took_ms: tookMs,
+      });
+    } catch (err) {
+      // A table dropped and made again is read afresh on the next search.
+      if (database === undefined) shapes.delete(table);
+      else data!.forget(database, table);
+      return fail(`hybrid_search failed: ${agentErr(err)}`);
+    }
+  }
+
+  // Who embeds a query for a table's vector column. On an Infino Cloud
+  // account with the features on, a column the service filled when it loaded
+  // the table is one the service embeds a query for too, with the model that
+  // filled it: a vector from this server's embedder is of another model and
+  // another width, and would rank against it meaninglessly. The service is
+  // asked once per column (DataPlane.serviceEmbeds). Everywhere else, and
+  // for a column this server filled, the query is embedded here.
+  const serviceEmbeds = (table: string, column: string): Promise<boolean> =>
+    data ? data.serviceEmbeds(undefined, table, column) : Promise.resolve(false);
+
+  // The vector column a search runs over when the caller names none: the
+  // table's vector column and, of several, the first the service embeds a
+  // query for, else the first.
+  async function vectorColumnOf(handle: SchemaHandle, table: string): Promise<string | undefined> {
+    const found = vectorColumns(handle);
+    if (found.length > 1) {
+      for (const column of found) if (await serviceEmbeds(table, column)) return column;
+    }
+    return found[0];
+  }
+
+  // A search the service runs because it embeds the query: the result the
+  // tool returns when the binding runs it, from the service's rows. A table
+  // the service refuses is asked about afresh on the next search.
+  async function searchOnService(
+    op: string,
+    head: { table: string; query: string; score_kind: string },
+    run: (rows: PlatformDb) => Promise<RowRecord[]>,
+  ) {
+    const t0 = performance.now();
+    try {
+      const results = await run(data!.client());
+      return ok({ ...head, results, took_ms: Math.round((performance.now() - t0) * 1000) / 1000 });
+    } catch (err) {
+      data!.forget(undefined, head.table);
+      return fail(`${op} failed: ${agentErr(err)}`);
+    }
+  }
 
   server.registerTool(
     "infino_semantic_search",
@@ -45,10 +222,12 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
         "columns you project ('columns'; the full text column by default). Optional 'filter' restricts the ranking to rows " +
         "whose keyword column matches a predicate first (a pushdown pre-filter, e.g. semantic search only within rows " +
         "tagged 'billing'). For exact terms use infino_keyword_search; when the query has both literal terms and an " +
-        "intent use infino_hybrid_search.",
+        "intent use infino_hybrid_search." +
+        (several ? SEVERAL_SEARCHES : "") +
+        (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
         table: z.string().describe("Table to search."),
-        query: z.string().describe("Query text; embedded and matched by vector similarity."),
+        ...queryArgs(several, "Query text; embedded and matched by vector similarity.", SEARCH_QUERIES_PARAM),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results."),
         column: z.string().optional().describe("Text column to return with each hit; inferred if omitted."),
         vectorColumn: z.string().optional().describe("Vector column to search; inferred if omitted."),
@@ -73,15 +252,26 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
           ),
       },
     },
-    async ({ table, query, k, column, vectorColumn, columns, filter }) => {
+    batched("semantic_search", async ({ table, query, k, column, vectorColumn, columns, filter }) => {
       try {
         const handle = db.openTable(table);
-        const vecCol = vectorColumn ?? inferVectorColumn(handle);
+        const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         if (!vecCol) return fail(`semantic_search: no vector column in '${table}' — pass 'vectorColumn'.`);
         const textCol = column ?? inferTextColumn(handle);
+        const projection = searchProjection(columns, textCol);
+        if (await serviceEmbeds(table, vecCol)) {
+          return await searchOnService(
+            "semantic_search",
+            { table, query, score_kind: SCORE_KIND.semantic },
+            (rows) =>
+              rows.vectorSearchText(table, vecCol, query, k, {
+                projection,
+                ...(filter ? { filter: { ...filter, mode: wireMode(filter.mode) } } : {}),
+              }),
+          );
+        }
         await assertVectorWidth(handle, table, vecCol);
         const vector = await embed(query);
-        const projection = searchProjection(columns, textCol);
         const { value: results, tookMs } = timed(() =>
           handle.vectorSearch(vecCol, vector, k, { projection, filter }),
         );
@@ -95,7 +285,7 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
       } catch (err) {
         return fail(`semantic_search failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 
   server.registerTool(
@@ -109,10 +299,11 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
         "tokens (and their stems) match, each with a relevance score (higher is better) plus the columns you project " +
         "('columns'; the full text column by default). Matches exact tokens, not synonyms or paraphrases. " +
         "Prefer this over SQL LIKE for known literal terms. For meaning-based search use infino_semantic_search; for " +
-        "both at once use infino_hybrid_search.",
+        "both at once use infino_hybrid_search." +
+        (several ? SEVERAL_SEARCHES : ""),
       inputSchema: {
         table: z.string().describe("Table to search."),
-        query: z.string().describe("Query terms, matched as literal tokens."),
+        ...queryArgs(several, "Query terms, matched as literal tokens.", SEARCH_QUERIES_PARAM),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results to return."),
         column: z
           .string()
@@ -130,7 +321,7 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
           ),
       },
     },
-    async ({ table, query, k, column, mode, columns }) => {
+    batched("keyword_search", async ({ table, query, k, column, mode, columns }) => {
       try {
         const handle = db.openTable(table);
         const col = column ?? inferTextColumn(handle);
@@ -151,7 +342,7 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
       } catch (err) {
         return fail(`keyword_search failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 
   server.registerTool(
@@ -160,16 +351,39 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
       title: "Hybrid (keyword + semantic) search",
       annotations: READ_ONLY,
       description:
-        "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
-        "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
-        "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
-        "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
-        "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only).",
+        // Opened with the fixed table's own columns where startup read them.
+        (described
+          ? fixedSearchLead(described)
+          : "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
+            "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
+            "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
+            "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
+            "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only).") +
+        (several ? SEVERAL_SEARCHES : "") +
+        (agent
+          ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
+            "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
+            "column the service fills, and a table without one is ranked by keywords alone (the result's `ranking` " +
+            "says which). " +
+            // Not in the `table` scope, where no other table's rows are reached.
+            (held
+              ? ""
+              : "With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
+                "the service's graph links to the hits, for one more request to the service, which may be metered. ") +
+            "Without `question` nothing changes."
+          : "") +
+        (agent && account
+          ? " With `question` and `database`, the service searches that database of the account instead of " +
+            "the connected one (infino_list_databases names them); `expand` does not go with `database`."
+          : "") +
+        (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
-        table: z.string().describe("Table to search."),
-        query: z
-          .string()
-          .describe("Query text; matched as keyword terms AND embedded for vector similarity."),
+        ...tableArg(ctx, z.string().describe("Table to search.")),
+        ...queryArgs(
+          several,
+          "Query text; matched as keyword terms AND embedded for vector similarity.",
+          SEARCH_QUERIES_PARAM,
+        ),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results."),
         column: z.string().optional().describe("Text column for the keyword half; inferred if omitted."),
         vectorColumn: z
@@ -188,15 +402,116 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
           .describe(
             "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
+        ...(agent
+          ? {
+              question: z
+                .string()
+                .optional()
+                .describe(
+                  "The question you are answering, in the words it was asked. With it, Infino Cloud runs the " +
+                    "search and its grader orders the hits for that question before they come back. The " +
+                    "keyword half then matches any query token, so it does not go with mode 'and'. Absent, the " +
+                    "search runs as it always has.",
+                ),
+            }
+          : {}),
+        ...(agent && !held
+          ? {
+              expand: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Only with `question`. true asks the service's graph for the rows of other tables and the " +
+                    "facts it links to the hits, returned as `connected` when it links any. It is one more " +
+                    "request to the service, which may be metered, and can add up to five seconds. Absent or " +
+                    "false, no such request is made.",
+                ),
+            }
+          : {}),
+        ...(agent && account
+          ? {
+              database: databaseArg(
+                "Only with `question`. Another database of the account to search instead of the connected " +
+                  "one, by the name infino_list_databases gives. Absent, the connected database.",
+              ),
+            }
+          : {}),
       },
     },
-    async ({ table, query, k, column, vectorColumn, mode, columns }) => {
+    batched("hybrid_search", async (args) => {
+      const {
+        table: named,
+        query,
+        k,
+        column,
+        vectorColumn,
+        mode,
+        columns,
+        question,
+        expand,
+        database,
+      } = args;
+      // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+      const table = tableOf(ctx)(named);
+      const asked = agent ? question?.trim() : undefined;
+      // Another database is searched by the service alone: the search without
+      // a question runs in the binding, which reaches the connected database.
+      const other = agent ? otherDatabase(data, database) : undefined;
+      if (other !== undefined && !asked) {
+        return fail(
+          "hybrid_search: 'database' goes with 'question', since only the search the service runs reaches " +
+            "another database; pass the question, or drop 'database'.",
+        );
+      }
+      if (other !== undefined && expand) {
+        return fail(
+          "hybrid_search: 'expand' reads the connected database's graph and does not go with 'database'; drop one.",
+        );
+      }
+      if (agent && expand && !asked) {
+        return fail("hybrid_search: 'expand' goes with 'question'; pass the question, or drop 'expand'.");
+      }
+      if (agent && asked) {
+        if (mode === "and") {
+          return fail(
+            "hybrid_search: with 'question' the keyword half matches any query token; " +
+              "drop mode 'and', or drop 'question' to search as before.",
+          );
+        }
+        return searchForQuestion(agent, asked, {
+          table,
+          query,
+          k,
+          column,
+          vectorColumn,
+          columns,
+          expand,
+          ...(other === undefined ? {} : { database: other }),
+        });
+      }
       try {
         const handle = db.openTable(table);
         const textCol = column ?? inferTextColumn(handle);
         if (!textCol) return fail(`hybrid_search: no text column in '${table}' — pass 'column'.`);
-        const vecCol = vectorColumn ?? inferVectorColumn(handle);
+        const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         if (!vecCol) return fail(`hybrid_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+        if (await serviceEmbeds(table, vecCol)) {
+          return await searchOnService(
+            "hybrid_search",
+            { table, query, score_kind: SCORE_KIND.hybrid },
+            (rows) =>
+              rows.hybridSearch(
+                table,
+                textCol,
+                vecCol,
+                query,
+                k,
+                searchProjection(columns, textCol),
+                undefined,
+                wireMode(mode),
+              ),
+          );
+        }
         await assertVectorWidth(handle, table, vecCol);
         const vector = await embed(query);
         const { value: results, tookMs } = timed(() =>
@@ -215,7 +530,7 @@ export function registerSearchTools(server: McpServer, { db, hosted }: ToolConte
       } catch (err) {
         return fail(`hybrid_search failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 
   server.registerTool(

@@ -21,10 +21,23 @@ export function inferTextColumn(table: SchemaHandle): string | undefined {
   return any?.name;
 }
 
-// The first list-typed column (the vector index lives on a FixedSizeList<float32>).
+// A vector column as the binding's schema prints its type: a fixed-size list
+// of floats, `FixedSizeList[384]<Float32>`. A `List<Utf8>` of tags or a
+// fixed-size list of integers is a list and not a vector.
+const VECTOR_TYPE = /^fixedsizelist\[\d+\]<float\d*>$/i;
+
+/** Every vector column of the table, in schema order. */
+export function vectorColumns(table: SchemaHandle): string[] {
+  return table
+    .schema()
+    .fields.filter((f) => VECTOR_TYPE.test(String(f.type)))
+    .map((f) => f.name);
+}
+
+// The first vector column (the vector index lives on a FixedSizeList<float32>),
+// or none: a list of anything else is never taken for one.
 export function inferVectorColumn(table: SchemaHandle): string | undefined {
-  const field = table.schema().fields.find((f) => String(f.type).toLowerCase().includes("list"));
-  return field?.name;
+  return vectorColumns(table)[0];
 }
 
 // Rows arrive as JSON objects keyed by column name. Before they reach the

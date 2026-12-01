@@ -63,6 +63,30 @@
           "description": "Set (1/true/yes) to offer infino_ask on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account.",
           "isRequired": false,
           "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_WEB_FETCH",
+          "description": "Set (1/true/yes) to offer infino_web_fetch on an Infino Cloud account with the agent tools on. It lets the agent have the service fetch any public web address.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_READ_ONLY",
+          "description": "Set (1/true/yes/on) to offer nothing that changes data: the write tools are not listed and infino_sql runs reads only. Applies to local, bucket and Infino Cloud connections.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_SCOPE",
+          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database; table holds every call to the table INFINO_MCP_TABLE names.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_TABLE",
+          "description": "The one table of the connected database the server is for, on an Infino Cloud account with the agent tools on: the Infino Cloud tools read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions are written from its columns and card.",
+          "isRequired": false,
+          "format": "string"
         }
       ]
     }

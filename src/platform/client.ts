@@ -34,6 +34,11 @@ const PAST_DEADLINE = "no answer before this client's deadline";
 /** Milliseconds per second, named so the unit conversions read as such. */
 const MS_PER_SEC = 1000;
 
+/** Wall clock for one file's `PUT` to its upload session: an hour, so a
+ * multi-gigabyte file on a slow link completes, while a connection that
+ * hangs does not hold a hydrate forever. */
+const UPLOAD_TIMEOUT_MS = 60 * 60 * MS_PER_SEC;
+
 /** The status the service answers a read whose body it does not take. */
 const HTTP_BAD_REQUEST = 400;
 /** The key was not accepted: absent, malformed, unknown, or revoked. The
@@ -172,6 +177,57 @@ export interface CheckedRows {
   rows: RowRecord[];
   validation?: RowRecord;
   rerank?: RowRecord;
+}
+
+/** Several tables' cards as the service's loop carries them in its prompt
+ * (`GET /v1/table_card/{db}?tables=`): one rendering for the model inside
+ * the loop and the one outside it. */
+export interface TableCards {
+  /** The cards' JSON text, as the loop's prompt carries it. */
+  cards: string;
+  /** The tables' search vocabulary, as the prompt carries it; "" when none. */
+  vocabulary: string;
+  /** The tables whose cards `cards` shows, best first. */
+  shown: string[];
+  /** The tables `cards` names in a line each, without their cards. */
+  listed: string[];
+  /** The tables asked for that have no card yet. */
+  missing: string[];
+  tier: string;
+  /** Whether the cards were ranked for a question rather than shown as
+   * they are, and whether the service's grader ranked them. */
+  ranked: boolean;
+  graded: boolean;
+  /** The note the loop puts under the question when the cards are ranked
+   * for one: the tables in the ranking's order and the columns judged to
+   * hold what it asks. Absent otherwise. */
+  note?: string;
+}
+
+/** What a retrieval searched by: a search's words, or the statement whose
+ * keyword search's terms the service reads off it. The facts matching them
+ * come back from every document, not only from the rows returned
+ * (`PlatformDb.graphExpand`). */
+export interface Searched {
+  query?: string;
+  statement?: string;
+}
+
+/** One column of a `createTable` schema. A scalar is the service's type
+ * spelling (`"large_utf8"`, `"i32"`, ...); a vector column names its width;
+ * an embedding column names the text columns the service embeds for it (the
+ * caller never sends its values). */
+export interface JsonColumn {
+  name: string;
+  type: string | { type: "vector"; dim: number } | { type: "embedding"; source: string[] };
+  nullable?: boolean;
+}
+
+/** The indexes a `createTable` asks for: full-text ones by column (and
+ * analyzer), vector ones by column and metric. */
+export interface PlatformIndexes {
+  fts: Array<{ column: string; analyzer?: string }>;
+  vector?: Array<{ column: string; metric: "cosine" | "l2sq" | "negdot" }>;
 }
 
 /** One ask: a question about the database, and how wide and how long. */
@@ -352,10 +408,13 @@ interface CallSpec {
   op: string;
   /** The route's path segment, when it is not the op. */
   route?: string;
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "DELETE";
+  /** A path segment after the database (`/uploads` under `hydrate`), for the
+   * few routes that nest one. */
+  suffix?: string;
   /** Query-string parameters, appended after the database segment. */
   query?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array;
   contentType?: string;
   /** Whether the response is rows/JSON we want as JSON rather than Arrow. */
   acceptJson: boolean;
@@ -384,6 +443,57 @@ function keepBigIntegers(_key: string, value: unknown, context?: { source?: stri
     if (typeof source === "string" && WHOLE_DIGITS.test(source)) return BigInt(source);
   }
   return value;
+}
+
+/** `PUT` one file's bytes to the upload session `url` an `openUploads`
+ * answer gave for it: `size` bytes, as the session was opened for (the
+ * storage refuses any other length), streamed from `body`. No bearer key:
+ * the session URL is itself the capability, and the key must not reach the
+ * storage host. The one request this client makes to a host other than the
+ * service's. Fails with the storage's own words. */
+export async function uploadBytes(
+  url: string,
+  body: ReadableStream<Uint8Array>,
+  size: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "PUT",
+      headers: { "content-length": String(size) },
+      body,
+      // A streamed request body is sent half-duplex: the whole body goes up
+      // before the answer is read. fetch requires the mode to be named for
+      // any stream body; the typing does not spell the field, hence the
+      // cast.
+      ...({ duplex: "half" } as Record<string, unknown>),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+    throw new PlatformError(
+      "upload",
+      0,
+      timedOut ? `no response within ${UPLOAD_TIMEOUT_MS} ms` : `request failed: ${(err as Error).message}`,
+      { cause: err },
+    );
+  }
+  if (!response.ok) {
+    throw new PlatformError("upload", response.status, serverMessage(response.status, await response.text()));
+  }
+}
+
+/** One `createTable` column as the service spells a schema field. An
+ * embedding column carries no `nullable`: the service fills every row, and
+ * declares such a column never nullable itself. */
+function toSchemaField(column: JsonColumn): RowRecord {
+  const nullable = column.nullable === undefined ? {} : { nullable: column.nullable };
+  if (typeof column.type === "string") return { name: column.name, type: column.type, ...nullable };
+  if (column.type.type === "vector") {
+    return { name: column.name, type: "vector", dim: column.type.dim, ...nullable };
+  }
+  return { name: column.name, type: "embedding", source: column.type.source };
 }
 
 export class PlatformDb {
@@ -431,6 +541,18 @@ export class PlatformDb {
     this.checkedReadTimeoutMs = opts.checkedReadTimeoutMs ?? CHECKED_READ_TIMEOUT_MS;
   }
 
+  /** The fetch this client's calls go through (a test's scripted one), for
+   * an account call (account.ts) about this client's database. */
+  fetchFn(): typeof fetch {
+    return this.fetchImpl;
+  }
+
+  /** `PUT` one file's bytes to the upload session `url` that `openUploads`
+   * opened for it (`uploadBytes`), through this client's fetch. */
+  async upload(url: string, body: ReadableStream<Uint8Array>, size: number): Promise<void> {
+    await uploadBytes(url, body, size, this.fetchImpl);
+  }
+
   /** Telemetry of the most recent logical call, or null before the first. */
   lastCall(): PlatformCallInfo | null {
     return this.last;
@@ -454,6 +576,112 @@ export class PlatformDb {
   async schema(table: string): Promise<RowRecord> {
     const exchange = await this.postJson("schema", { table_name: table }, true);
     return this.parseJson(exchange, "schema") as RowRecord;
+  }
+
+  /** `POST /v1/create_table/{db}`: `{table_name, schema, indexes}`. A bare
+   * `{column}` fts entry takes the service's default analyzer (`standard`). */
+  async createTable(table: string, columns: JsonColumn[], indexes: PlatformIndexes): Promise<void> {
+    const body: RowRecord = {
+      table_name: table,
+      schema: columns.map(toSchemaField),
+      indexes: {
+        fts: indexes.fts.map((f) =>
+          f.analyzer === undefined ? { column: f.column } : { column: f.column, analyzer: f.analyzer },
+        ),
+        ...(indexes.vector
+          ? { vector: indexes.vector.map((v) => ({ column: v.column, metric: v.metric })) }
+          : {}),
+      },
+    };
+    await this.postJson("create_table", body, false);
+  }
+
+  /** `POST /v1/drop_table/{db}`: `{table_name, purge}`. The service defaults
+   * purge to true; it is sent explicitly so the request says what it does. */
+  async dropTable(table: string, purge = true): Promise<void> {
+    await this.postJson("drop_table", { table_name: table, purge }, false);
+  }
+
+  /** `POST /v1/validate/{db}`: did this result answer this question? The
+   * check the service's own answering loop gates every query on, over the
+   * caller's statement, rows and (optionally) question.
+   *
+   * A refusal is diagnosed against the index: which of the question's terms
+   * occur nowhere in `column`, so no query will find them. That lookup is
+   * what the call meters, with the billed tokens on the response header like
+   * every other call. Sent with no rows, it is the diagnosis alone: the
+   * check to make before a query.
+   *
+   * `valid: true` means the result would be accepted as the answer, NOT that
+   * the answer is correct: rows that name the question's terms and say
+   * something false pass. */
+  async validate(req: {
+    table: string;
+    column: string;
+    statement: string;
+    rows: readonly object[];
+    question?: string;
+  }): Promise<RowRecord> {
+    const body: RowRecord = {
+      table_name: req.table,
+      field_name: req.column,
+      statement: req.statement,
+      rows: req.rows,
+    };
+    if (req.question !== undefined) body.question = req.question;
+    const exchange = await this.postJson("validate", body, true);
+    return this.parseJson(exchange, "validate") as RowRecord;
+  }
+
+  /** `POST /v1/cite/{db}`: an answer's `path:line` and `path:start-end`
+   * citations checked against a table, repaired where the index says where
+   * they belong, and, on a deployment that runs the grading model, each
+   * cited sentence graded against its lines. The response carries the
+   * answer as it stands after the pass (`answer`), the counts (`citations`,
+   * `held`), what was `repaired`, `unplaced`, `unheld` and why, and `graded`
+   * when a model ran. The pass the service runs on its own written answers,
+   * offered here to a caller whose answer its own model wrote. */
+  async cite(req: { table: string; column: string; answer: string; question?: string }): Promise<RowRecord> {
+    const body: RowRecord = { table_name: req.table, field_name: req.column, answer: req.answer };
+    if (req.question !== undefined) body.question = req.question;
+    const exchange = await this.postJson("cite", body, true);
+    return this.parseJson(exchange, "cite") as RowRecord;
+  }
+
+  /** `POST /v1/graph_expand/{db}`: the rows of the other tables the
+   * service's graph links to these rows of `table` (the rows a verified
+   * join reaches from their key values, the definitions of the names a row
+   * uses, the rows the service read as mentioning the same entities), by
+   * table, strongest first, each row as that table's search shows it. The
+   * service's own answering loop runs the same expansion on its own
+   * retrievals; this is how a caller driving retrieval itself gets it.
+   * `seeds` is how many of the rows seeded the walk, `note` why nothing was
+   * reached when nothing was. Rows carry the engine's `_id` when the caller
+   * has it, else their place or key. With `searched`, the facts matching the
+   * words searched come back too, from every document. An answer with no
+   * body is nothing reached: `{}`. */
+  async graphExpand(table: string, rows: readonly object[], searched?: Searched): Promise<RowRecord> {
+    const exchange = await this.postJson(
+      "graph_expand",
+      {
+        table_name: table,
+        rows,
+        ...(searched?.query ? { query: searched.query } : {}),
+        ...(searched?.statement ? { statement: searched.statement } : {}),
+      },
+      true,
+    );
+    return (this.parseJson(exchange, "graph_expand", true) as RowRecord | null) ?? {};
+  }
+
+  /** `POST /v1/graph_facts/{db}`: one read statement over the facts the
+   * service's graph read from this database's text, its `facts` table, kept
+   * beside the database and never in its catalog, so no statement over the
+   * database can name it. Its rows, and a note when the deployment builds no
+   * graph. An answer with no body is no facts: `{}`. */
+  async graphFacts(sql: string): Promise<RowRecord> {
+    const exchange = await this.postJson("graph_facts", { sql }, true);
+    return (this.parseJson(exchange, "graph_facts", true) as RowRecord | null) ?? {};
   }
 
   /** `POST /v1/join_keys/{db}`: the keys two or more tables join on, found
@@ -495,6 +723,219 @@ export class PlatformDb {
     return this.parseJson(exchange, "table_card") as RowRecord;
   }
 
+  /** `GET /v1/table_card/{db}?tables=[&tier=][&question=][&overview=true]`:
+   * with `overview` and no question, every table in one line instead of its
+   * card (what describes a database whose cards do not fit); otherwise the
+   * cards of `tables` rendered exactly as the service's loop carries them
+   * in its prompt (the same tables, joins, layout and character budget,
+   * ranked for `question` when one is given and the cards do not fit as
+   * they are), for the caller to fold into its own text unchanged rather
+   * than lay the cards out itself. A service that does not know the form
+   * refuses it (it asks for `table`). */
+  async tableCards(
+    tables: readonly string[],
+    tier?: string,
+    question?: string,
+    overview = false,
+  ): Promise<TableCards> {
+    const query: Record<string, string> = {
+      tables: tables.join(","),
+      ...(tier ? { tier } : {}),
+      ...(question ? { question } : {}),
+      ...(overview && !question ? { overview: "true" } : {}),
+    };
+    const exchange = await this.call({
+      op: "table_card",
+      method: "GET",
+      query,
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+    const rendered = this.parseJson(exchange, "table_card") as RowRecord | null;
+    // A service that does not know the form answers with something else:
+    // only the rendering itself is folded in.
+    if (
+      typeof rendered?.cards !== "string" ||
+      !Array.isArray(rendered.shown) ||
+      !Array.isArray(rendered.listed)
+    ) {
+      throw new PlatformError(
+        "table_card",
+        0,
+        "the service did not render the cards (no `cards` in its answer)",
+      );
+    }
+    return {
+      cards: rendered.cards,
+      vocabulary: typeof rendered.vocabulary === "string" ? rendered.vocabulary : "",
+      shown: rendered.shown as string[],
+      listed: rendered.listed as string[],
+      missing: Array.isArray(rendered.missing) ? (rendered.missing as string[]) : [],
+      tier: typeof rendered.tier === "string" ? rendered.tier : "",
+      ranked: rendered.ranked === true,
+      graded: rendered.graded === true,
+      ...(typeof rendered.note === "string" ? { note: rendered.note } : {}),
+    };
+  }
+
+  // --- hydrate ---
+
+  /** `GET /v1/hydrate/{db}?table=`: the record of the hydrate job that loaded
+   * the table: its request (the columns it indexed and embedded, and how it
+   * cut a long text column into passages), state and progress. A 404 for a
+   * table no hydrate job loaded. */
+  async hydrateJob(table: string): Promise<RowRecord> {
+    const exchange = await this.call({
+      op: "hydrate",
+      method: "GET",
+      query: { table },
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+    return this.parseJson(exchange, "hydrate") as RowRecord;
+  }
+
+  /** `POST /v1/hydrate/{db}`: admit a hydrate job from `request`, the
+   * service's own request shape (`table`, `source`, `format`, `fts`,
+   * `embed`, `chunk`, `if_exists`, `dry_run`, ...; the service refuses a
+   * field it does not know, so nothing is added here). `202` with the job's
+   * name and state (or, naming no table, one job per folder of the source)
+   * and `200` for a dry run, which checks the job's admission and writes
+   * nothing. */
+  async hydrateSubmit(request: RowRecord): Promise<RowRecord> {
+    const exchange = await this.postJson("hydrate", request, true);
+    return this.parseJson(exchange, "hydrate") as RowRecord;
+  }
+
+  /** `DELETE /v1/hydrate/{db}?table=`: cancel the table's live job (`202`,
+   * the job now `cancelling`, returned) or clear an ended one so the table
+   * can be hydrated again (`200`, no body: null). */
+  async hydrateCancel(table: string): Promise<RowRecord | null> {
+    const exchange = await this.call({
+      op: "hydrate",
+      method: "DELETE",
+      query: { table },
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+    return this.parseJson(exchange, "hydrate", true) as RowRecord | null;
+  }
+
+  /** `POST /v1/hydrate/{db}/uploads`: open an upload of files that are in
+   * no bucket yet into the database's storage. `files` are each file's path
+   * under the upload's root and its size; `origin` is the web origin the
+   * service lists as allowed to upload (the sessions are issued for it).
+   * The answer carries the upload's id, the `prefix` under the database
+   * root a hydrate request then loads from, and one session URL per file,
+   * which the file's bytes are `PUT` to (`uploadBytes`), straight to the
+   * storage the database lives on. */
+  async openUploads(
+    origin: string,
+    files: Array<{ name: string; size: number }>,
+    upload?: string,
+  ): Promise<RowRecord> {
+    const body: RowRecord = { origin, files };
+    if (upload !== undefined) body.upload = upload;
+    const exchange = await this.call({
+      op: "hydrate",
+      suffix: "/uploads",
+      method: "POST",
+      body: jsonify(body),
+      contentType: JSON_CONTENT_TYPE,
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+    return this.parseJson(exchange, "uploads") as RowRecord;
+  }
+
+  // --- writes ---
+
+  /** `POST /v1/append/{db}?table=T` with an Arrow IPC stream body, the only
+   * append encoding that can carry a vector column. The bytes go out as
+   * given; encoding them is the caller's. */
+  async appendIpc(table: string, ipc: Uint8Array): Promise<void> {
+    await this.call({
+      op: "append",
+      method: "POST",
+      query: { table },
+      body: ipc,
+      contentType: ARROW_STREAM_CONTENT_TYPE,
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+  }
+
+  /** `POST /v1/append/{db}?table=T` with the JSON `{"data": [...]}` envelope.
+   * Rows are decoded server-side against the table's schema; a vector column
+   * cannot ride this path (use `appendIpc`). */
+  async appendRows(table: string, rows: RowRecord[]): Promise<void> {
+    await this.call({
+      op: "append",
+      method: "POST",
+      query: { table },
+      body: jsonify({ data: rows }),
+      contentType: JSON_CONTENT_TYPE,
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+  }
+
+  /** `POST /v1/delete/{db}?table=T&predicate=P` (no body): the mutation's
+   * `{matched, n_tombstoned, n_not_found}`. An answer with no body is `{}`,
+   * never an error: the delete has been made by then. */
+  async deleteWhere(table: string, predicate: string): Promise<RowRecord> {
+    const exchange = await this.call({
+      op: "delete",
+      method: "POST",
+      query: { table, predicate },
+      acceptJson: true,
+      timeoutMs: this.timeoutMs,
+    });
+    return (this.parseJson(exchange, "delete", true) as RowRecord | null) ?? {};
+  }
+
+  // --- memory ---
+
+  /** `POST /v1/remember/{db}` with `{"data": [...]}`: rows for the database's
+   * memory, which the service keeps in a store of its own under the
+   * database's root and lists in no table listing. Each row is `{kind,
+   * content, question?, path?, session_id?, created_at?}`; the service
+   * creates the store on the first write and embeds `question` and `content`
+   * where the account embeds. */
+  async remember(rows: RowRecord[]): Promise<void> {
+    await this.postJson("remember", { data: rows }, true);
+  }
+
+  /** `POST /v1/recall/{db}`: the `k` memory rows nearest `query`, best first,
+   * each `{kind, question, content, path, session_id, created_at, score}`;
+   * none before anything was remembered. `kinds` keeps the recall to the
+   * rows of those kinds. */
+  async recall(query: string, k: number, kinds?: readonly string[]): Promise<RowRecord[]> {
+    const body: RowRecord = { query, k };
+    if (kinds?.length) body.kinds = [...kinds];
+    return this.rows(await this.postJson("recall", body, true), "recall");
+  }
+
+  // --- pages ---
+
+  /** `POST /v1/page/{db}`: the page a row of `table` came from (the row's
+   * `document` and a page counted from 1) as its scanned image:
+   * `{media_type, data, width, height}`, `data` base64. Where the table's
+   * documents lie is the deployment's to say (its card's `pages`); the
+   * service reads the document there, with the database's own credential,
+   * and refuses a page drawn rather than scanned by name. */
+  async page(table: string, document: string, page: number): Promise<RowRecord> {
+    return this.parseJson(await this.postJson("page", { table, document, page }, true), "page") as RowRecord;
+  }
+
+  /** `POST /v1/fetch/{db}`: the text of the web page at `url`, from
+   * character `offset` on: `{url, content_type, text, offset, total_chars,
+   * next_offset}`. The service reads the page, and refuses an address that
+   * is not on the public internet. */
+  async webFetch(url: string, offset: number): Promise<RowRecord> {
+    return this.parseJson(await this.postJson("fetch", { url, offset }, true), "fetch") as RowRecord;
+  }
+
   // --- reads ---
 
   /** `POST /v1/query_sql/{db}` with `{query}`: rows as a JSON array. */
@@ -532,9 +973,20 @@ export class PlatformDb {
   /** `POST /v1/query_sql/{db}` with `{query, validate}`, sent once, on the
    * client's own budgets: a refusal is thrown as it came, never answered by
    * resending the statement plain as `querySqlChecked` does. For a caller
-   * that decides for itself what a refused check means. */
-  async querySqlValidated(sql: string, validate: NonNullable<ReadChecks["validate"]>): Promise<CheckedRows> {
-    return this.checkedRows(await this.postJson("query_sql", { query: sql, validate }, true), "query_sql");
+   * that decides for itself what a refused check means. With `rerank`, the
+   * rows are also ordered by the service's grader, and a service that
+   * offers no rerank is asked again without it (`withRerank`): the one
+   * resend this makes, and the check still travels on it. */
+  async querySqlValidated(
+    sql: string,
+    validate: ReadChecks["validate"],
+    rerank?: ReadChecks["rerank"],
+  ): Promise<CheckedRows> {
+    return this.withRerank({ validate, rerank }, (asked) =>
+      this.postJson("query_sql", { query: sql, ...readChecks(asked) }, true).then((exchange) =>
+        this.checkedRows(exchange, "query_sql"),
+      ),
+    );
   }
 
   /** `read` with `checks`, and, when the service refuses the `rerank`
@@ -564,6 +1016,99 @@ export class PlatformDb {
       this.rerankUnsupported = true;
       return read({ ...checks, rerank: undefined });
     }
+  }
+
+  /** `POST /v1/hybrid_search/{db}`: BM25 and the vector leg fused, returned
+   * as rows. The query travels as `vector_text`: the service embeds it with
+   * the column's own model, so a caller needs no embedder and no vectors of
+   * its own, and the query is embedded by the same recipe that embedded the
+   * rows. With `rerank`, the rows are ordered by the service's grader
+   * (`withRerank`). `mode` is the keyword leg's: any term (the default) or
+   * every term. */
+  async hybridSearch(
+    table: string,
+    textField: string,
+    vectorField: string,
+    query: string,
+    k: number,
+    projection: string[],
+    rerank?: ReadChecks["rerank"],
+    mode: "Or" | "And" = "Or",
+  ): Promise<RowRecord[]> {
+    return this.withRerank({ rerank }, (asked) =>
+      this.postJson(
+        "hybrid_search",
+        {
+          table_name: table,
+          text_field: textField,
+          text_query: query,
+          // The engine's Or: a row need not carry every term. The service's
+          // own loop searches the same way.
+          mode,
+          vector_field: vectorField,
+          vector_text: query,
+          k,
+          projection,
+          ...readChecks(asked),
+        },
+        true,
+      ).then((exchange) => this.checkedRows(exchange, "hybrid_search").rows),
+    );
+  }
+
+  /** `POST /v1/vector_search/{db}` with `query_text`: the `k` rows nearest
+   * `text` by `field`, the text embedded by the service. The service embeds
+   * it only for an embedding column of the model it embeds queries with, and
+   * refuses any other column with a 400 saying why (for a column filled
+   * under another model, both models named). With no projection each row
+   * comes back as the engine's `_id` and `score`; with one, as its columns.
+   * `filter` ranks only among the rows whose full-text column matches. */
+  async vectorSearchText(
+    table: string,
+    field: string,
+    text: string,
+    k: number,
+    opts: { projection?: string[]; filter?: { column: string; query: string; mode?: "Or" | "And" } } = {},
+  ): Promise<RowRecord[]> {
+    const { projection, filter } = opts;
+    return this.rows(
+      await this.postJson(
+        "vector_search",
+        {
+          table_name: table,
+          field_name: field,
+          query_text: text,
+          k,
+          ...(projection ? { projection } : {}),
+          ...(filter
+            ? { filter: { field_name: filter.column, query: filter.query, mode: filter.mode ?? "Or" } }
+            : {}),
+        },
+        true,
+      ),
+      "vector_search",
+    );
+  }
+
+  /** `POST /v1/bm25_search/{db}`: the keyword leg alone, returned as rows.
+   * The search a table without an embedding column gets: there is no vector
+   * to fuse, and asking `hybrid_search` for one is a 400. Same `Or` as the
+   * hybrid search, for the same reason. */
+  async bm25Search(
+    table: string,
+    field: string,
+    query: string,
+    k: number,
+    projection: string[],
+    rerank?: ReadChecks["rerank"],
+  ): Promise<RowRecord[]> {
+    return this.withRerank({ rerank }, (asked) =>
+      this.postJson(
+        "bm25_search",
+        { table_name: table, field_name: field, query, k, mode: "Or", projection, ...readChecks(asked) },
+        true,
+      ).then((exchange) => this.checkedRows(exchange, "bm25_search").rows),
+    );
   }
 
   // --- the service's own retrieval loop ---
@@ -682,8 +1227,8 @@ export class PlatformDb {
     }
   }
 
-  private url(route: string, query?: Record<string, string>): string {
-    let url = `${this.target.baseUrl}${API_PREFIX}/${route}/${encodeURIComponent(this.target.database)}`;
+  private url(route: string, query?: Record<string, string>, suffix = ""): string {
+    let url = `${this.target.baseUrl}${API_PREFIX}/${route}/${encodeURIComponent(this.target.database)}${suffix}`;
     if (query) url += `?${new URLSearchParams(query).toString()}`;
     return url;
   }
@@ -704,7 +1249,7 @@ export class PlatformDb {
     const headers: Record<string, string> = { authorization: `Bearer ${this.target.apiKey}` };
     if (spec.acceptJson) headers.accept = JSON_CONTENT_TYPE;
     if (spec.contentType) headers["content-type"] = spec.contentType;
-    const url = this.url(spec.route ?? spec.op, spec.query);
+    const url = this.url(spec.route ?? spec.op, spec.query, spec.suffix);
     const started = Date.now();
     const coldStartMs = spec.coldStartMs ?? this.coldStartMs;
     const coldStartDeadline = Math.min(started + coldStartMs, this.deadlineMs);
@@ -723,7 +1268,9 @@ export class PlatformDb {
         response = await this.fetchImpl(url, {
           method: spec.method,
           headers,
-          ...(spec.body !== undefined ? { body: spec.body } : {}),
+          // fetch takes a Uint8Array body; the typing only spells it as
+          // BodyInit, hence the cast.
+          ...(spec.body !== undefined ? { body: spec.body as BodyInit } : {}),
           signal: AbortSignal.timeout(cutByDeadline ? left : spec.timeoutMs),
         });
       } catch (err) {
