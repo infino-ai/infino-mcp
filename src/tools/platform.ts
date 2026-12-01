@@ -30,6 +30,7 @@ import {
   fail,
   ok,
   otherDatabase,
+  reachesAccount,
   type ToolContext,
 } from "./context.js";
 
@@ -87,10 +88,13 @@ function tableGone(err: unknown): boolean {
   );
 }
 
-export function registerPlatformTools(server: McpServer, { hosted, data }: ToolContext): void {
+export function registerPlatformTools(server: McpServer, { hosted, data, scope }: ToolContext): void {
   if (!data) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
+  // `database` is offered, and said, only where the scope is the account.
+  const account = reachesAccount({ data, scope });
+  const databaseNote = account ? DATABASE_NOTE : "";
 
   // Each call reads the database it names, the connected one when it names
   // none. Each table's shape, read on the first call that names it and kept
@@ -128,7 +132,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
         "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
         "use infino_sql. Where the table holds documents (a path column), read the ones a find names whole with " +
         "infino_read, never page one through infino_sql." +
-        DATABASE_NOTE,
+        databaseNote,
       inputSchema: {
         table: z.string().min(1).describe("The table to look in."),
         query: z
@@ -151,7 +155,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
             "The question you are answering, in the words it was asked. With it, the service's grader orders " +
               "the matches for that question before they come back, and the first `limit` of that order are returned.",
           ),
-        database: databaseArg(),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
     async ({ table, query, limit, question, database }) => {
@@ -189,7 +193,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
         "`next` lists the infino_read calls that fetch the rest of every document cut short - make them, all in " +
         "one reply. A path the table does not hold comes back as a miss beside the others. A table with no " +
         "path column holds no documents, and the call says so: read its rows with infino_sql by their key." +
-        DATABASE_NOTE,
+        databaseNote,
       inputSchema: {
         table: z.string().min(1).describe("The table holding the documents."),
         paths: z
@@ -211,7 +215,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
             "Last line to return, in every document named - or a list, one per range, paired with from. " +
               "Default the end.",
           ),
-        database: databaseArg(),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
     async ({ table, paths, from: first, to, database }) => {
@@ -257,7 +261,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
         "as one entry per name family (`property_*`), which infino_describe_columns lists. A table that has " +
         "not been optimized since it was created has no card yet, and the call says so; infino_describe_table " +
         "gives its columns." +
-        DATABASE_NOTE,
+        databaseNote,
       inputSchema: {
         table: z.string().min(1).describe("The table to describe."),
         tier: z
@@ -281,7 +285,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
           .describe(
             `Name families the map of the remaining columns holds at most (default ${MAP_FAMILIES}).`,
           ),
-        database: databaseArg(),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
     async ({ table, tier, whole, families, database }) => {
@@ -312,7 +316,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
         "statement when the one that ran should be rewritten. Sent with no rows, it is the diagnosis alone: " +
         "which of the question's terms the table holds, to check before a query. The terms are looked up in " +
         "the table's main full-text column." +
-        DATABASE_NOTE,
+        databaseNote,
       inputSchema: {
         table: z.string().min(1).describe("The table the statement ran over."),
         question: z
@@ -330,7 +334,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data }: ToolC
           .describe(
             "The rows it returned, as objects; an empty array checks the question's terms against the table alone.",
           ),
-        database: databaseArg(),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
     async ({ table, question, statement, rows, database }) => {

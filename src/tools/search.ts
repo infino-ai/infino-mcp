@@ -21,6 +21,7 @@ import {
   fail,
   ok,
   otherDatabase,
+  reachesAccount,
   timed,
   type ToolContext,
 } from "./context.js";
@@ -61,9 +62,11 @@ const SHAPE_CARD_TIER = "lean";
  * or null on every other connection, where each tool is as it always was. */
 export function registerSearchTools(
   server: McpServer,
-  { db, hosted, data }: ToolContext,
+  { db, hosted, data, scope }: ToolContext,
   agent: AgentApi | null = null,
 ): void {
+  // `database` is offered, and said, only where the scope is the account.
+  const account = reachesAccount({ data, scope });
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
@@ -339,7 +342,7 @@ export function registerSearchTools(
             "the service's graph links to the hits, for one more request to the service, which may be metered. " +
             "Without `question` nothing changes."
           : "") +
-        (agent && data
+        (agent && account
           ? " With `question` and `database`, the service searches that database of the account instead of " +
             "the connected one (infino_list_databases names them); `expand` does not go with `database`."
           : "") +
@@ -389,7 +392,7 @@ export function registerSearchTools(
                 ),
             }
           : {}),
-        ...(agent && data
+        ...(agent && account
           ? {
               database: databaseArg(
                 "Only with `question`. Another database of the account to search instead of the connected " +
