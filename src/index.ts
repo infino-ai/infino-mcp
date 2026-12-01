@@ -39,12 +39,23 @@ import { AgentApi, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
 import { embedderInfo } from "./embedding.js";
 import { errText as translate } from "./guards.js";
+import { PlatformDb } from "./platform/client.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { agentErrFor, type Db, type ToolContext } from "./tools/context.js";
 import { registerDocumentTools } from "./tools/documents.js";
+import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
+
+/** The budgets of one request by the tools that read rows over the service's
+ * REST routes. An MCP client commonly gives a tool call a minute, so a
+ * request that waits out a database coming up and is then answered has to
+ * fit inside that: up to 15 s of retries on "not ready yet", then 40 s for
+ * the answer. A database still not up by then is reported in the service's
+ * words, with how long was waited, and the next call tries again. */
+const PLATFORM_TIMEOUT_MS = 40_000;
+const PLATFORM_COLD_START_SECS = 15;
 
 const { uri, isHosted, apiKey, askTool, connectOptions } = readConfig();
 
@@ -134,6 +145,16 @@ registerDocumentTools(server, ctx);
 // --- agent tools (Infino Cloud accounts with the agent routes on) ----------
 
 if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, askTool);
+
+// The same accounts get the tools that read a table's rows over the service's
+// REST routes (tools/platform.ts), through one client for the database.
+if (endpoint && apiKey && agentTools) {
+  const platform = new PlatformDb(
+    { baseUrl: endpoint.base, database: endpoint.database, apiKey },
+    { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
+  );
+  registerPlatformTools(server, { ...ctx, platform });
+}
 
 // --- transport -------------------------------------------------------------
 // stdio for desktop/CLI clients (Claude Desktop/Code, Cursor). Logs go to
