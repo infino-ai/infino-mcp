@@ -48,7 +48,7 @@ export type AgentApiError = PlatformError;
 /** How long one call may take before it is given up on. A card or a join is a
  * read of state the service keeps; the first join over a pair of tables counts
  * it on the data, which is the slow case this allows for. */
-const CALL_TIMEOUT_MS = 120_000;
+export const CALL_TIMEOUT_MS = 120_000;
 
 /** The budgets of a search the service runs. An MCP client commonly gives a
  * tool call a minute, so a search that waits out a database coming up and

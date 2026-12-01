@@ -6,8 +6,7 @@
 import type { connect } from "@infino-ai/infino";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
 import { errText as translate } from "../guards.js";
-import type { PlatformDb } from "../platform/client.js";
-import type { TableShape } from "../platform/table-shape.js";
+import type { DataPlane } from "../platform/data.js";
 
 /** A catalog opened with the binding's `connect`. */
 export type Db = ReturnType<typeof connect>;
@@ -17,13 +16,12 @@ export interface ToolContext {
   db: Db;
   /** Whether `db` is a hosted Infino Cloud database rather than a local path or bucket. */
   hosted: boolean;
-  /** The Infino Cloud client for the hosted database's REST routes, for the
-   * tools that read through it; absent on a local or bucket connection, and
-   * on a hosted one without an API key. */
-  platform?: PlatformDb;
-  /** What the process remembers of each table's shape, by table name, shared
-   * by the tools over `platform` so one that changes a table can drop its entry. */
-  shapes?: Map<string, Promise<TableShape>>;
+  /** The account's data over the service's REST routes, on an Infino Cloud
+   * account with the features on: the one owner of the clients (one per
+   * database, the connected one the default) and of what the process
+   * remembers of each table's shape, by database, shared by the tools so one
+   * that changes a table can drop its entry. Absent everywhere else. */
+  data?: DataPlane;
 }
 
 /** The Infino Cloud agent routes, for a hosted connection with an API key. */

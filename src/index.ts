@@ -35,11 +35,11 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { connect } from "@infino-ai/infino";
-import { AgentApi, hostedEndpoint } from "./agent-api.js";
+import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
 import { embedderInfo } from "./embedding.js";
 import { errText as translate } from "./guards.js";
-import { PlatformDb } from "./platform/client.js";
+import { DataPlane } from "./platform/data.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { agentErrFor, type Db, type ToolContext } from "./tools/context.js";
@@ -140,6 +140,18 @@ if (agentApi) {
   }
 }
 
+// The same accounts reach their data over the service's REST routes, through
+// one owner of the clients and the table shapes (platform/data.ts): the
+// connected database by default, another of the account's when a call names it.
+if (endpoint && apiKey && agentTools) {
+  ctx.data = new DataPlane({
+    account: { baseUrl: endpoint.base, apiKey },
+    database: endpoint.database,
+    clientOptions: { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
+    quickTimeoutMs: CALL_TIMEOUT_MS,
+  });
+}
+
 // The search tools come second in the list; on an account with the agent
 // tools on, the hybrid search can also be run by the service.
 registerSearchTools(server, ctx, agentApi && agentTools ? agentApi : null);
@@ -150,19 +162,14 @@ registerDocumentTools(server, ctx);
 
 if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, askTool);
 
-// The same accounts get the tools that read a table's rows over the service's
-// REST routes (tools/platform.ts), through one client for the database.
-if (endpoint && apiKey && agentTools) {
-  const platform = new PlatformDb(
-    { baseUrl: endpoint.base, database: endpoint.database, apiKey },
-    { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
-  );
-  // The hydrate tools (tools/hydrate.ts) share the table shapes the read
-  // tools keep, so a load drops what is remembered of its table.
-  const platformCtx: ToolContext = { ...ctx, platform, shapes: new Map() };
-  registerHydrateTools(server, platformCtx);
-  registerPageTools(server, platformCtx, webFetchTool);
-  registerPlatformTools(server, platformCtx);
+// The same accounts get the tools that read a table's rows over the
+// service's REST routes (tools/platform.ts). The hydrate tools
+// (tools/hydrate.ts) share the table shapes the read tools keep, so a load
+// drops what is remembered of its table.
+if (ctx.data) {
+  registerHydrateTools(server, ctx);
+  registerPageTools(server, ctx, webFetchTool);
+  registerPlatformTools(server, ctx);
 }
 
 // --- transport -------------------------------------------------------------

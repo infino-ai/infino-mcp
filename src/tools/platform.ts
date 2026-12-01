@@ -20,18 +20,8 @@ import {
   readRanges,
   readRows,
 } from "../platform/rows.js";
-import {
-  MAP_FAMILIES,
-  SNIPPET_CHARS,
-  WHOLE_COLUMNS,
-  resolveTableShape,
-  type TableShape,
-} from "../platform/table-shape.js";
+import { MAP_FAMILIES, SNIPPET_CHARS, WHOLE_COLUMNS, type TableShape } from "../platform/table-shape.js";
 import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
-
-/** The card tier a table's shape is read from: the measured one, which
- * every optimized table has and which carries the index roles. */
-const SHAPE_CARD_TIER = "lean";
 
 /** The bytes a read's numbered lines may take as sent, JSON-escaped and
  * UTF-8 encoded, before each path's share (`readBudget`). MCP clients
@@ -87,36 +77,20 @@ function tableGone(err: unknown): boolean {
   );
 }
 
-export function registerPlatformTools(
-  server: McpServer,
-  { hosted, platform, shapes: kept }: ToolContext,
-): void {
-  if (!platform) return;
+export function registerPlatformTools(server: McpServer, { hosted, data }: ToolContext): void {
+  if (!data) return;
+  const platform = data.client();
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
 
-  // Each table's shape, read on the first call that names it: its schema,
-  // its card when it has one, and the record of the load that made it. No
-  // search by meaning runs here, so the service is not asked whether it
-  // embeds queries for the table's vector column.
-  const shapes = kept ?? new Map<string, Promise<TableShape>>();
-  const shapeOf = (table: string): Promise<TableShape> => {
-    let shape = shapes.get(table);
-    if (!shape) {
-      const reading = resolveTableShape(platform, table, SHAPE_CARD_TIER, undefined, true, {
-        checkVector: false,
-      });
-      shape = reading;
-      shapes.set(table, reading);
-      // A shape that could not be read is not remembered: the next call asks again.
-      reading.catch(() => {
-        if (shapes.get(table) === reading) shapes.delete(table);
-      });
-    }
-    return shape;
-  };
+  // Each table's shape, read on the first call that names it and kept
+  // (DataPlane): its schema, its card when it has one, and the record of the
+  // load that made it. No search by meaning runs here, so the service is not
+  // asked whether it embeds queries for the table's vector column. A shape
+  // that could not be read is not remembered: the next call asks again.
+  const shapeOf = (table: string): Promise<TableShape> => data.shape(data.database, table);
   const failed = (tool: string, table: string, err: unknown) => {
-    if (tableGone(err)) shapes.delete(table);
+    if (tableGone(err)) data.forget(data.database, table);
     return fail(`${tool} failed: ${agentErr(err)}`);
   };
 

@@ -17,18 +17,17 @@ import {
 } from "../platform/hydrate.js";
 import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
 
-export function registerHydrateTools(server: McpServer, { hosted, platform, shapes }: ToolContext): void {
-  if (!platform) return;
+export function registerHydrateTools(server: McpServer, { hosted, data }: ToolContext): void {
+  if (!data) return;
+  // A load goes into the connected database.
+  const platform = data.client();
   const { READ_ONLY, ADDITIVE, DESTRUCTIVE } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
 
   // A load may add, rewrite or drop its table, so what the process remembers
   // of the table's shape is dropped; a load naming no table makes one per
-  // folder of its source, so every remembered shape is.
-  const forget = (table?: string) => {
-    if (table === undefined) shapes?.clear();
-    else shapes?.delete(table);
-  };
+  // folder of its source, so every remembered shape of the database is.
+  const forget = (table?: string) => data.forget(data.database, table);
 
   server.registerTool(
     "infino_hydrate",
