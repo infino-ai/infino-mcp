@@ -43,6 +43,7 @@ import { DataPlane } from "./platform/data.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { agentErrFor, type Db, type ToolContext } from "./tools/context.js";
+import { registerDatabaseTools } from "./tools/databases.js";
 import { registerDocumentTools } from "./tools/documents.js";
 import { registerHydrateTools } from "./tools/hydrate.js";
 import { registerPageTools } from "./tools/pages.js";
@@ -162,11 +163,13 @@ registerDocumentTools(server, ctx);
 
 if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, askTool);
 
-// The same accounts get the tools that read a table's rows over the
+// The same accounts get the listing of the account's databases
+// (tools/databases.ts) and the tools that read a table's rows over the
 // service's REST routes (tools/platform.ts). The hydrate tools
 // (tools/hydrate.ts) share the table shapes the read tools keep, so a load
 // drops what is remembered of its table.
 if (ctx.data) {
+  registerDatabaseTools(server, ctx);
   registerHydrateTools(server, ctx);
   registerPageTools(server, ctx, webFetchTool);
   registerPlatformTools(server, ctx);
