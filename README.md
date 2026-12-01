@@ -228,6 +228,7 @@ All configuration is via environment variables — there are no config files and
 | `INFINO_MCP_ASK` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_ask` on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account. |
 | `INFINO_MCP_WEB_FETCH` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_web_fetch` on an Infino Cloud account with the agent tools on. It lets the agent have the service fetch any public web address. |
 | `INFINO_MCP_READ_ONLY` | No | _off_ | When on (`1`/`true`/`yes`/`on`), the server offers nothing that changes data, on any kind of connection: the tools that write are not listed and `infino_sql` runs reads only. `0`/`false`/`no`/`off`, blank or unset is off. Any other value stops the server at startup, so a typo cannot leave writes on. See [Read-only mode](#read-only-mode). |
+| `INFINO_MCP_SCOPE` | No | `account` | How much of an Infino Cloud account with the agent tools on the server reaches. `account`: the connected database, and any other the key may see when a call names it in `database`. `database`: the connected database only, so no tool takes `database` and `infino_list_databases` is not listed. Any other value stops the server at startup. No effect on a local or bucket connection. |
 
 Cloud credentials are read from the standard provider environment variables — the server maps them to the store's config and introduces no credential vars of its own. Omit them entirely to use ambient cloud identity (an IAM instance role or Azure managed identity).
 
@@ -359,6 +360,8 @@ On a hosted connection, the server asks Infino Cloud once at startup whether the
 A hydrate load reads from a bucket Infino Cloud is granted read on or from a prefix in the database's own storage; local files are not taken, so put them in a bucket first or use the CLI below.
 
 On those accounts the read tools (`infino_find`, `infino_read`, `infino_table_card`, `infino_validate`, `infino_describe_columns`, `infino_join_keys`, `infino_sql` and, with `question`, `infino_hybrid_search`) also take an optional `database`: another database of the account to read in place of the connected one, by the name `infino_list_databases` gives. Without it nothing changes. With it the call goes to Infino Cloud's REST routes for that database, so `infino_sql` runs reads only there (a statement that writes is refused and nothing is sent), a join is held to that database's keys, and `expand` does not go with it. Writes, loads and every other tool act on the connected database. The API key decides which databases a connection can reach.
+
+To hold the server to the database it was pointed at, set `INFINO_MCP_SCOPE=database`: `infino_list_databases` is then not listed, no tool has a `database` argument, and one sent anyway is dropped, so every call acts on the connected database (`infino_list_tables` still lists its tables). Nothing else changes. The default, `account`, is the behaviour described above, and a value that is neither stops the server at startup with the reason on stderr, rather than serving more than was meant.
 
 ### Writing data
 

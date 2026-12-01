@@ -31,6 +31,8 @@
 // this server for someone who must not change the data. The tools that write
 // are then not registered and infino_sql runs reads only, on every kind of
 // connection. It is off unless asked for, and off is the design above.
+// INFINO_MCP_SCOPE is the other: `database` holds an Infino Cloud connection
+// to the database it was pointed at, whatever else the key could see.
 //
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
@@ -47,7 +49,7 @@ import { errText as translate } from "./guards.js";
 import { DataPlane } from "./platform/data.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
-import { agentErrFor, type Db, type ToolContext } from "./tools/context.js";
+import { agentErrFor, reachesAccount, type Db, type ToolContext } from "./tools/context.js";
 import { registerDatabaseTools } from "./tools/databases.js";
 import { registerDocumentTools } from "./tools/documents.js";
 import { registerHydrateTools } from "./tools/hydrate.js";
@@ -65,7 +67,7 @@ import { registerSqlTool } from "./tools/sql.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, connectOptions } = readConfig();
+const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, connectOptions } = readConfig();
 
 let db: Db;
 try {
@@ -129,7 +131,7 @@ const server = new McpServer(
   },
 );
 
-const ctx: ToolContext = { db, hosted: isHosted, readOnly };
+const ctx: ToolContext = { db, hosted: isHosted, readOnly, scope };
 
 registerCatalogTools(server, ctx);
 
@@ -182,7 +184,9 @@ if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, askTool);
 // the three: a load and its cancel write, and the status of a load is only
 // asked beside them.
 if (ctx.data) {
-  registerDatabaseTools(server, ctx);
+  // The listing of the account's databases goes with reaching them: a server
+  // held to its own database (INFINO_MCP_SCOPE) does not offer it.
+  if (reachesAccount(ctx)) registerDatabaseTools(server, ctx);
   if (!readOnly) registerHydrateTools(server, ctx);
   registerPageTools(server, ctx, webFetchTool);
   registerPlatformTools(server, ctx);
@@ -197,5 +201,5 @@ await server.connect(transport);
 console.error(
   `infino MCP server ready on stdio (uri: ${uri}, mode: ${isHosted ? "hosted" : "embedded"}, ` +
     `embedder: ${embedderInfo()}, agent tools: ${agentTools ? "on" : "off"}, ` +
-    `ask: ${agentTools && askTool ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"})`,
+    `ask: ${agentTools && askTool ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"}, scope: ${scope})`,
 );

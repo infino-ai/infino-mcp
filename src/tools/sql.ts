@@ -33,6 +33,7 @@ import {
   fail,
   ok,
   otherDatabase,
+  reachesAccount,
   timed,
   type AgentContext,
   type ToolContext,
@@ -99,9 +100,11 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly }: ToolContext,
+  { db, hosted, data, readOnly, scope }: ToolContext,
   agent: AgentContext | null,
 ): void {
+  // `database` is offered, and said, only where the scope is the account.
+  const account = reachesAccount({ data, scope });
   const { READ_ONLY, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
@@ -316,7 +319,7 @@ export function registerSqlTool(
             "the service's graph links to the result of a read over one table, for one more request to the " +
             "service, which may be metered."
           : "") +
-        (data
+        (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
             "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
             "is refused there, and `expand` does not go with it."
@@ -371,7 +374,7 @@ export function registerSqlTool(
                 ),
             }
           : {}),
-        ...(data
+        ...(account
           ? {
               database: databaseArg(
                 "Reads only. Another database of the account to run the statement over instead of the " +

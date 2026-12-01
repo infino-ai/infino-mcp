@@ -6,6 +6,7 @@
 import type { connect } from "@infino-ai/infino";
 import { z } from "zod";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
+import type { Scope } from "../config.js";
 import { errText as translate } from "../guards.js";
 import type { DataPlane } from "../platform/data.js";
 
@@ -27,7 +28,19 @@ export interface ToolContext {
    * remembers of each table's shape, by database, shared by the tools so one
    * that changes a table can drop its entry. Absent everywhere else. */
   data?: DataPlane;
+  /** How much of the account the tools reach (INFINO_MCP_SCOPE). Absent
+   * reads as `account`. */
+  scope?: Scope;
 }
+
+/** Whether the tools reach the account's other databases: where there is a
+ * `DataPlane` and the scope is the whole account. Only then is `database`
+ * in a tool's schema and its description, and infino_list_databases
+ * registered. In any narrower scope a `database` sent anyway is not in the
+ * schema, so it is dropped before the handler and the call acts on the
+ * connected database, as on an account without the features. */
+export const reachesAccount = ({ data, scope }: Pick<ToolContext, "data" | "scope">): boolean =>
+  data !== undefined && (scope ?? "account") === "account";
 
 /** The `database` argument of the Infino Cloud read tools, offered only where
  * there is a `DataPlane`. Any non-empty name: the service says, in its own

@@ -75,6 +75,12 @@
           "description": "Set (1/true/yes/on) to offer nothing that changes data: the write tools are not listed and infino_sql runs reads only. Applies to local, bucket and Infino Cloud connections.",
           "isRequired": false,
           "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_SCOPE",
+          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database.",
+          "isRequired": false,
+          "format": "string"
         }
       ]
     }
