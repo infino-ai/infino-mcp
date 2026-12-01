@@ -12,7 +12,17 @@ import type { AgentApi } from "../agent-api.js";
 import { embed } from "../embedding.js";
 import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
 import { assertVectorWidth, inferTextColumn, inferVectorColumn } from "./columns.js";
-import { agentErrFor, annotations, errTextFor, fail, ok, timed, type ToolContext } from "./context.js";
+import {
+  agentErrFor,
+  annotations,
+  databaseArg,
+  errTextFor,
+  fail,
+  ok,
+  otherDatabase,
+  timed,
+  type ToolContext,
+} from "./context.js";
 
 // Build the returned-column projection for a search hit. A caller-supplied
 // `columns` list is honored so clients can retrieve the fields they need
@@ -41,7 +51,7 @@ const SHAPE_CARD_TIER = "lean";
  * or null on every other connection, where each tool is as it always was. */
 export function registerSearchTools(
   server: McpServer,
-  { db, hosted }: ToolContext,
+  { db, hosted, data }: ToolContext,
   agent: AgentApi | null = null,
 ): void {
   const { READ_ONLY } = annotations(hosted);
@@ -70,6 +80,8 @@ export function registerSearchTools(
   // wider pool for the question, returning the first `k`. A table with no
   // vector column the service fills is ranked by BM25 alone. Then, when the
   // caller asked (`expand`), the rows the service's graph links to the hits.
+  // With `database`, another database of the account is searched, through
+  // its own client and its own remembered shape (DataPlane).
   async function searchForQuestion(
     api: AgentApi,
     question: string,
@@ -81,11 +93,16 @@ export function registerSearchTools(
       vectorColumn?: string;
       columns?: string[];
       expand?: boolean;
+      database?: string;
     },
   ) {
-    const { table, query, k } = args;
+    const { table, query, k, database } = args;
+    const rowsOf = database === undefined ? api.rows : data!.client(database);
     try {
-      const shape = await shapeOf(table);
+      const shape =
+        database === undefined
+          ? await shapeOf(table)
+          : await data!.shape(database, table, { checkVector: true });
       const textCol = args.column ?? shape.primaryText;
       if (!textCol) {
         return fail(`hybrid_search: no column of '${table}' is full-text indexed; pass 'column'.`);
@@ -95,16 +112,17 @@ export function registerSearchTools(
       const rerank = { question, k };
       const t0 = performance.now();
       const rows = vecCol
-        ? await api.rows.hybridSearch(table, textCol, vecCol, query, k, projection, rerank)
-        : await api.rows.bm25Search(table, textCol, query, k, projection, rerank);
+        ? await rowsOf.hybridSearch(table, textCol, vecCol, query, k, projection, rerank)
+        : await rowsOf.bm25Search(table, textCol, query, k, projection, rerank);
       const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
       const ranking = vecCol ? "hybrid" : "keyword";
       const connected = args.expand ? await api.connected(table, rows, { query }) : null;
       return ok({
         table,
+        ...(database === undefined ? {} : { database }),
         query,
         // A service that runs no grader returned the search's own order.
-        score_kind: api.rows.reranksOnRead
+        score_kind: rowsOf.reranksOnRead
           ? `ordered by the service's grader for the question; score is the ${SCORE_KIND[ranking]}`
           : SCORE_KIND[ranking],
         ranking,
@@ -114,7 +132,8 @@ export function registerSearchTools(
       });
     } catch (err) {
       // A table dropped and made again is read afresh on the next search.
-      shapes.delete(table);
+      if (database === undefined) shapes.delete(table);
+      else data!.forget(database, table);
       return fail(`hybrid_search failed: ${agentErr(err)}`);
     }
   }
@@ -258,6 +277,10 @@ export function registerSearchTools(
             "says which). With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
             "the service's graph links to the hits, for one more request to the service, which may be metered. " +
             "Without `question` nothing changes."
+          : "") +
+        (agent && data
+          ? " With `question` and `database`, the service searches that database of the account instead of " +
+            "the connected one (infino_list_databases names them); `expand` does not go with `database`."
           : ""),
       inputSchema: {
         table: z.string().describe("Table to search."),
@@ -304,10 +327,32 @@ export function registerSearchTools(
                 ),
             }
           : {}),
+        ...(agent && data
+          ? {
+              database: databaseArg(
+                "Only with `question`. Another database of the account to search instead of the connected " +
+                  "one, by the name infino_list_databases gives. Absent, the connected database.",
+              ),
+            }
+          : {}),
       },
     },
-    async ({ table, query, k, column, vectorColumn, mode, columns, question, expand }) => {
+    async ({ table, query, k, column, vectorColumn, mode, columns, question, expand, database }) => {
       const asked = agent ? question?.trim() : undefined;
+      // Another database is searched by the service alone: the search without
+      // a question runs in the binding, which reaches the connected database.
+      const other = agent ? otherDatabase(data, database) : undefined;
+      if (other !== undefined && !asked) {
+        return fail(
+          "hybrid_search: 'database' goes with 'question', since only the search the service runs reaches " +
+            "another database; pass the question, or drop 'database'.",
+        );
+      }
+      if (other !== undefined && expand) {
+        return fail(
+          "hybrid_search: 'expand' reads the connected database's graph and does not go with 'database'; drop one.",
+        );
+      }
       if (agent && expand && !asked) {
         return fail("hybrid_search: 'expand' goes with 'question'; pass the question, or drop 'expand'.");
       }
@@ -318,7 +363,16 @@ export function registerSearchTools(
               "drop mode 'and', or drop 'question' to search as before.",
           );
         }
-        return searchForQuestion(agent, asked, { table, query, k, column, vectorColumn, columns, expand });
+        return searchForQuestion(agent, asked, {
+          table,
+          query,
+          k,
+          column,
+          vectorColumn,
+          columns,
+          expand,
+          ...(other === undefined ? {} : { database: other }),
+        });
       }
       try {
         const handle = db.openTable(table);

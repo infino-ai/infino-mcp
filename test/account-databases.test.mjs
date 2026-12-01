@@ -60,6 +60,9 @@ const LISTED = [
   { name: "cold", state: "registered" },
 ];
 
+/** A document longer than one page of a read (400 lines). */
+const LONG_DOCUMENT = Array.from({ length: 450 }, (_, i) => `line ${i + 1}`).join("\n");
+
 /** A stand-in for the service: every route is answered from the database its
  * URL names, and what was asked is recorded with that database. A request of
  * the binding (it asks for Arrow) is recorded as `binding` and, past the
@@ -95,16 +98,27 @@ async function standIn(features) {
         return fields ? send(200, fields) : send(404, { error: `table ${body.table_name} not found` });
       }
       if (route === "table_card") {
-        if (query.pattern === undefined && query.whole === undefined) {
+        // The shape's read (a card at a tier, as stored) finds none; a card
+        // laid out or looked up is served for `docs` alone.
+        if (query.table !== "docs" || (query.pattern === undefined && query.whole === undefined)) {
           return send(404, { error: `no lean card for table ${query.table}: it has not been optimized yet` });
         }
-        return send(200, { card: { table: query.table, database, schema: [{ name: "path" }] }, matched: 1 });
+        return send(200, { card: { table: query.table, served_by: database, schema: [{ name: "path" }] } });
       }
       if (route === "join_keys") {
         return send(200, { joins: [{ from_table: "events", to_table: "visitors", predicate: held.key }] });
       }
       if (route === "query_sql") {
-        const rows = [{ served_by: database }];
+        let rows = [{ served_by: database }];
+        const text = held.tables.docs.find((f) => f.type === "large_utf8").name;
+        if (body.query.includes("token_match(")) {
+          rows = [{ __infino_total: 1, _id: 7, [text]: `held in ${database}` }];
+        }
+        // A read: one long document's first row, and no passage after it.
+        if (body.query.includes('"path" IN (')) {
+          rows = [{ __infino_id: "100", [text]: LONG_DOCUMENT, path: "a.md" }];
+        }
+        if (body.query.includes("BETWEEN")) rows = [];
         return send(200, body.validate || body.rerank ? { rows, validation: { valid: true } } : rows);
       }
       if (route === "validate") return send(200, { valid: true, served_by: database });
@@ -232,4 +246,392 @@ test("a database the account does not have fails in the service's words", async 
   const table = await call("infino_list_databases", { database: "nowhere", table: "docs" });
   assert.ok(!table.ok);
   assert.match(table.text, /database nowhere is not registered for this account/);
+});
+
+// --- the `database` argument ---------------------------------------------------------
+
+const DATABASE_TOOLS = [
+  "infino_hybrid_search",
+  "infino_sql",
+  "infino_describe_columns",
+  "infino_join_keys",
+  "infino_find",
+  "infino_read",
+  "infino_table_card",
+  "infino_validate",
+];
+const JOIN = "SELECT * FROM events e JOIN visitors v ON e.visitor_id = v.id";
+const SEARCH = "SELECT path FROM bm25_search('docs', 'body', 'indemnity', 10)";
+
+/** What a call asked of the service, without the fields no assertion reads. */
+const asked = (sent) =>
+  sent.map(({ route, database, binding, body }) => ({ route, database, binding, body }));
+
+test("the read tools take an optional database on an account with the features on, and only there", async () => {
+  const on = await serve(ON);
+  const tools = (await on.client.listTools()).tools;
+  for (const name of DATABASE_TOOLS) {
+    const tool = tools.find((t) => t.name === name);
+    assert.equal(tool.inputSchema.properties.database?.type, "string", name);
+    assert.equal(tool.inputSchema.properties.database.minLength, 1, name);
+    assert.ok(!(tool.inputSchema.required ?? []).includes("database"), name);
+    assert.match(tool.description, /`database`/, name);
+  }
+  // No other tool takes one: the writes, the loads and the binding's reads act on the connected database.
+  for (const tool of tools.filter(
+    (t) => !DATABASE_TOOLS.includes(t.name) && t.name !== "infino_list_databases",
+  )) {
+    assert.ok(!("database" in (tool.inputSchema.properties ?? {})), tool.name);
+  }
+
+  const off = await serve(OFF);
+  for (const tool of (await off.client.listTools()).tools) {
+    assert.ok(!("database" in (tool.inputSchema.properties ?? {})), tool.name);
+    assert.doesNotMatch(tool.description, /`database`|infino_list_databases/, tool.name);
+  }
+  // One sent anyway is ignored: the statement goes where it always went.
+  const sent = await off.call("infino_sql", { query: SEARCH, database: "archive" });
+  assert.ok(sent.ok, sent.text);
+  assert.deepEqual(sent.routes, ["query_sql/catalog"]);
+  assert.ok(!("database" in sent.body));
+  assert.ok(!off.svc.seen.some((r) => r.database === "archive"));
+});
+
+test("without database, sql, find and join_keys ask what they ask on main, and naming the connected database is the same", async () => {
+  const { call } = await serve(ON);
+  for (const extra of [{}, { database: "catalog" }]) {
+    // A plain read goes to the binding; the join check lists the tables through it first.
+    const plain = await call("infino_sql", { query: "SELECT * FROM docs", ...extra });
+    assert.ok(
+      plain.sent.every((r) => r.database === "catalog" && (r.binding || r.route === "list_tables")),
+      JSON.stringify(asked(plain.sent)),
+    );
+    assert.ok(plain.sent.some((r) => r.route === "query_sql" && r.binding));
+
+    // A checked read goes to the service once, with the check and nothing else.
+    const checked = await call("infino_sql", { query: SEARCH, ...extra });
+    assert.deepEqual(asked(checked.sent.filter((r) => r.route !== "list_tables")), [
+      {
+        route: "query_sql",
+        database: "catalog",
+        binding: false,
+        body: { query: SEARCH, validate: { table_name: "docs", field_name: "body" } },
+      },
+    ]);
+    assert.deepEqual(Object.keys(checked.body), ["rows", "validation", "took_ms"]);
+
+    const keys = await call("infino_join_keys", { tables: ["events", "visitors"], ...extra });
+    assert.deepEqual(asked(keys.sent), [
+      { route: "join_keys", database: "catalog", binding: false, body: { tables: ["events", "visitors"] } },
+    ]);
+    assert.deepEqual(keys.body, {
+      joins: [{ from_table: "events", to_table: "visitors", predicate: "events.visitor_id = visitors.id" }],
+    });
+  }
+
+  const found = await call("infino_find", { table: "docs", query: "indemnity", limit: 5 });
+  assert.deepEqual(found.routes, [
+    "schema/catalog",
+    "table_card/catalog",
+    "hydrate/catalog",
+    "query_sql/catalog",
+  ]);
+  assert.deepEqual(found.sent.at(-1).body, {
+    query:
+      'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "chunk" ' +
+      "FROM token_match('docs', 'content', 'indemnity', 'and') LIMIT 5",
+  });
+  assert.deepEqual(Object.keys(found.body), ["query", "table", "column", "key", "matches", "total"]);
+  const again = await call("infino_find", {
+    table: "docs",
+    query: "indemnity",
+    limit: 5,
+    database: "catalog",
+  });
+  assert.deepEqual(again.routes, ["query_sql/catalog"]);
+  assert.deepEqual(again.body, found.body);
+});
+
+test("find, read, table_card and validate with a database read that database, by its own table shapes", async () => {
+  const { call } = await serve(ON);
+  const found = await call("infino_find", {
+    table: "docs",
+    query: "indemnity",
+    limit: 5,
+    database: "archive",
+  });
+  assert.ok(found.ok, found.text);
+  assert.deepEqual(found.routes, [
+    "schema/archive",
+    "table_card/archive",
+    "hydrate/archive",
+    "query_sql/archive",
+  ]);
+  assert.ok(found.sent.every((r) => !r.binding));
+  // The other database's `docs` is searched by its own text column.
+  assert.match(
+    found.sent.at(-1).body.query,
+    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) LIMIT 5$/,
+  );
+  assert.equal(found.body.database, "archive");
+  assert.equal(found.body.column, "body");
+  assert.equal(found.body.key, "note_id");
+  assert.deepEqual(found.body.matches, [{ body: "held in archive" }]);
+
+  // The connected database's `docs` keeps its own shape beside it: two
+  // tables of one name, two shapes, each read once.
+  const here = await call("infino_find", { table: "docs", query: "indemnity", limit: 5 });
+  assert.deepEqual(here.routes, [
+    "schema/catalog",
+    "table_card/catalog",
+    "hydrate/catalog",
+    "query_sql/catalog",
+  ]);
+  assert.match(here.sent.at(-1).body.query, /token_match\('docs', 'content', /);
+  assert.ok(!("database" in here.body));
+  assert.deepEqual(here.body.matches, [{ _id: 7, content: "held in catalog" }]);
+  const there = await call("infino_find", { table: "docs", query: "cap", database: "archive" });
+  assert.deepEqual(there.routes, ["query_sql/archive"]);
+  assert.match(there.sent[0].body.query, /token_match\('docs', 'body', /);
+
+  // A read pages a long document, and the calls for the rest name the database.
+  const read = await call("infino_read", { table: "docs", paths: ["a.md"], database: "archive" });
+  assert.ok(read.ok, read.text);
+  // The shape is kept: the read is its statements alone, every one to that database.
+  assert.deepEqual([...new Set(read.routes)], ["query_sql/archive"]);
+  assert.equal(read.body.database, "archive");
+  assert.equal(read.body.files[0].to, 400);
+  assert.deepEqual(read.body.next, [{ table: "docs", database: "archive", paths: ["a.md"], from: 401 }]);
+  const rest = await call("infino_read", read.body.next[0]);
+  assert.deepEqual([...new Set(rest.routes)], ["query_sql/archive"]);
+  assert.match(rest.body.files[0].lines, /^401: line 401\n/);
+  assert.ok(!("next" in rest.body));
+
+  const card = await call("infino_table_card", { table: "docs", database: "archive" });
+  assert.deepEqual(card.routes, ["table_card/archive"]);
+  assert.equal(card.body.served_by, "archive");
+
+  const verdict = await call("infino_validate", {
+    table: "docs",
+    question: "what caps the indemnity?",
+    statement: SEARCH,
+    rows: [],
+    database: "archive",
+  });
+  assert.deepEqual(verdict.routes, ["validate/archive"]);
+  assert.equal(verdict.sent[0].body.field_name, "body");
+  assert.deepEqual(verdict.body, { valid: true, served_by: "archive" });
+});
+
+test("describe_columns and join_keys with a database ask that database", async () => {
+  const { call } = await serve(ON);
+  const columns = await call("infino_describe_columns", { table: "docs", pattern: "*", database: "archive" });
+  assert.ok(columns.ok, columns.text);
+  assert.deepEqual(columns.routes, ["table_card/archive"]);
+  assert.deepEqual(columns.sent[0].query, { table: "docs", pattern: "*" });
+  assert.deepEqual(columns.body, {
+    table: "docs",
+    database: "archive",
+    pattern: "*",
+    matched: 1,
+    listed: 1,
+    columns: [{ name: "path" }],
+  });
+  // A table with no card there is answered from that database's schema, over the service's own route.
+  const bare = await call("infino_describe_columns", { table: "events", pattern: "*", database: "archive" });
+  assert.deepEqual(bare.routes, ["table_card/archive", "schema/archive"]);
+  assert.ok(bare.sent.every((r) => !r.binding));
+  assert.deepEqual(bare.body, {
+    table: "events",
+    database: "archive",
+    pattern: "*",
+    matched: 1,
+    listed: 1,
+    columns: [{ name: "person", type: "utf8" }],
+    card: false,
+  });
+
+  const keys = await call("infino_join_keys", { tables: ["events", "visitors"], database: "archive" });
+  assert.deepEqual(asked(keys.sent), [
+    { route: "join_keys", database: "archive", binding: false, body: { tables: ["events", "visitors"] } },
+  ]);
+  assert.deepEqual(keys.body, {
+    database: "archive",
+    joins: [{ from_table: "events", to_table: "visitors", predicate: "events.person = visitors.email" }],
+  });
+});
+
+test("sql with a database runs a read over the service's routes on that database", async () => {
+  const { call } = await serve(ON);
+  const plain = await call("infino_sql", { query: "SELECT * FROM docs", database: "archive" });
+  assert.ok(plain.ok, plain.text);
+  assert.deepEqual(asked(plain.sent), [
+    { route: "list_tables", database: "archive", binding: false, body: null },
+    { route: "query_sql", database: "archive", binding: false, body: { query: "SELECT * FROM docs" } },
+  ]);
+  assert.deepEqual(plain.body, {
+    database: "archive",
+    rows: [{ served_by: "archive" }],
+    took_ms: plain.body.took_ms,
+  });
+
+  // A text search is checked there, and ordered for its question, in one request.
+  const question = "what caps the indemnity?";
+  const checked = await call("infino_sql", { query: SEARCH, question, database: "archive" });
+  assert.ok(checked.ok, checked.text);
+  assert.deepEqual(asked(checked.sent), [
+    {
+      route: "query_sql",
+      database: "archive",
+      binding: false,
+      body: {
+        query: SEARCH,
+        validate: { table_name: "docs", field_name: "body", question },
+        rerank: { question },
+      },
+    },
+  ]);
+  assert.equal(checked.body.database, "archive");
+  assert.deepEqual(checked.body.validation, { valid: true });
+});
+
+test("sql with a database refuses a write, and expand, before anything is sent", async () => {
+  const { call } = await serve(ON);
+  for (const [query, word] of [
+    ["INSERT INTO docs VALUES ('x')", "INSERT"],
+    ["DELETE FROM docs WHERE path = 'a.md'", "DELETE"],
+    ["DROP TABLE docs", "DROP"],
+    ["CREATE TABLE copy AS SELECT * FROM docs", "CREATE"],
+    ["WITH gone AS (SELECT 1) INSERT INTO docs SELECT * FROM gone", "INSERT"],
+    ["SELECT * INTO copy FROM docs", "INTO"],
+    ["/* SELECT */ UPDATE docs SET path = 'b.md'", "UPDATE"],
+  ]) {
+    const refused = await call("infino_sql", { query, database: "archive" });
+    assert.ok(!refused.ok, query);
+    assert.match(refused.text, /^sql refused: with `database` only a read runs/, query);
+    assert.ok(refused.text.includes(`names ${word}.`), `${query}: ${refused.text}`);
+    assert.match(refused.text, /leave `database` out/, query);
+    assert.deepEqual(refused.routes, [], `${query}: nothing was sent`);
+  }
+  // A write's word inside quoted text is not a write.
+  const quoted = await call("infino_sql", {
+    query: "SELECT * FROM docs WHERE body = 'insert into the record'",
+    database: "archive",
+  });
+  assert.ok(quoted.ok, quoted.text);
+  assert.equal(quoted.sent.at(-1).database, "archive");
+
+  const expanded = await call("infino_sql", {
+    query: "SELECT * FROM docs",
+    expand: true,
+    database: "archive",
+  });
+  assert.ok(!expanded.ok);
+  assert.match(expanded.text, /`expand` .* does not go with `database`/);
+  assert.deepEqual(expanded.routes, []);
+});
+
+test("a join is held to the keys of the database it runs on, and the keys asked are kept by database", async () => {
+  const { call } = await serve(ON);
+  // On the connected database the statement joins on its key and runs.
+  const here = await call("infino_sql", { query: JOIN });
+  assert.ok(here.routes.includes("join_keys/catalog"));
+  assert.ok(!here.routes.some((r) => r.endsWith("/archive")));
+  assert.ok(
+    here.sent.some((r) => r.route === "query_sql" && r.database === "catalog"),
+    "it ran",
+  );
+
+  // On the other database the same tables join on another key: refused with it, and never run.
+  const there = await call("infino_sql", { query: JOIN, database: "archive" });
+  assert.ok(!there.ok);
+  assert.match(there.text, /events\.person = visitors\.email/);
+  assert.deepEqual(there.routes, ["list_tables/archive", "join_keys/archive"]);
+
+  // Written on that database's key, it runs there.
+  const keyed = await call("infino_sql", {
+    query: "SELECT * FROM events e JOIN visitors v ON e.person = v.email",
+    database: "archive",
+  });
+  assert.ok(keyed.ok, keyed.text);
+  // Neither the table names nor the keys are asked for again, on either database.
+  assert.deepEqual(keyed.routes, ["query_sql/archive"]);
+  const again = await call("infino_sql", { query: JOIN });
+  assert.ok(!again.routes.some((r) => r.startsWith("join_keys")));
+  const refused = await call("infino_sql", { query: JOIN, database: "archive" });
+  assert.ok(!refused.ok);
+  assert.deepEqual(refused.routes, []);
+});
+
+test("hybrid search with a question and a database is run by the service on that database", async () => {
+  const { call } = await serve(ON);
+  const question = "what caps the indemnity?";
+  const hits = await call("infino_hybrid_search", {
+    table: "docs",
+    query: "indemnity cap",
+    k: 3,
+    question,
+    database: "archive",
+  });
+  assert.ok(hits.ok, hits.text);
+  // The other database's shape, read for a search (it has no vector column
+  // to check), then the search by keywords.
+  assert.deepEqual(hits.routes, [
+    "schema/archive",
+    "table_card/archive",
+    "hydrate/archive",
+    "bm25_search/archive",
+  ]);
+  assert.ok(hits.sent.every((r) => !r.binding));
+  assert.equal(hits.sent.at(-1).body.table_name, "docs");
+  assert.equal(hits.body.database, "archive");
+  assert.equal(hits.body.ranking, "keyword");
+  assert.deepEqual(hits.body.results, [{ _id: 1, served_by: "archive", score: 0.9 }]);
+
+  // Without a question the search runs in the binding, which reaches the
+  // connected database alone; the graph is the connected database's too.
+  const unasked = await call("infino_hybrid_search", {
+    table: "docs",
+    query: "indemnity",
+    database: "archive",
+  });
+  assert.ok(!unasked.ok);
+  assert.match(unasked.text, /'database' goes with 'question'/);
+  assert.deepEqual(unasked.routes, []);
+  const expanded = await call("infino_hybrid_search", {
+    table: "docs",
+    query: "indemnity",
+    question,
+    expand: true,
+    database: "archive",
+  });
+  assert.ok(!expanded.ok);
+  assert.match(expanded.text, /'expand' .* does not go with 'database'/);
+  assert.deepEqual(expanded.routes, []);
+});
+
+test("a database the account does not have is refused in the service's words, on every tool", async () => {
+  const { call } = await serve(ON);
+  const words = /database nowhere is not registered for this account/;
+  for (const [name, args] of [
+    ["infino_find", { table: "docs", query: "x" }],
+    ["infino_read", { table: "docs", paths: ["a.md"] }],
+    ["infino_table_card", { table: "docs" }],
+    ["infino_validate", { table: "docs", question: "q", statement: "s", rows: [] }],
+    ["infino_describe_columns", { table: "docs", pattern: "*" }],
+    ["infino_sql", { query: "SELECT * FROM docs" }],
+    ["infino_hybrid_search", { table: "docs", query: "x", question: "q" }],
+  ]) {
+    const missing = await call(name, { ...args, database: "nowhere" });
+    assert.ok(!missing.ok, `${name}: ${missing.text}`);
+    assert.match(missing.text, words, name);
+    assert.ok(
+      missing.sent.every((r) => r.database === "nowhere"),
+      name,
+    );
+  }
+  // join_keys answers a 404 as it does for a table with no card: no keys, and the service's words in the note.
+  const keys = await call("infino_join_keys", { tables: ["events", "visitors"], database: "nowhere" });
+  assert.match(keys.text, words);
+  assert.equal(keys.body.card, false);
 });

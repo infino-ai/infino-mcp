@@ -4,6 +4,7 @@
 // What every tool module is handed, and the helpers they share.
 
 import type { connect } from "@infino-ai/infino";
+import { z } from "zod";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
 import { errText as translate } from "../guards.js";
 import type { DataPlane } from "../platform/data.js";
@@ -23,6 +24,24 @@ export interface ToolContext {
    * that changes a table can drop its entry. Absent everywhere else. */
   data?: DataPlane;
 }
+
+/** The `database` argument of the Infino Cloud read tools, offered only where
+ * there is a `DataPlane`. Any non-empty name: the service says, in its own
+ * words, when the account has no such database. */
+export const databaseArg = (
+  description = "Another database of the account to read instead of the connected one, by the name " +
+    "infino_list_databases gives. Absent, the connected database.",
+) => z.string().min(1).optional().describe(description);
+
+/** The sentence a read tool's description gains where it takes `database`. */
+export const DATABASE_NOTE =
+  " With `database`, it reads that database of the account instead of the connected one; " +
+  "infino_list_databases names them.";
+
+/** The database a call named when it is not the connected one, else
+ * undefined: naming the connected database is the same as naming none. */
+export const otherDatabase = (data: DataPlane | undefined | null, database: unknown): string | undefined =>
+  data && typeof database === "string" && database !== data.database ? database : undefined;
 
 /** The Infino Cloud agent routes, for a hosted connection with an API key. */
 export interface AgentContext {

@@ -357,6 +357,8 @@ On a hosted connection, the server asks Infino Cloud once at startup whether the
 
 A hydrate load reads from a bucket Infino Cloud is granted read on or from a prefix in the database's own storage; local files are not taken, so put them in a bucket first or use the CLI below.
 
+On those accounts the read tools (`infino_find`, `infino_read`, `infino_table_card`, `infino_validate`, `infino_describe_columns`, `infino_join_keys`, `infino_sql` and, with `question`, `infino_hybrid_search`) also take an optional `database`: another database of the account to read in place of the connected one, by the name `infino_list_databases` gives. Without it nothing changes. With it the call goes to Infino Cloud's REST routes for that database, so `infino_sql` runs reads only there (a statement that writes is refused and nothing is sent), a join is held to that database's keys, and `expand` does not go with it. Writes, loads and every other tool act on the connected database. The API key decides which databases a connection can reach.
+
 ### Writing data
 
 The write path an agent follows, each step one tool call and one commit:
