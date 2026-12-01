@@ -14,18 +14,24 @@ import {
   databaseArg,
   errTextFor,
   fail,
+  heldTable,
   ok,
   otherDatabase,
   reachesAccount,
+  tableArg,
+  tableOf,
   type ToolContext,
 } from "./context.js";
 
 export function registerAgentTools(
   server: McpServer,
-  { db, hosted, data, scope }: ToolContext,
+  ctx: ToolContext,
   agentApi: AgentApi,
   askTool: boolean,
 ): void {
+  const { db, hosted, data, scope } = ctx;
+  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+  const pick = tableOf(ctx);
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
@@ -48,7 +54,7 @@ export function registerAgentTools(
         "its schema, names and types only, with `card: false`." +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table to describe."),
+        ...tableArg(ctx, z.string().min(1).describe("The table to describe.")),
         pattern: z
           .string()
           .min(1)
@@ -65,7 +71,8 @@ export function registerAgentTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, pattern, limit, database }) => {
+    async ({ table: named, pattern, limit, database }) => {
+      const table = pick(named);
       const other = otherDatabase(data, database);
       const there = other === undefined ? {} : { database: other };
       try {
@@ -108,44 +115,46 @@ export function registerAgentTools(
     },
   );
 
-  server.registerTool(
-    "infino_join_keys",
-    {
-      title: "The keys two or more tables join on, found on their values",
-      annotations: READ_ONLY,
-      description:
-        "The keys the named tables join on, found by Infino Cloud on the tables' values, never by matching " +
-        "column names: which columns hold each other's values, and through which expression where they meet " +
-        "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
-        "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
-        "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
-        "write the join from infino_describe_table, and infino_sql runs it as written." +
-        databaseNote,
-      inputSchema: {
-        tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
-        ...(account ? { database: databaseArg() } : {}),
+  // In the `table` scope there is one table and nothing to join.
+  if (heldTable(ctx) === undefined)
+    server.registerTool(
+      "infino_join_keys",
+      {
+        title: "The keys two or more tables join on, found on their values",
+        annotations: READ_ONLY,
+        description:
+          "The keys the named tables join on, found by Infino Cloud on the tables' values, never by matching " +
+          "column names: which columns hold each other's values, and through which expression where they meet " +
+          "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
+          "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
+          "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
+          "write the join from infino_describe_table, and infino_sql runs it as written." +
+          databaseNote,
+        inputSchema: {
+          tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
+          ...(account ? { database: databaseArg() } : {}),
+        },
       },
-    },
-    async ({ tables, database }) => {
-      const other = otherDatabase(data, database);
-      try {
-        if (other !== undefined)
-          return ok({ database: other, ...(await data!.quick(other).joinKeys(tables)) });
-        return ok(await agentApi.joinKeys(tables));
-      } catch (err) {
-        if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);
-        // A table with no card yet has no keys found on its values: the join is
-        // written from the regular API's columns and infino_sql runs it unchecked.
-        return ok({
-          joins: [],
-          card: false,
-          note:
-            `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
-            "infino_sql runs it as written.",
-        });
-      }
-    },
-  );
+      async ({ tables, database }) => {
+        const other = otherDatabase(data, database);
+        try {
+          if (other !== undefined)
+            return ok({ database: other, ...(await data!.quick(other).joinKeys(tables)) });
+          return ok(await agentApi.joinKeys(tables));
+        } catch (err) {
+          if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);
+          // A table with no card yet has no keys found on its values: the join is
+          // written from the regular API's columns and infino_sql runs it unchecked.
+          return ok({
+            joins: [],
+            card: false,
+            note:
+              `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
+              "infino_sql runs it as written.",
+          });
+        }
+      },
+    );
 
   if (askTool) {
     server.registerTool(

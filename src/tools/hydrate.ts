@@ -15,10 +15,12 @@ import {
   hydrateEnded,
   hydrateSource,
 } from "../platform/hydrate.js";
-import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
+import { agentErrFor, annotations, fail, heldTable, ok, type ToolContext } from "./context.js";
 
-export function registerHydrateTools(server: McpServer, { hosted, data }: ToolContext): void {
+export function registerHydrateTools(server: McpServer, ctx: ToolContext): void {
+  const { hosted, data } = ctx;
   if (!data) return;
+  const held = heldTable(ctx);
   // A load goes into the connected database.
   const platform = data.client();
   const { READ_ONLY, ADDITIVE, DESTRUCTIVE } = annotations(hosted);
@@ -96,6 +98,14 @@ export function registerHydrateTools(server: McpServer, { hosted, data }: ToolCo
       },
     },
     async ({ kind, bucket, prefix, ...rest }) => {
+      // In the `table` scope a load names the fixed table (another is refused
+      // before this runs): with none it would make a table per folder.
+      if (held !== undefined && rest.table === undefined) {
+        return fail(
+          `hydrate refused: this server is held to the ${held} table (INFINO_MCP_SCOPE=table), and a load ` +
+            `that names no table makes one per folder of its source; pass table "${held}". Nothing was sent.`,
+        );
+      }
       try {
         const body = hydrateBody({ ...rest, source: hydrateSource({ kind, bucket, prefix }) });
         const t0 = performance.now();

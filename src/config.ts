@@ -27,8 +27,12 @@ import { errText as translate } from "./guards.js";
  *   name them.
  * - `database`: the connected database alone. No tool takes `database`, and
  *   infino_list_databases is not offered.
+ * - `table`: the fixed table (INFINO_MCP_TABLE) of the connected database
+ *   alone. The Infino Cloud tools take neither `database` nor `table`, every
+ *   other tool refuses another table, infino_sql refuses a statement that
+ *   names one, and the tools that span tables are not offered.
  * A narrower scope is added here, after the ones it narrows. */
-export const SCOPES = ["account", "database"] as const;
+export const SCOPES = ["account", "database", "table"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export interface ServerConfig {
@@ -46,6 +50,8 @@ export interface ServerConfig {
   readOnly: boolean;
   /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
   scope: Scope;
+  /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
+  table: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
 }
@@ -168,6 +174,18 @@ export function readConfig(): ServerConfig {
   }
   const scope = scopeNamed as Scope;
 
+  // The one table a host points the server at for its user. Blank is unset.
+  // The `table` scope holds the session to it, so that scope with no table
+  // named stops the server, as a value that names no scope does.
+  const table = process.env.INFINO_MCP_TABLE?.trim() || undefined;
+  if (scope === "table" && table === undefined) {
+    console.error(
+      "INFINO_MCP_SCOPE=table holds the server to one table and INFINO_MCP_TABLE names none: set " +
+        "INFINO_MCP_TABLE to the table, or choose another scope. The server did not start.",
+    );
+    process.exit(1);
+  }
+
   const connectOptions: ConnectOptions = {};
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
@@ -191,5 +209,5 @@ export function readConfig(): ServerConfig {
   }
   if (validate) connectOptions.validate = true;
 
-  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, connectOptions };
+  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, table, connectOptions };
 }

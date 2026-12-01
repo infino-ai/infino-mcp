@@ -78,7 +78,13 @@
         },
         {
           "name": "INFINO_MCP_SCOPE",
-          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database.",
+          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database; table holds every call to the table INFINO_MCP_TABLE names.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_TABLE",
+          "description": "The one table of the connected database the server is for, on an Infino Cloud account with the agent tools on: the Infino Cloud tools read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions are written from its columns and card.",
           "isRequired": false,
           "format": "string"
         }
