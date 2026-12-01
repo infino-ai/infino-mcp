@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The Infino Authors
+//
+// The server's configuration, read once from the environment at startup.
+
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ConnectOptions } from "@infino-ai/infino";
+import { errText as translate } from "./guards.js";
+
+// --- connection (env-configured, opened once at startup) -------------------
+//
+// The agent never manages connections: the server is pointed at the data via
+// INFINO_MCP_URI, which selects the backend by its scheme:
+//   - a local path or an s3://|az:// bucket  → an embedded catalog opened
+//     in-process, with credentials from the standard AWS_*/AZURE_* variables
+//     (AWS S3 uses the default endpoint; for an S3-compatible store — Cloudflare
+//     R2, MinIO, Backblaze B2 — set AWS_ENDPOINT_URL alongside the AWS_* keys);
+//   - an https://<host>/<database> URI       → the hosted Infino Cloud service,
+//     authenticated with an API key (INFINO_API_KEY).
+
+export interface ServerConfig {
+  /** What the server serves: a local path, an s3://|az:// bucket, or https://<host>/<database>. */
+  uri: string;
+  /** Whether `uri` is a hosted Infino Cloud database. */
+  isHosted: boolean;
+  /** The API key for a hosted connection, if one is set. */
+  apiKey: string | undefined;
+  /** Whether infino_ask was asked for (INFINO_MCP_ASK). */
+  askTool: boolean;
+  /** What to hand `connect`. */
+  connectOptions: ConnectOptions;
+}
+
+// When INFINO_MCP_URI is unset or blank, default to a durable per-user directory so a
+// fresh install persists across restarts with no configuration. Fall back to
+// an ephemeral in-process catalog if that directory can't be created (a
+// sandboxed or read-only host, or a registry health-check spawn): the server
+// must always start — a hard exit would leave it permanently "unhealthy".
+// Real deployments set INFINO_MCP_URI to their own path or an s3://|az:// URI.
+function defaultUri(): string {
+  const dir = join(homedir(), ".infino", "mcp");
+  try {
+    mkdirSync(dir, { recursive: true });
+    console.error(
+      `INFINO_MCP_URI not set; using ${dir} (persistent). Set INFINO_MCP_URI to ` +
+        "point at your own path, an s3://|az:// bucket, or a hosted " +
+        "https://<host>/<database> endpoint.",
+    );
+    return dir;
+  } catch (err) {
+    console.error(
+      `INFINO_MCP_URI not set and ${dir} is not writable ` +
+        `(${translate(err)}); serving an ephemeral in-process ` +
+        "catalog (memory://).",
+    );
+    return "memory://";
+  }
+}
+
+export function readConfig(): ServerConfig {
+  // A blank value counts as unset. Clients that template the environment from
+  // optional settings, such as the Claude Code plugin's userConfig, pass an empty
+  // string when the user leaves the field blank, and that has to mean "use the
+  // default", not "open a catalog at the empty path".
+  const uri = process.env.INFINO_MCP_URI?.trim() || defaultUri();
+
+  // A hosted (Infino Cloud) target is an https:// URI that carries the database
+  // in its path (https://<host>/<database>); any other scheme is an embedded
+  // catalog on a local path or an object-storage bucket. The two authenticate
+  // differently — a hosted connection with an API key, an embedded one with the
+  // object store's own AWS_*/AZURE_* variables — so the scheme selects which
+  // credential we hand to connect below.
+  const isHosted = /^https?:\/\//i.test(uri);
+
+  // For an embedded catalog, infino reads no credentials from the environment, so
+  // gather the standard provider variables here and hand them to connect as
+  // storageOptions, keyed by object_store's aws_*/azure_* config strings. Leaving
+  // them all unset falls back to ambient cloud identity (an IAM instance role or
+  // Azure managed identity). These are ignored for a hosted connection.
+  const storageOptions: Record<string, string> = {};
+  const addStorageOption = (key: string, value: string | undefined) => {
+    if (value) storageOptions[key] = value;
+  };
+
+  // S3, and S3-compatible stores (Cloudflare R2 / MinIO / Backblaze B2) via a
+  // custom endpoint.
+  addStorageOption("aws_access_key_id", process.env.AWS_ACCESS_KEY_ID);
+  addStorageOption("aws_secret_access_key", process.env.AWS_SECRET_ACCESS_KEY);
+  addStorageOption("aws_session_token", process.env.AWS_SESSION_TOKEN);
+  addStorageOption("aws_region", process.env.AWS_REGION);
+  const s3Endpoint = process.env.AWS_ENDPOINT_URL;
+  if (s3Endpoint) {
+    storageOptions.aws_endpoint = s3Endpoint;
+    // A custom endpoint needs a region; default to "auto" (what R2 expects).
+    if (!storageOptions.aws_region) storageOptions.aws_region = "auto";
+    // object_store rejects a plain-HTTP endpoint unless HTTP is allowed.
+    if (s3Endpoint.startsWith("http://")) storageOptions.aws_allow_http = "true";
+  }
+
+  // Azure Blob.
+  addStorageOption("azure_storage_account_name", process.env.AZURE_STORAGE_ACCOUNT);
+  addStorageOption("azure_storage_account_key", process.env.AZURE_STORAGE_KEY);
+
+  // API key for a hosted (https://) connection. The binding also reads
+  // INFINO_API_KEY on its own, but we pass it explicitly so the credential path
+  // is visible here and we can warn on an obvious misconfiguration.
+  const apiKey = process.env.INFINO_API_KEY?.trim() || undefined;
+
+  // Opt into a connect-time probe so bad credentials or an unreachable bucket
+  // fail at startup instead of on the first search.
+  const validate = ["1", "true", "yes"].includes((process.env.INFINO_MCP_VALIDATE ?? "").toLowerCase());
+
+  // infino_ask runs a model loop billed to the account, so it is offered only
+  // when asked for, and only on an account with the agent tools on.
+  const askTool = ["1", "true", "yes"].includes((process.env.INFINO_MCP_ASK ?? "").toLowerCase());
+
+  const connectOptions: ConnectOptions = {};
+  if (isHosted) {
+    // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
+    // storage, so the object-store credentials don't apply.
+    if (apiKey) {
+      connectOptions.apiKey = apiKey;
+    } else {
+      console.error(
+        "INFINO_MCP_URI is a hosted https:// endpoint but INFINO_API_KEY is not " +
+          "set — requests will likely be rejected with an authentication error.",
+      );
+    }
+  } else {
+    if (Object.keys(storageOptions).length > 0) connectOptions.storageOptions = storageOptions;
+    if (apiKey) {
+      console.error(
+        "INFINO_API_KEY is set but INFINO_MCP_URI is not a hosted https:// " +
+          "endpoint — the key is ignored for local and object-storage connections.",
+      );
+    }
+  }
+  if (validate) connectOptions.validate = true;
+
+  return { uri, isHosted, apiKey, askTool, connectOptions };
+}
