@@ -8,7 +8,6 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
 import { agentErrFor, annotations, fail, type ToolContext } from "./context.js";
 
 /** The largest result, in characters, infino_page declares to a client that
@@ -18,32 +17,17 @@ import { agentErrFor, annotations, fail, type ToolContext } from "./context.js";
  * whole. */
 export const PAGE_RESULT_MAX_CHARS = 500_000;
 
-export function registerPageTools(
-  server: McpServer,
-  { hosted, platform, shapes: kept }: ToolContext,
-  webFetch: boolean,
-): void {
-  if (!platform) return;
+export function registerPageTools(server: McpServer, { hosted, data }: ToolContext, webFetch: boolean): void {
+  if (!data) return;
+  // Both reads are of the connected database.
+  const platform = data.client();
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
 
   // Whether a table has pages is part of its shape, read the way the read
-  // tools (tools/platform.ts) read it and kept in the same map, so a table
-  // either group has asked about is not asked about again.
-  const shapes = kept ?? new Map<string, Promise<TableShape>>();
-  const shapeOf = (table: string): Promise<TableShape> => {
-    let shape = shapes.get(table);
-    if (!shape) {
-      const reading = resolveTableShape(platform, table, "lean", undefined, true, { checkVector: false });
-      shape = reading;
-      shapes.set(table, reading);
-      // A shape that could not be read is not remembered: the next call asks again.
-      reading.catch(() => {
-        if (shapes.get(table) === reading) shapes.delete(table);
-      });
-    }
-    return shape;
-  };
+  // tools (tools/platform.ts) read it and kept in the same place (DataPlane),
+  // so a table either group has asked about is not asked about again.
+  const shapeOf = (table: string) => data.shape(data.database, table);
 
   // The text a row holds is a parse of its page; what the parse loses (a
   // chart's shading, a misread figure) is still on the page, and the service

@@ -5,7 +5,8 @@
 // the auto context layer on: find, read, table_card and validate. Each names
 // its table; a table's shape (its text column, its key, whether it holds
 // documents) is read from the service on the first call that needs it and
-// kept for the process.
+// kept for the process. Each reads the connected database, or another of the
+// account's when the call names it in `database`.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -20,18 +21,17 @@ import {
   readRanges,
   readRows,
 } from "../platform/rows.js";
+import { MAP_FAMILIES, SNIPPET_CHARS, WHOLE_COLUMNS, type TableShape } from "../platform/table-shape.js";
 import {
-  MAP_FAMILIES,
-  SNIPPET_CHARS,
-  WHOLE_COLUMNS,
-  resolveTableShape,
-  type TableShape,
-} from "../platform/table-shape.js";
-import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
-
-/** The card tier a table's shape is read from: the measured one, which
- * every optimized table has and which carries the index roles. */
-const SHAPE_CARD_TIER = "lean";
+  DATABASE_NOTE,
+  agentErrFor,
+  annotations,
+  databaseArg,
+  fail,
+  ok,
+  otherDatabase,
+  type ToolContext,
+} from "./context.js";
 
 /** The bytes a read's numbered lines may take as sent, JSON-escaped and
  * UTF-8 encoded, before each path's share (`readBudget`). MCP clients
@@ -87,37 +87,28 @@ function tableGone(err: unknown): boolean {
   );
 }
 
-export function registerPlatformTools(
-  server: McpServer,
-  { hosted, platform, shapes: kept }: ToolContext,
-): void {
-  if (!platform) return;
+export function registerPlatformTools(server: McpServer, { hosted, data }: ToolContext): void {
+  if (!data) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
 
-  // Each table's shape, read on the first call that names it: its schema,
-  // its card when it has one, and the record of the load that made it. No
-  // search by meaning runs here, so the service is not asked whether it
-  // embeds queries for the table's vector column.
-  const shapes = kept ?? new Map<string, Promise<TableShape>>();
-  const shapeOf = (table: string): Promise<TableShape> => {
-    let shape = shapes.get(table);
-    if (!shape) {
-      const reading = resolveTableShape(platform, table, SHAPE_CARD_TIER, undefined, true, {
-        checkVector: false,
-      });
-      shape = reading;
-      shapes.set(table, reading);
-      // A shape that could not be read is not remembered: the next call asks again.
-      reading.catch(() => {
-        if (shapes.get(table) === reading) shapes.delete(table);
-      });
-    }
-    return shape;
-  };
-  const failed = (tool: string, table: string, err: unknown) => {
-    if (tableGone(err)) shapes.delete(table);
+  // Each call reads the database it names, the connected one when it names
+  // none. Each table's shape, read on the first call that names it and kept
+  // by database (DataPlane): its schema, its card when it has one, and the
+  // record of the load that made it. No search by meaning runs here, so the
+  // service is not asked whether it embeds queries for the table's vector
+  // column. A shape that could not be read is not remembered: the next call
+  // asks again.
+  const shapeOf = (table: string, database?: string): Promise<TableShape> => data.shape(database, table);
+  const failed = (tool: string, table: string, err: unknown, database?: string) => {
+    if (tableGone(err)) data.forget(database, table);
     return fail(`${tool} failed: ${agentErr(err)}`);
+  };
+  // Said beside a result read from another database, so it is not taken for
+  // the connected one's.
+  const from = (database?: string) => {
+    const other = otherDatabase(data, database);
+    return other === undefined ? {} : { database: other };
   };
 
   server.registerTool(
@@ -136,7 +127,8 @@ export function registerPlatformTools(
         "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
         "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
         "use infino_sql. Where the table holds documents (a path column), read the ones a find names whole with " +
-        "infino_read, never page one through infino_sql.",
+        "infino_read, never page one through infino_sql." +
+        DATABASE_NOTE,
       inputSchema: {
         table: z.string().min(1).describe("The table to look in."),
         query: z
@@ -159,20 +151,22 @@ export function registerPlatformTools(
             "The question you are answering, in the words it was asked. With it, the service's grader orders " +
               "the matches for that question before they come back, and the first `limit` of that order are returned.",
           ),
+        database: databaseArg(),
       },
     },
-    async ({ table, query, limit, question }) => {
+    async ({ table, query, limit, question, database }) => {
       try {
-        const shape = await shapeOf(table);
+        const shape = await shapeOf(table, database);
         if (shape.primaryText === "") {
           return fail(
             `find failed: no column of ${table} is full-text indexed, so there is no find over it; ` +
               "infino_sql filters its columns",
           );
         }
-        return ok(await findRows(platform, shape, query, { limit, question }));
+        const found = await findRows(data.client(database), shape, query, { limit, question });
+        return ok({ ...from(database), ...found });
       } catch (err) {
-        return failed("find", table, err);
+        return failed("find", table, err, database);
       }
     },
   );
@@ -194,7 +188,8 @@ export function registerPlatformTools(
         "budget, comes back a page at a time, with `more` saying where its next page starts, and the result's " +
         "`next` lists the infino_read calls that fetch the rest of every document cut short - make them, all in " +
         "one reply. A path the table does not hold comes back as a miss beside the others. A table with no " +
-        "path column holds no documents, and the call says so: read its rows with infino_sql by their key.",
+        "path column holds no documents, and the call says so: read its rows with infino_sql by their key." +
+        DATABASE_NOTE,
       inputSchema: {
         table: z.string().min(1).describe("The table holding the documents."),
         paths: z
@@ -216,12 +211,13 @@ export function registerPlatformTools(
             "Last line to return, in every document named - or a list, one per range, paired with from. " +
               "Default the end.",
           ),
+        database: databaseArg(),
       },
     },
-    async ({ table, paths, from, to }) => {
+    async ({ table, paths, from: first, to, database }) => {
       try {
-        const ranges = readRanges(from, to);
-        const shape = await shapeOf(table);
+        const ranges = readRanges(first, to);
+        const shape = await shapeOf(table, database);
         if (!shape.document) {
           return fail(
             `read failed: ${table} has no document column (a text column named path, or ending in _path, ` +
@@ -229,11 +225,20 @@ export function registerPlatformTools(
               `${shape.keyColumn}`,
           );
         }
-        const files = await readRows(platform, shape, paths, { ranges, budget: readBudget(table, paths) });
-        const next = readNextCalls(files).map((call) => ({ table, ...call }));
-        return ok({ table, files, ...(next.length > 0 ? { next } : {}) });
+        // The calls `next` lists name the database too, so the rest of a
+        // document is read from where its first page was; their share of the
+        // budget grows by that much.
+        const there = from(database);
+        const named =
+          there.database === undefined ? 0 : paths.length * Buffer.byteLength(JSON.stringify(there));
+        const files = await readRows(data.client(database), shape, paths, {
+          ranges,
+          budget: readBudget(table, paths) - named,
+        });
+        const next = readNextCalls(files).map((call) => ({ table, ...there, ...call }));
+        return ok({ table, ...there, files, ...(next.length > 0 ? { next } : {}) });
       } catch (err) {
-        return failed("read", table, err);
+        return failed("read", table, err, database);
       }
     },
   );
@@ -251,7 +256,8 @@ export function registerPlatformTools(
         `card is laid out within a budget: the ${WHOLE_COLUMNS} columns with the most values whole, and the rest ` +
         "as one entry per name family (`property_*`), which infino_describe_columns lists. A table that has " +
         "not been optimized since it was created has no card yet, and the call says so; infino_describe_table " +
-        "gives its columns.",
+        "gives its columns." +
+        DATABASE_NOTE,
       inputSchema: {
         table: z.string().min(1).describe("The table to describe."),
         tier: z
@@ -275,17 +281,18 @@ export function registerPlatformTools(
           .describe(
             `Name families the map of the remaining columns holds at most (default ${MAP_FAMILIES}).`,
           ),
+        database: databaseArg(),
       },
     },
-    async ({ table, tier, whole, families }) => {
+    async ({ table, tier, whole, families, database }) => {
       try {
-        const record = await platform.tableCard(table, tier, {
+        const record = await data.client(database).tableCard(table, tier, {
           whole: whole ?? WHOLE_COLUMNS,
           families: families ?? MAP_FAMILIES,
         });
         return ok(record.card ?? record);
       } catch (err) {
-        return failed("table_card", table, err);
+        return failed("table_card", table, err, database);
       }
     },
   );
@@ -304,7 +311,8 @@ export function registerPlatformTools(
         "(`absent`: no query will find them, so do not search for them again) and carries a `suggestion` " +
         "statement when the one that ran should be rewritten. Sent with no rows, it is the diagnosis alone: " +
         "which of the question's terms the table holds, to check before a query. The terms are looked up in " +
-        "the table's main full-text column.",
+        "the table's main full-text column." +
+        DATABASE_NOTE,
       inputSchema: {
         table: z.string().min(1).describe("The table the statement ran over."),
         question: z
@@ -322,20 +330,25 @@ export function registerPlatformTools(
           .describe(
             "The rows it returned, as objects; an empty array checks the question's terms against the table alone.",
           ),
+        database: databaseArg(),
       },
     },
-    async ({ table, question, statement, rows }) => {
+    async ({ table, question, statement, rows, database }) => {
       try {
-        const shape = await shapeOf(table);
+        const shape = await shapeOf(table, database);
         if (shape.primaryText === "") {
           return fail(
             `validate failed: no column of ${table} is full-text indexed, so there is no text to check the ` +
               "question's terms against",
           );
         }
-        return ok(await platform.validate({ table, column: shape.primaryText, statement, rows, question }));
+        return ok(
+          await data
+            .client(database)
+            .validate({ table, column: shape.primaryText, statement, rows, question }),
+        );
       } catch (err) {
-        return failed("validate", table, err);
+        return failed("validate", table, err, database);
       }
     },
   );

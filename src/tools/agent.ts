@@ -7,17 +7,30 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { DESCRIBE_COLUMNS_LIMIT, columnMatcher, noCard, type AgentApi } from "../agent-api.js";
-import { agentErrFor, annotations, errTextFor, fail, ok, type ToolContext } from "./context.js";
+import {
+  DATABASE_NOTE,
+  agentErrFor,
+  annotations,
+  databaseArg,
+  errTextFor,
+  fail,
+  ok,
+  otherDatabase,
+  type ToolContext,
+} from "./context.js";
 
 export function registerAgentTools(
   server: McpServer,
-  { db, hosted }: ToolContext,
+  { db, hosted, data }: ToolContext,
   agentApi: AgentApi,
   askTool: boolean,
 ): void {
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
+  // Where the account's other databases are reached, the two reads here take
+  // `database`; without it each asks the connected database as it always has.
+  const databaseNote = data ? DATABASE_NOTE : "";
 
   server.registerTool(
     "infino_describe_columns",
@@ -30,7 +43,8 @@ export function registerAgentTools(
         "more columns than infino_describe_table usefully shows; call this with a column's name, or a family " +
         "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
         "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
-        "its schema, names and types only, with `card: false`.",
+        "its schema, names and types only, with `card: false`." +
+        databaseNote,
       inputSchema: {
         table: z.string().min(1).describe("The table to describe."),
         pattern: z
@@ -46,30 +60,48 @@ export function registerAgentTools(
           .positive()
           .optional()
           .describe("Entries to list, most rows with a value first (default 40)."),
+        ...(data ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, pattern, limit }) => {
+    async ({ table, pattern, limit, database }) => {
+      const other = otherDatabase(data, database);
+      const there = other === undefined ? {} : { database: other };
       try {
-        const record = await agentApi.describeColumns(table, { pattern, limit });
+        const record =
+          other === undefined
+            ? await agentApi.describeColumns(table, { pattern, limit })
+            : await data!.quick(other).tableCard(table, undefined, { pattern, limit });
         const card = (record.card ?? record) as { schema?: unknown };
         const columns = Array.isArray(card.schema) ? card.schema : [];
         const matched = typeof record.matched === "number" ? record.matched : columns.length;
-        return ok({ table, pattern, matched, listed: columns.length, columns });
+        return ok({ table, ...there, pattern, matched, listed: columns.length, columns });
       } catch (err) {
         if (!noCard(err)) return fail(`describe_columns failed: ${agentErr(err)}`);
       }
       // No card for the table yet: answer from its schema, as infino_describe_table does.
       try {
         const matches = columnMatcher(pattern);
-        const all = db
-          .openTable(table)
-          .schema()
-          .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }))
+        // The binding reaches the connected database alone, so another
+        // database's schema is read from the service.
+        const fields =
+          other === undefined
+            ? db.openTable(table).schema().fields
+            : ((await data!.quick(other).schema(table)) as unknown as { name: string; type: unknown }[]);
+        const all = fields
+          .map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }))
           .filter((c: { name: string }) => matches(c.name));
         const columns = all.slice(0, limit ?? DESCRIBE_COLUMNS_LIMIT);
-        return ok({ table, pattern, matched: all.length, listed: columns.length, columns, card: false });
+        return ok({
+          table,
+          ...there,
+          pattern,
+          matched: all.length,
+          listed: columns.length,
+          columns,
+          card: false,
+        });
       } catch (err) {
-        return fail(`describe_columns failed: ${errText(err)}`);
+        return fail(`describe_columns failed: ${other === undefined ? errText(err) : agentErr(err)}`);
       }
     },
   );
@@ -85,13 +117,18 @@ export function registerAgentTools(
         "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
         "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
         "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
-        "write the join from infino_describe_table, and infino_sql runs it as written.",
+        "write the join from infino_describe_table, and infino_sql runs it as written." +
+        databaseNote,
       inputSchema: {
         tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
+        ...(data ? { database: databaseArg() } : {}),
       },
     },
-    async ({ tables }) => {
+    async ({ tables, database }) => {
+      const other = otherDatabase(data, database);
       try {
+        if (other !== undefined)
+          return ok({ database: other, ...(await data!.quick(other).joinKeys(tables)) });
         return ok(await agentApi.joinKeys(tables));
       } catch (err) {
         if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);

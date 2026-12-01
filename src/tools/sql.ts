@@ -28,9 +28,11 @@ import { overPool, overPoolNote } from "../platform/rows.js";
 import {
   agentErrFor,
   annotations,
+  databaseArg,
   errTextFor,
   fail,
   ok,
+  otherDatabase,
   timed,
   type AgentContext,
   type ToolContext,
@@ -79,9 +81,25 @@ const OVER_POOL_SQL_HINT =
   "A statement with its own GROUP BY, or an ORDER BY on anything but a search's score, is not reranked " +
   "and returns every row it finds";
 
+// A word that makes a statement a write wherever it sits: a WITH that ends in
+// an INSERT, a SELECT ... INTO. Looked for outside quoted text, in a statement
+// naming another database, where only a read may run. A read naming a column
+// by one of these words unquoted is refused with it, which errs the safe way.
+const WRITE_WORD = /\b(?:insert|update|delete|merge|create|drop|alter|truncate|into)\b/i;
+const QUOTED = /'[^']*'|"[^"]*"/g;
+
+/** The word that makes `code` (a statement without its comments) something
+ * other than a read, or null when it is one: a SELECT or a WITH naming no
+ * write. */
+export function writeWord(code: string): string | null {
+  const lead = /^\s*(\w+)/.exec(code)?.[1] ?? "";
+  if (!READ_STATEMENT.test(code)) return lead.toUpperCase() || "an empty statement";
+  return WRITE_WORD.exec(code.replace(QUOTED, "''"))?.[0].toUpperCase() ?? null;
+}
+
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted }: ToolContext,
+  { db, hosted, data }: ToolContext,
   agent: AgentContext | null,
 ): void {
   const { DESTRUCTIVE } = annotations(hosted);
@@ -101,23 +119,27 @@ export function registerSqlTool(
   // The service's keys among a set of tables, asked for once per set for the
   // server's life. A service that cannot answer leaves the statement unchecked
   // rather than unrun - the check is a guard, not a precondition - and says so
-  // on stderr.
+  // on stderr. `other` is another database of the account, whose keys are
+  // its own: asked of it, and kept under its name.
   const keysAsked = new Map<string, Promise<Join[]>>();
-  function keysAmong(tables: string[]): Promise<Join[]> {
+  function keysAmong(tables: string[], other?: string): Promise<Join[]> {
     const set = [...tables].sort().join(",");
-    let pending = keysAsked.get(set);
+    const kept = other === undefined ? set : `${other}\n${set}`;
+    let pending = keysAsked.get(kept);
     if (!pending) {
-      pending = agentApi!
-        .joinKeys(tables)
+      pending = (other === undefined ? agentApi!.joinKeys(tables) : data!.quick(other).joinKeys(tables))
         .then((record) =>
           ((record.joins as Join[] | undefined) ?? []).filter((j) => typeof j?.predicate === "string"),
         )
         .catch((err) => {
-          console.error(`join_keys for ${set} failed; the statement runs unchecked: ${agentErr(err)}`);
-          keysAsked.delete(set);
+          console.error(
+            `join_keys for ${set}${other === undefined ? "" : ` of ${other}`} failed; ` +
+              `the statement runs unchecked: ${agentErr(err)}`,
+          );
+          keysAsked.delete(kept);
           return [] as Join[];
         });
-      keysAsked.set(set, pending);
+      keysAsked.set(kept, pending);
     }
     return pending;
   }
@@ -140,6 +162,8 @@ export function registerSqlTool(
     rows: RowRecord[],
     tookMs: number,
     checked: Pick<CheckedRows, "validation" | "rerank"> = {},
+    // The other database the rows were read from, said beside them.
+    other?: string,
   ) {
     let connected = null;
     if (asked.expand) {
@@ -174,6 +198,7 @@ export function registerSqlTool(
     const reranked = checked.rerank !== undefined && checked.rerank.skipped === undefined;
     const cut = reranked ? overPool(checked.rerank) : 0;
     return ok({
+      ...(other === undefined ? {} : { database: other }),
       rows: out,
       ...(hint ? { hint } : {}),
       ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
@@ -181,6 +206,79 @@ export function registerSqlTool(
       ...(validation ? { validation } : {}),
       took_ms: tookMs,
     });
+  }
+
+  // A statement over another database of the account, named on the call. Only
+  // a read runs there, over the service's REST routes (the binding reaches the
+  // connected database alone): held to that database's join keys among that
+  // database's tables, checked against its question where it searches a text
+  // column, ordered for the question, and, when the checked read cannot
+  // answer for a statement with no text search, run plain. A write is refused
+  // before anything is sent, and so is `expand`, whose graph is the connected
+  // database's.
+  async function readOnDatabase(
+    other: string,
+    asked: Parameters<typeof readResult>[0],
+    sql: string,
+    question: string | undefined,
+  ) {
+    const write = writeWord(asked.code);
+    if (write !== null) {
+      return fail(
+        `sql refused: with \`database\` only a read runs (a SELECT, or a WITH that only selects), and this ` +
+          `statement names ${write}. A write goes to the connected database: leave \`database\` out. ` +
+          `Nothing was sent to ${other}.`,
+      );
+    }
+    if (asked.expand) {
+      return fail(
+        "sql refused: `expand` reads the connected database's graph and does not go with `database`; drop one.",
+      );
+    }
+    let names: string[];
+    try {
+      names = await data!.tableNames(other);
+    } catch (err) {
+      return fail(`sql failed: the tables of ${other} could not be listed: ${agentErr(err)}`);
+    }
+    const verdict = await joinGate(asked.code, names, (tables) => keysAmong(tables, other));
+    if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
+    const searched = searchedTextColumn(asked.code);
+    const order = question?.trim() || undefined;
+    if (searched || order) {
+      const t0 = performance.now();
+      try {
+        const checked = await data!.quick(other).querySqlValidated(
+          sql,
+          searched
+            ? {
+                table_name: searched.table,
+                field_name: searched.column,
+                ...(question ? { question } : {}),
+              }
+            : undefined,
+          order ? { question: order } : undefined,
+        );
+        const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
+        return await readResult(
+          asked,
+          checked.rows,
+          tookMs,
+          { ...(searched ? { validation: checked.validation ?? {} } : {}), rerank: checked.rerank },
+          other,
+        );
+      } catch (err) {
+        if (searched && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
+      }
+    }
+    try {
+      const t0 = performance.now();
+      const rows = await data!.client(other).querySql(sql);
+      const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
+      return await readResult(asked, rows, tookMs, {}, other);
+    } catch (err) {
+      return fail(`sql failed: ${agentErr(err)}`);
+    }
   }
 
   server.registerTool(
@@ -215,6 +313,11 @@ export function registerSqlTool(
             "the service measured them; `expand: true` adds `connected`, the rows of other tables and facts " +
             "the service's graph links to the result of a read over one table, for one more request to the " +
             "service, which may be metered."
+          : "") +
+        (data
+          ? " With `database`, a read runs over that database of the account instead of the connected one " +
+            "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
+            "is refused there, and `expand` does not go with it."
           : ""),
       inputSchema: {
         query: z
@@ -266,9 +369,18 @@ export function registerSqlTool(
                 ),
             }
           : {}),
+        ...(data
+          ? {
+              database: databaseArg(
+                "Reads only. Another database of the account to run the statement over instead of the " +
+                  "connected one, by the name infino_list_databases gives. A statement that writes is " +
+                  "refused with it, and nothing is sent. Absent, the connected database.",
+              ),
+            }
+          : {}),
       },
     },
-    async ({ query, embed: embeds, question, budget, expand }) => {
+    async ({ query, embed: embeds, question, budget, expand, database }) => {
       try {
         const texts = embeds as Record<string, string> | undefined;
         const sql = guardSql(await applyEmbeds(query, texts));
@@ -276,6 +388,8 @@ export function registerSqlTool(
         // What an account with the agent tools on adds applies to reads alone.
         const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
         const extras = { statement: query, code, embeds: texts, budget, expand };
+        const other = otherDatabase(data, database);
+        if (other !== undefined) return await readOnDatabase(other, extras, sql, question);
         if (agentApi && agentTools) {
           const verdict = await joinGate(code, knownTables(), keysAmong);
           if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
