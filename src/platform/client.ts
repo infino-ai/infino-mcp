@@ -311,9 +311,18 @@ function tokensHeader(headers: Headers, name: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** The most of an error body that is quoted when it is not the service's
+ * JSON envelope: enough for a sentence of plain text, and short enough that
+ * a proxy's HTML error page does not land whole in an error message. */
+const ERROR_TEXT_MAX_CHARS = 500;
+
+/** What a call says when the service answered success with no body where
+ * one was due. */
+export const EMPTY_RESPONSE = "the service sent an empty response";
+
 /** The server's message out of an error body: plain text, or a JSON
  * `{"error": "..."}` or `{"message": "..."}`. Anything else comes back as the
- * raw text. */
+ * raw text, cut to ERROR_TEXT_MAX_CHARS. */
 export function serverMessage(status: number, body: string): string {
   const text = body.trim();
   if (text.startsWith("{")) {
@@ -325,7 +334,7 @@ export function serverMessage(status: number, body: string): string {
       // not JSON after all: fall through to the raw text
     }
   }
-  return text.length > 0 ? text : `HTTP ${status}`;
+  return text.length > 0 ? text.slice(0, ERROR_TEXT_MAX_CHARS) : `HTTP ${status}`;
 }
 
 // --- the client -------------------------------------------------------------------
@@ -437,7 +446,7 @@ export class PlatformDb {
       acceptJson: true,
       timeoutMs: this.timeoutMs,
     });
-    return this.parseJson(exchange, "list_tables") as string[];
+    return (this.parseJson(exchange, "list_tables", true) ?? []) as string[];
   }
 
   /** `POST /v1/schema/{db}` with `{table_name}`: the service's JSON column
@@ -518,6 +527,14 @@ export class PlatformDb {
       // Whatever kept the check from answering, the rows still come.
       return plain({ ...checks, validate: undefined });
     }
+  }
+
+  /** `POST /v1/query_sql/{db}` with `{query, validate}`, sent once, on the
+   * client's own budgets: a refusal is thrown as it came, never answered by
+   * resending the statement plain as `querySqlChecked` does. For a caller
+   * that decides for itself what a refused check means. */
+  async querySqlValidated(sql: string, validate: NonNullable<ReadChecks["validate"]>): Promise<CheckedRows> {
+    return this.checkedRows(await this.postJson("query_sql", { query: sql, validate }, true), "query_sql");
   }
 
   /** `read` with `checks`, and, when the service refuses the `rerank`
@@ -631,7 +648,7 @@ export class PlatformDb {
    * gets) or the bare rows a read that asked for neither does. */
   private checkedRows(exchange: Exchange, op: string): CheckedRows {
     this.refuseArrow(exchange, op);
-    const parsed = this.parseJson(exchange, op);
+    const parsed = this.parseJson(exchange, op, true);
     if (parsed === null) return { rows: [] };
     if (Array.isArray(parsed)) return { rows: parsed as RowRecord[] };
     const envelope = parsed as RowRecord;
@@ -646,8 +663,15 @@ export class PlatformDb {
     };
   }
 
-  private parseJson(exchange: Exchange, op: string): unknown {
-    if (exchange.text.trim().length === 0) return null;
+  /** A response's JSON body. A route that returns a record is owed one, so
+   * an empty success there is the service failing to answer and is thrown,
+   * never handed on as `null`; a read of rows or names, where no body is no
+   * result, passes `emptyOk` and gets `null`. */
+  private parseJson(exchange: Exchange, op: string, emptyOk = false): unknown {
+    if (exchange.text.trim().length === 0) {
+      if (emptyOk) return null;
+      throw new PlatformError(op, exchange.status, EMPTY_RESPONSE);
+    }
     try {
       return JSON.parse(
         exchange.text,

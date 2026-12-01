@@ -147,6 +147,31 @@ test("a read with an empty body is an empty result", async () => {
   assert.deepEqual(await db.querySql("SELECT 1"), []);
 });
 
+test("an empty body is no rows from a checked read too, and no names from a listing", async () => {
+  const empty = () => client([{ status: 200, body: "", headers: { "content-type": "application/json" } }]).db;
+  const validate = { table_name: "docs", field_name: "body" };
+  assert.deepEqual(await empty().querySqlValidated("SELECT 1", validate), { rows: [] });
+  assert.deepEqual(await empty().querySqlChecked("SELECT 1", {}), { rows: [] });
+  assert.deepEqual(await empty().listTables(), []);
+});
+
+test("an empty body from a route that returns a record is an error, never a null", async () => {
+  for (const [op, call] of [
+    ["schema", (db) => db.schema("docs")],
+    ["table_card", (db) => db.tableCard("docs")],
+    ["join_keys", (db) => db.joinKeys(["a", "b"])],
+    ["ask", (db) => db.ask({ question: "q" })],
+  ]) {
+    const { db } = client([{ status: 200, body: " \n", headers: { "content-type": "application/json" } }]);
+    await assert.rejects(call(db), (err) => {
+      assert.ok(err instanceof PlatformError);
+      assert.equal(err.status, 200);
+      assert.equal(err.message, `${op}: the service answered 200: the service sent an empty response`);
+      return true;
+    });
+  }
+});
+
 test("a read that came back as an Arrow stream is refused with a clear error", async () => {
   const { db } = client([
     { status: 200, body: "ARROW1", headers: { "content-type": "application/vnd.apache.arrow.stream" } },
@@ -444,6 +469,18 @@ test("an error body is read as plain text or as JSON", () => {
   assert.equal(serverMessage(400, JSON.stringify({ message: "bad" })), "bad");
   assert.equal(serverMessage(500, JSON.stringify({ other: 1 })), '{"other":1}');
   assert.equal(serverMessage(502, ""), "HTTP 502");
+});
+
+test("an error body that is not the service's JSON is cut to 500 characters", () => {
+  const page = `<html>${"x".repeat(5000)}</html>`;
+  assert.equal(serverMessage(502, page), page.slice(0, 500));
+  assert.equal(serverMessage(502, "y".repeat(500)), "y".repeat(500), "a body at the limit is whole");
+  const long = "z".repeat(2000);
+  assert.equal(
+    serverMessage(400, JSON.stringify({ error: long })),
+    long,
+    "the service's own words are not cut",
+  );
 });
 
 test("a refusal is a PlatformError carrying the status and the service's message", async () => {
