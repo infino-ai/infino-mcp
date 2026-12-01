@@ -26,10 +26,12 @@ import {
   DATABASE_NOTE,
   agentErrFor,
   annotations,
+  batched,
   databaseArg,
   fail,
   ok,
   otherDatabase,
+  queriesArg,
   reachesAccount,
   tableArg,
   tableOf,
@@ -140,6 +142,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
             "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
             "use infino_sql. Where the table holds documents (a path column), read the ones a find names whole with " +
             "infino_read, never page one through infino_sql.") +
+        " Several finds at once: pass `queries`." +
         (described ? fixedTableLacks(described, "full text") : "") +
         databaseNote,
       inputSchema: {
@@ -147,9 +150,16 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         query: z
           .string()
           .min(1)
+          .optional()
           .describe(
             "The exact text to find, as it appears in the rows - a name, an identifier, a phrase. One line.",
           ),
+        queries: queriesArg(
+          "Several exact strings in one call, found at the same time in the one table and sharing the " +
+            "other arguments; the result is then `results`, one find's result per string in the same " +
+            "order, each under its `query`, a failed one as its `error`. Use it in place of one call per " +
+            "string. With it, `query` is not read.",
+        ),
         limit: z
           .number()
           .int()
@@ -167,7 +177,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table: named, query, limit, question, database }) => {
+    batched("find", async ({ table: named, query, limit, question, database }) => {
       const table = pick(named);
       try {
         const shape = await shapeOf(table, database);
@@ -182,7 +192,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
       } catch (err) {
         return failed("find", table, err, database);
       }
-    },
+    }),
   );
 
   server.registerTool(

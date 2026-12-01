@@ -105,6 +105,9 @@ export function validationUnavailable(err: unknown): boolean {
 export interface ColumnLookup {
   pattern: string;
   limit?: number;
+  /** What the caller needs the columns for: the service then puts the
+   * matching columns that question needs first. */
+  question?: string;
 }
 
 /** Column entries a lookup lists when it names no `limit`, the service's own
@@ -220,7 +223,11 @@ export class AgentApi {
   /** The column entries of `table`'s card whose names match `pattern`, most
    * populated first, as the service's optimizer last described them. */
   async describeColumns(table: string, lookup: ColumnLookup): Promise<Record<string, unknown>> {
-    return this.db.tableCard(table, undefined, { pattern: lookup.pattern, limit: lookup.limit });
+    return this.db.tableCard(table, undefined, {
+      pattern: lookup.pattern,
+      limit: lookup.limit,
+      question: lookup.question,
+    });
   }
 
   /** The keys two or more tables join on, found by the service on their

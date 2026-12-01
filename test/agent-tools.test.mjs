@@ -169,6 +169,16 @@ async function standIn(features) {
       if (req.url === "/v1/account/features") {
         return typeof features === "number" ? send(features, { error: "no" }) : send(200, features);
       }
+      if (req.url.startsWith("/v1/table_card/catalog?") && req.url.includes("question=")) {
+        return send(200, {
+          matched: 2,
+          note: "ranked for the question: property_b, property_a",
+          card: { schema: [{ name: "property_b" }, { name: "property_a" }] },
+        });
+      }
+      if (req.url.startsWith("/v1/table_card/catalog?table=noted")) {
+        return send(200, { matched: 1, note: "not asked for", card: { schema: [{ name: "a" }] } });
+      }
       if (req.url.startsWith("/v1/table_card/catalog?")) {
         return send(200, { matched: 3, card: { schema: [{ name: "property_a" }, { name: "property_b" }] } });
       }
@@ -293,3 +303,91 @@ for (const [why, features] of [
     assert.ok(listed.includes("infino_sql"), "the server still serves the binding's tools");
   });
 }
+
+test("describe_columns sends a question with the lookup, and only when one is given", async () => {
+  const { calls, fetchImpl } = recordingFetch(200, { matched: 0, card: { schema: [] } });
+  const api = new AgentApi(ENDPOINT, "inf_key", fetchImpl);
+  await api.describeColumns("events", { pattern: "*", question: "which column holds the tier?" });
+  await api.describeColumns("events", { pattern: "*" });
+  const [asked, plain] = calls.map((c) => new URL(c.url).searchParams);
+  assert.equal(asked.get("question"), "which column holds the tier?");
+  assert.equal(asked.get("pattern"), "*");
+  assert.equal(plain.has("question"), false);
+});
+
+test("describe_columns with a question ranks the columns for it, and needs no pattern then", async () => {
+  const { client, svc } = await serve({ agent_apis: true });
+  const describe = async (args) => {
+    const before = svc.seen.length;
+    const result = await client.callTool({ name: "infino_describe_columns", arguments: args });
+    const cards = svc.seen.slice(before).filter((r) => r.url.startsWith("/v1/table_card/"));
+    return {
+      ok: !result.isError,
+      text: result.content[0].text,
+      asked: cards.map((r) => Object.fromEntries(new URL(r.url, "http://stand-in").searchParams)),
+    };
+  };
+
+  // A question alone: every column, ranked for it, with the service's note.
+  const ranked = await describe({ table: "events", question: "  which property is billed?  " });
+  assert.ok(ranked.ok, ranked.text);
+  assert.deepEqual(ranked.asked, [{ table: "events", pattern: "*", question: "which property is billed?" }]);
+  assert.deepEqual(JSON.parse(ranked.text), {
+    table: "events",
+    pattern: "*",
+    matched: 2,
+    listed: 2,
+    columns: [{ name: "property_b" }, { name: "property_a" }],
+    note: "ranked for the question: property_b, property_a",
+  });
+
+  // With a pattern and a limit too, all three go to the service.
+  const narrowed = await describe({ table: "events", pattern: "property_*", limit: 5, question: "billing" });
+  assert.ok(narrowed.ok, narrowed.text);
+  assert.deepEqual(narrowed.asked, [
+    { table: "events", pattern: "property_*", limit: "5", question: "billing" },
+  ]);
+
+  // Without a question the call and its result are as they were: no
+  // question is sent, and a note the service adds is not passed on.
+  for (const args of [
+    { table: "noted", pattern: "*" },
+    { table: "noted", pattern: "*", question: "   " },
+  ]) {
+    const plain = await describe(args);
+    assert.ok(plain.ok, plain.text);
+    assert.deepEqual(plain.asked, [{ table: "noted", pattern: "*" }]);
+    assert.deepEqual(Object.keys(JSON.parse(plain.text)), [
+      "table",
+      "pattern",
+      "matched",
+      "listed",
+      "columns",
+    ]);
+  }
+
+  // Neither a pattern nor a question: refused before anything is asked.
+  for (const args of [{ table: "events" }, { table: "events", question: " " }]) {
+    const neither = await describe(args);
+    assert.ok(!neither.ok);
+    assert.equal(
+      neither.text,
+      "describe_columns needs `pattern`, or `question` (what you need the columns for)",
+    );
+    assert.deepEqual(neither.asked, []);
+  }
+
+  const { tools } = await client.listTools();
+  const schema = tools.find((t) => t.name === "infino_describe_columns").inputSchema;
+  assert.deepEqual(schema.required, ["table"]);
+  assert.equal(schema.properties.question.type, "string");
+});
+
+test("join_keys says a call may spend model tokens", async () => {
+  const { client } = await serve({ agent_apis: true });
+  const { tools } = await client.listTools();
+  assert.match(
+    tools.find((t) => t.name === "infino_join_keys").description,
+    /A call may ask a language model, and so spend model tokens on the account\./,
+  );
+});

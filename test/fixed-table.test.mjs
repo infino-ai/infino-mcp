@@ -367,7 +367,8 @@ test("a fixed table with no card, documents, pages or full text is described fro
 async function assertGeneral(served, plain) {
   for (const [name, tool] of served.tools) assert.equal(tool.description, description(plain, name), name);
   assert.equal(served.instructions, plain.instructions);
-  assert.ok(!served.tools.get("infino_find").inputSchema.required.includes("table"));
+  // With `queries` beside it `query` is optional too, so nothing may be required at all.
+  assert.ok(!(served.tools.get("infino_find").inputSchema.required ?? []).includes("table"));
   assert.match(served.log.stderr, /ready on stdio .*table: conversations\)/);
 }
 
@@ -555,6 +556,15 @@ test("in the table scope infino_sql refuses a statement that reaches another tab
   }
   const both = await call("infino_sql", { query: "SELECT * FROM accounts, tickets" });
   assert.match(both.text, /the statement names tickets, accounts, another table/);
+
+  // Every statement of a batch is held the same way, each on its own.
+  const batch = await call("infino_sql", {
+    queries: ["SELECT count(*) AS n FROM conversations", "SELECT * FROM tickets"],
+  });
+  const [mine, theirs] = JSON.parse(batch.text).results;
+  // The stand-in answers no plain read; what matters is that it was sent.
+  assert.doesNotMatch(mine.error ?? "", /held to/, batch.text);
+  assert.match(theirs.error, /^sql refused: this server is held to the conversations table/);
 
   // A statement over the fixed table alone runs, a mention of another table
   // in a comment included.

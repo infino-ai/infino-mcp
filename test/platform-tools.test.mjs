@@ -394,3 +394,42 @@ test("a table the service no longer finds is forgotten, and read afresh on the n
   assert.ok(back.ok, back.text);
   assert.deepEqual(back.routes, ["schema", "table_card", "hydrate", "query_sql"], "the shape was read again");
 });
+
+test("find with queries runs each string, shares the other arguments, and reports a failed one beside the rest", async () => {
+  const { svc, call } = await serve({ agent_apis: true });
+  const alone = await call("infino_find", { table: "docs", query: "indemnity", limit: 1 });
+  assert.ok(alone.ok, alone.text);
+
+  const queries = ["indemnity", "two\nlines", "fees"];
+  const batch = await call("infino_find", { table: "docs", queries, limit: 1, question: "what is capped?" });
+  assert.ok(batch.ok, batch.text);
+  const body = JSON.parse(batch.text);
+  assert.deepEqual(Object.keys(body), ["results", "took_ms"]);
+  assert.deepEqual(
+    body.results.map((r) => r.query),
+    queries,
+  );
+  // Each entry is the result the string returns alone.
+  assert.deepEqual(body.results[0], JSON.parse(alone.text));
+  assert.deepEqual(body.results[1], {
+    query: "two\nlines",
+    error: "find failed: find matches a single string: the query must not contain a newline",
+  });
+  assert.equal(body.results[2].total, 2);
+  assert.equal(body.results[2].matches.length, 1);
+  // One statement per string that could run, each carrying the question.
+  assert.deepEqual(batch.routes, ["query_sql", "query_sql"]);
+  for (const sent of svc.seen.slice(-2))
+    assert.deepEqual(sent.body.rerank, { question: "what is capped?", k: 1 });
+
+  const neither = await call("infino_find", { table: "docs" });
+  assert.ok(!neither.ok);
+  assert.equal(neither.text, "find: give query, or queries for several at once");
+  assert.deepEqual(neither.routes, []);
+
+  // A table the batch cannot be run over fails each string, not the call.
+  const none = await call("infino_find", { table: "accounts", queries: ["gold", "silver"] });
+  assert.ok(none.ok, none.text);
+  for (const entry of JSON.parse(none.text).results)
+    assert.match(entry.error, /^find failed: no column of accounts/);
+});
