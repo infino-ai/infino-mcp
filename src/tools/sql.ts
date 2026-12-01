@@ -46,25 +46,141 @@ const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 // hybrid_search TVFs run from SQL (the engine itself never embeds). The
 // injected values are model-generated floats, so there's no injection surface;
 // a referenced placeholder with no supplied text is a hard error.
-async function applyEmbeds(sql: string, embeds: Record<string, string> | undefined): Promise<string> {
+//
+// On Infino Cloud a column the service filled is not this embedder's to
+// query: its vectors are of the service's model. `serviceEmbeds` says, for
+// the table and vector column of the search call a placeholder stands in,
+// whether the service embeds a query for it. Such a placeholder is left for
+// the service: `folded` holds its text, and the statement carries a marker
+// where it stood (`foldedForService` writes the service's placeholder there
+// once the statement has been read). A placeholder outside a search call
+// that names its table and column, or with no `serviceEmbeds` to ask, is
+// embedded here as ever.
+export async function applyEmbeds(
+  sql: string,
+  embeds: Record<string, string> | undefined,
+  serviceEmbeds?: (table: string, column: string) => Promise<boolean>,
+): Promise<{ sql: string; folded: string[] }> {
   const referenced = new Set<string>();
   for (const m of sql.matchAll(PLACEHOLDER)) referenced.add(m[1]);
-  if (referenced.size === 0) return sql;
+  if (referenced.size === 0) return { sql, folded: [] };
   if (!embeds) {
     throw new Error(
       `query has placeholder(s) {{${[...referenced].join("}}, {{")}}} but no 'embed' map was provided`,
     );
   }
-  const literals = new Map<string, string>();
   for (const name of referenced) {
     const text = embeds[name];
     if (typeof text !== "string" || text.length === 0) {
       throw new Error(`no 'embed' text supplied for placeholder {{${name}}}`);
     }
-    const vec = await embed(text);
-    literals.set(name, `'${Array.from(vec).join(",")}'`);
   }
-  return sql.replace(PLACEHOLDER, (full, name) => literals.get(name) ?? full);
+  // Each placeholder by where it stands: one name may search two tables.
+  const searched = serviceEmbeds ? searchedVectorColumns(sql) : new Map<number, VectorSlot>();
+  const forService = new Map<number, VectorSlot>();
+  for (const [at, slot] of searched) {
+    if (await serviceEmbeds!(slot.table, slot.column)) forService.set(at, slot);
+  }
+  const literals = new Map<string, string>();
+  for (const m of sql.matchAll(PLACEHOLDER)) {
+    if (forService.has(m.index) || literals.has(m[1])) continue;
+    literals.set(m[1], `'${Array.from(await embed(embeds[m[1]])).join(",")}'`);
+  }
+  const folded: string[] = [];
+  let out = "";
+  let copied = 0;
+  for (const m of sql.matchAll(PLACEHOLDER)) {
+    const slot = forService.get(m.index);
+    const text = embeds[m[1]];
+    if (slot && text.includes(SERVICE_PLACEHOLDER_CLOSE)) {
+      throw new Error(
+        `the embed text for {{${m[1]}}} contains ${SERVICE_PLACEHOLDER_CLOSE}, which ends the service's ` +
+          "placeholder; reword the text without it",
+      );
+    }
+    const [from, to] = slot ? [slot.from, slot.to] : [m.index, m.index + m[0].length];
+    out += sql.slice(copied, from) + (slot ? foldMarker(folded.push(text) - 1) : literals.get(m[1]));
+    copied = to;
+  }
+  return { sql: out + sql.slice(copied), folded };
+}
+
+/** The service's own placeholder, `{{q:"text"}}`: the text is embedded by
+ * the service before the statement runs. It reads the text as written up to
+ * the first `"}}`, with no escape, so quotes, braces and line breaks travel
+ * as they are and a text holding that sequence cannot be sent. */
+const SERVICE_PLACEHOLDER_OPEN = '{{q:"';
+const SERVICE_PLACEHOLDER_CLOSE = '"}}';
+
+/** What stands in a statement for a placeholder the service will embed,
+ * while this server reads the statement (the guard, the join check, the
+ * searched column): a string literal, as an inlined vector is, holding the
+ * place of `folded[n]`. The text itself is kept out of the statement until
+ * it is sent, so nothing in it is read as SQL here. */
+const foldMarker = (n: number): string => `'\u0001${n}\u0001'`;
+// eslint-disable-next-line no-control-regex
+const FOLD_MARKER = /'\u0001(\d+)\u0001'/g;
+
+/** `sql` as the service is sent it: each marker `applyEmbeds` left replaced
+ * by the service's placeholder carrying its text. */
+export function foldedForService(sql: string, folded: readonly string[]): string {
+  return sql.replace(FOLD_MARKER, (full, n) =>
+    folded[Number(n)] === undefined
+      ? full
+      : `${SERVICE_PLACEHOLDER_OPEN}${folded[Number(n)]}${SERVICE_PLACEHOLDER_CLOSE}`,
+  );
+}
+
+/** A placeholder standing as the query of a search call: the table and
+ * vector column the call names, and the span the placeholder takes, with
+ * the quotes a caller put around it. */
+interface VectorSlot {
+  table: string;
+  column: string;
+  from: number;
+  to: number;
+}
+
+const SQL_STRING = String.raw`'((?:[^']|'')*)'`;
+const SLOT = String.raw`('?)(\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\})`;
+const COMMA = String.raw`\s*,\s*`;
+// vector_search('table', 'vec_col', {{q}}, k)
+const VECTOR_CALL = new RegExp(
+  String.raw`\bvector_search\s*\(\s*${SQL_STRING}${COMMA}${SQL_STRING}${COMMA}${SLOT}`,
+  "dgi",
+);
+// hybrid_search('table', 'text_col', 'terms', 'vec_col', {{q}}, k)
+const HYBRID_CALL = new RegExp(
+  String.raw`\bhybrid_search\s*\(\s*${SQL_STRING}${COMMA}${SQL_STRING}${COMMA}${SQL_STRING}${COMMA}${SQL_STRING}${COMMA}${SLOT}`,
+  "dgi",
+);
+
+/** The placeholders of `sql` that stand as the query vector of a
+ * vector_search or hybrid_search call naming its table and vector column as
+ * string literals, by where each `{{` stands. A placeholder anywhere else
+ * is not in the map: its table cannot be read off the statement. */
+function searchedVectorColumns(sql: string): Map<number, VectorSlot> {
+  const unquote = (literal: string) => literal.replaceAll("''", "'");
+  const slots = new Map<number, VectorSlot>();
+  const calls = [
+    { call: VECTOR_CALL, column: 2, slot: 4 },
+    { call: HYBRID_CALL, column: 4, slot: 6 },
+  ];
+  for (const { call, column, slot } of calls) {
+    for (const m of sql.matchAll(call)) {
+      const [at, end] = m.indices![slot]!;
+      // '{{q}}' is the same query: the service's placeholder carries its
+      // own quotes, so the caller's go with it.
+      const quoted = m[slot - 1] === "'" && sql[end] === "'";
+      slots.set(at, {
+        table: unquote(m[1]),
+        column: unquote(m[column]),
+        from: quoted ? at - 1 : at,
+        to: quoted ? end + 1 : end,
+      });
+    }
+  }
+  return slots;
 }
 
 // The database's tables, for the join check: listed at most once a minute,
@@ -318,6 +434,10 @@ export function registerSqlTool(
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
             "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
             "is refused there, and `expand` does not go with it."
+          : "") +
+        (data
+          ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
+            "by the service, with the model that filled the table, not by this server."
           : ""),
       inputSchema: {
         query: z
@@ -383,13 +503,23 @@ export function registerSqlTool(
     async ({ query, embed: embeds, question, budget, expand, database }) => {
       try {
         const texts = embeds as Record<string, string> | undefined;
-        const sql = guardSql(await applyEmbeds(query, texts));
+        const other = otherDatabase(data, database);
+        const filled = await applyEmbeds(
+          query,
+          texts,
+          data ? (table, column) => data.serviceEmbeds(other, table, column) : undefined,
+        );
+        const sql = guardSql(filled.sql);
+        // The statement as the service is sent it, when it holds a query the
+        // service embeds: such a statement runs over the service's REST
+        // routes, never through the binding, which would send the marker.
+        const sent = filled.folded.length > 0 ? foldedForService(sql, filled.folded) : sql;
+        const overRest = sent !== sql;
         const code = withoutComments(sql);
         // What an account with the agent tools on adds applies to reads alone.
         const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
         const extras = { statement: query, code, embeds: texts, budget, expand };
-        const other = otherDatabase(data, database);
-        if (other !== undefined) return await readOnDatabase(other, extras, sql, question);
+        if (other !== undefined) return await readOnDatabase(other, extras, sent, question);
         if (agentApi && agentTools) {
           const verdict = await joinGate(code, knownTables(), keysAmong);
           if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
@@ -401,7 +531,7 @@ export function registerSqlTool(
           const t0 = performance.now();
           try {
             const checked = await agentApi.querySqlChecked(
-              sql,
+              sent,
               searched ? { ...searched, ...(question ? { question } : {}) } : null,
               asked ? { question: asked } : undefined,
             );
@@ -420,7 +550,13 @@ export function registerSqlTool(
             // A deployment that cannot check results runs the query unchecked.
           }
         }
-        const { value: rows, tookMs } = timed(() => db.querySql(sql));
+        const t0 = performance.now();
+        const { value: rows, tookMs } = overRest
+          ? {
+              value: await data!.client().querySql(sent),
+              tookMs: Math.round((performance.now() - t0) * 1000) / 1000,
+            }
+          : timed(() => db.querySql(sql));
         if (reads) return await readResult(extras, rows as RowRecord[], tookMs);
         return ok({ rows, took_ms: tookMs });
       } catch (err) {
