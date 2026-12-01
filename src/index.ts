@@ -45,6 +45,7 @@ import { registerCatalogTools } from "./tools/catalog.js";
 import { agentErrFor, type Db, type ToolContext } from "./tools/context.js";
 import { registerDocumentTools } from "./tools/documents.js";
 import { registerHydrateTools } from "./tools/hydrate.js";
+import { registerPageTools } from "./tools/pages.js";
 import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
@@ -58,7 +59,7 @@ import { registerSqlTool } from "./tools/sql.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, connectOptions } = readConfig();
+const { uri, isHosted, apiKey, askTool, webFetchTool, connectOptions } = readConfig();
 
 let db: Db;
 try {
@@ -160,6 +161,7 @@ if (endpoint && apiKey && agentTools) {
   // tools keep, so a load drops what is remembered of its table.
   const platformCtx: ToolContext = { ...ctx, platform, shapes: new Map() };
   registerHydrateTools(server, platformCtx);
+  registerPageTools(server, platformCtx, webFetchTool);
   registerPlatformTools(server, platformCtx);
 }
 
