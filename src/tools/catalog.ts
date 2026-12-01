@@ -17,7 +17,7 @@ const COLUMN_TYPES = ["utf8", "large_utf8", "bool", "int32", "int64", "float32",
 // searches' column inference, and the tables the server creates all agree.
 const VECTOR_COLUMN = "embedding";
 
-export function registerCatalogTools(server: McpServer, { db, hosted }: ToolContext): void {
+export function registerCatalogTools(server: McpServer, { db, hosted, readOnly }: ToolContext): void {
   const { READ_ONLY, ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
 
@@ -65,6 +65,8 @@ export function registerCatalogTools(server: McpServer, { db, hosted }: ToolCont
   );
 
   // --- catalog management ------------------------------------------------------
+  // Every tool from here on writes, so a read-only server offers none of them.
+  if (readOnly) return;
 
   server.registerTool(
     "infino_create_database",

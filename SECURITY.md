@@ -26,8 +26,10 @@ credentials on the user's machine:
 - Storage credentials and the hosted API key (`INFINO_API_KEY`) are read from
   environment variables and used only to reach the store or endpoint you
   configure; they are **never logged or returned in tool output**.
-- **Who can write is decided outside the server.** The full toolset, writes
-  included, is always available to the agent. On Infino Cloud the API key's
+- **Who can write is decided outside the server**, unless the host sets
+  `INFINO_MCP_READ_ONLY`, which leaves the write tools out and holds
+  `infino_sql` to reads. By default the full toolset, writes
+  included, is available to the agent. On Infino Cloud the API key's
   capabilities bound what the connection may do (a read-scoped key is refused
   every write). Locally, point the server only at data the agent may change.
   Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) so

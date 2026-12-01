@@ -16,12 +16,13 @@ import {
   fail,
   ok,
   otherDatabase,
+  reachesAccount,
   type ToolContext,
 } from "./context.js";
 
 export function registerAgentTools(
   server: McpServer,
-  { db, hosted, data }: ToolContext,
+  { db, hosted, data, scope }: ToolContext,
   agentApi: AgentApi,
   askTool: boolean,
 ): void {
@@ -30,7 +31,8 @@ export function registerAgentTools(
   const agentErr = agentErrFor(hosted);
   // Where the account's other databases are reached, the two reads here take
   // `database`; without it each asks the connected database as it always has.
-  const databaseNote = data ? DATABASE_NOTE : "";
+  const account = reachesAccount({ data, scope });
+  const databaseNote = account ? DATABASE_NOTE : "";
 
   server.registerTool(
     "infino_describe_columns",
@@ -60,7 +62,7 @@ export function registerAgentTools(
           .positive()
           .optional()
           .describe("Entries to list, most rows with a value first (default 40)."),
-        ...(data ? { database: databaseArg() } : {}),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
     async ({ table, pattern, limit, database }) => {
@@ -121,7 +123,7 @@ export function registerAgentTools(
         databaseNote,
       inputSchema: {
         tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
-        ...(data ? { database: databaseArg() } : {}),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
     async ({ tables, database }) => {
