@@ -208,3 +208,42 @@ test("a blank scope is the account scope, and the setting changes nothing on a l
   assert.deepEqual(await surface({ INFINO_MCP_SCOPE: "" }), plain);
   assert.deepEqual(await surface({ INFINO_MCP_SCOPE: "database" }), plain);
 });
+
+test("the scope holds every query of a batch: a database sent with queries reaches only the connected one", async () => {
+  const { call, svc } = await serve({ INFINO_MCP_SCOPE: "database" });
+  const other = { database: "archive" };
+
+  const sql = await call("infino_sql", { queries: [SEARCH, SEARCH.replace("10)", "20)")], ...other });
+  assert.ok(sql.ok, sql.text);
+  assert.deepEqual(sql.databases, ["catalog"]);
+  assert.equal(sql.body.results.length, 2);
+  for (const entry of sql.body.results) {
+    assert.deepEqual(entry.rows, [{ served_by: "catalog" }]);
+    assert.ok(!("database" in entry));
+  }
+
+  const found = await call("infino_find", { table: "docs", queries: ["indemnity", "fees"], ...other });
+  assert.ok(found.ok, found.text);
+  assert.deepEqual(found.databases, ["catalog"]);
+  for (const entry of found.body.results) assert.match(JSON.stringify(entry), /held in catalog/);
+
+  const searched = await call("infino_hybrid_search", {
+    table: "docs",
+    queries: ["indemnity", "fees"],
+    question: "what does the indemnity clause say?",
+    ...other,
+  });
+  assert.ok(searched.ok, searched.text);
+  assert.deepEqual(searched.databases, ["catalog"]);
+  assert.equal(searched.body.results.length, 2);
+  assert.ok(!svc.seen.some((r) => r.database === "archive"));
+});
+
+test("in the account scope every query of a batch reaches the database named", async () => {
+  const { call } = await serve({});
+  const sql = await call("infino_sql", { queries: [SEARCH, "DELETE FROM docs"], database: "archive" });
+  assert.ok(sql.ok, sql.text);
+  assert.deepEqual(sql.databases, ["archive"]);
+  assert.equal(sql.body.results[0].database, "archive");
+  assert.match(sql.body.results[1].error, /sql refused/);
+});

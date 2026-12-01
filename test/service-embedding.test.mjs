@@ -619,3 +619,53 @@ test("the tools say who embeds on an account with the features on, and nothing n
   }
   assert.doesNotMatch(withFeatures.infino_keyword_search, /embedded by the service/);
 });
+
+test("a batch of searches over a table the service embedded sends each query's text, and returns each result", async () => {
+  const { call } = await serve(ON);
+  const alone = await call("infino_semantic_search", { table: "docs", query: "go jobs", k: 3 });
+  assert.ok(alone.ok, alone.text);
+
+  const semantic = await call("infino_semantic_search", {
+    table: "docs",
+    queries: ["rust jobs", "go jobs"],
+    k: 3,
+  });
+  assert.ok(semantic.ok, semantic.text);
+  assert.deepEqual(Object.keys(semantic.body), ["results", "took_ms"]);
+  assert.deepEqual(
+    semantic.body.results.map((r) => r.query),
+    ["rust jobs", "go jobs"],
+  );
+  // Each entry is a search's own result, under its query first.
+  for (const entry of semantic.body.results) {
+    assert.deepEqual(Object.keys(entry).sort(), [...SEARCH_KEYS].sort());
+    assert.equal(Object.keys(entry)[0], "query");
+  }
+  assert.deepEqual({ ...semantic.body.results[1], took_ms: 0 }, { ...alone.body, took_ms: 0 });
+  assert.deepEqual(
+    semantic.sent.filter((r) => r.route === "vector_search").map((r) => [r.body.query_text, r.body.k]),
+    [
+      ["rust jobs", 3],
+      ["go jobs", 3],
+    ],
+  );
+  assert.deepEqual(semantic.embedded, [], "this server's embedder is not asked");
+
+  const hybrid = await call("infino_hybrid_search", { table: "docs", queries: ["rust", "go"] });
+  assert.ok(hybrid.ok, hybrid.text);
+  assert.deepEqual(
+    hybrid.body.results.map((r) => [r.query, r.results.length]),
+    [
+      ["rust", 1],
+      ["go", 1],
+    ],
+  );
+  assert.equal(hybrid.sent.filter((r) => r.route === "hybrid_search").length, 2);
+});
+
+test("an account without the features is not offered queries on any search", async () => {
+  const { client } = await serve(OFF);
+  for (const tool of (await client.listTools()).tools) {
+    assert.ok(!("queries" in (tool.inputSchema.properties ?? {})), tool.name);
+  }
+});

@@ -51,16 +51,27 @@ export function registerAgentTools(
         "more columns than infino_describe_table usefully shows; call this with a column's name, or a family " +
         "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
         "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
-        "its schema, names and types only, with `card: false`." +
+        "its schema, names and types only, with `card: false`. With `question`, the matching columns that " +
+        "question needs come first, and `pattern` may be left out to rank every column." +
         databaseNote,
       inputSchema: {
         ...tableArg(ctx, z.string().min(1).describe("The table to describe.")),
         pattern: z
           .string()
           .min(1)
+          .optional()
           .describe(
             "A column name, matched whole; `*` matches any run of characters, for a prefix (`property_*`) " +
-              "or a word anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter.",
+              "or a word anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter. " +
+              "Needed unless `question` is given; every column when it is and this is absent.",
+          ),
+        question: z
+          .string()
+          .optional()
+          .describe(
+            "What you need the columns for, in a sentence: the matching columns that question needs come " +
+              "first, best first, the rest after by rows with a value, and the result carries the service's " +
+              "`note` on the order when it gives one. Absent, the columns come by rows with a value alone.",
           ),
         limit: z
           .number()
@@ -71,19 +82,27 @@ export function registerAgentTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table: named, pattern, limit, database }) => {
-      const table = pick(named);
+    async ({ table: namedTable, pattern: named, limit, question, database }) => {
+      const table = pick(namedTable);
+      const asked = question?.trim() || undefined;
+      if (named === undefined && !asked) {
+        return fail("describe_columns needs `pattern`, or `question` (what you need the columns for)");
+      }
+      const pattern = named ?? "*";
+      const lookup = { pattern, limit, ...(asked ? { question: asked } : {}) };
       const other = otherDatabase(data, database);
       const there = other === undefined ? {} : { database: other };
       try {
         const record =
           other === undefined
-            ? await agentApi.describeColumns(table, { pattern, limit })
-            : await data!.quick(other).tableCard(table, undefined, { pattern, limit });
+            ? await agentApi.describeColumns(table, lookup)
+            : await data!.quick(other).tableCard(table, undefined, lookup);
         const card = (record.card ?? record) as { schema?: unknown };
         const columns = Array.isArray(card.schema) ? card.schema : [];
         const matched = typeof record.matched === "number" ? record.matched : columns.length;
-        return ok({ table, ...there, pattern, matched, listed: columns.length, columns });
+        // What the service says of the order it gave the columns for the question.
+        const note = asked && typeof record.note === "string" ? { note: record.note } : {};
+        return ok({ table, ...there, pattern, matched, listed: columns.length, columns, ...note });
       } catch (err) {
         if (!noCard(err)) return fail(`describe_columns failed: ${agentErr(err)}`);
       }
@@ -128,7 +147,8 @@ export function registerAgentTools(
           "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
           "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
           "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
-          "write the join from infino_describe_table, and infino_sql runs it as written." +
+          "write the join from infino_describe_table, and infino_sql runs it as written. A call may ask a " +
+          "language model, and so spend model tokens on the account." +
           databaseNote,
         inputSchema: {
           tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),

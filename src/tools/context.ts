@@ -182,6 +182,63 @@ export const fail = (message: string) => ({
   isError: true,
 });
 
+type ToolResult = ReturnType<typeof ok> | ReturnType<typeof fail>;
+
+/** The most queries one find, search or SQL call carries in `queries`. */
+export const BATCH_MAX = 16;
+
+/** The `queries` argument of a tool that takes several queries in one call. */
+export const queriesArg = (description: string) =>
+  z.array(z.string().min(1)).max(BATCH_MAX).optional().describe(description);
+
+/** A tool's `query` argument and, where it takes several in one call
+ * (`several`: an Infino Cloud account with the agent tools on), `queries`
+ * beside it, with `query` then optional. Everywhere else `query` alone, as
+ * it always was. */
+export const queryArgs = (
+  several: boolean,
+  query: string,
+  queries: string,
+): { query: z.ZodOptional<z.ZodString>; queries?: ReturnType<typeof queriesArg> } =>
+  several
+    ? { query: z.string().optional().describe(query), queries: queriesArg(queries) }
+    : // Typed as the optional one, so one handler reads either; the schema
+      // a client is shown, and held to, is the required string.
+      { query: z.string().describe(query) as unknown as z.ZodOptional<z.ZodString> };
+
+/** One call, several queries. With `queries`, each runs through `single` at
+ * the same time, exactly as it would alone, and the results come back in the
+ * same order, each under its query: `{results: [{query, ...result}], took_ms}`,
+ * a failed one as `{query, error}` beside the others rather than in place of
+ * them. `single` is told how many queries the call carries (`share`), so a
+ * tool with a size budget can divide it. With `queries`, `query` is not
+ * read. Without it (or with an empty list), `query` runs alone and its
+ * result is returned as it is. Neither is a refusal that says so. The cap
+ * on `queries` is the schema's (`queriesArg`). Returns the tool's handler. */
+export function batched<A extends { query?: string; queries?: string[] }>(
+  tool: string,
+  single: (args: Omit<A, "query" | "queries"> & { query: string; share?: number }) => Promise<ToolResult>,
+): (args: A) => Promise<ToolResult> {
+  return async ({ queries, query, ...rest }) => {
+    if (queries && queries.length > 0) {
+      const t0 = performance.now();
+      const results = await Promise.all(
+        queries.map((q) => single({ ...rest, query: q, share: queries.length })),
+      );
+      return ok({
+        results: results.map((r, i) =>
+          "isError" in r
+            ? { query: queries[i], error: r.content[0].text }
+            : { query: queries[i], ...(JSON.parse(r.content[0].text) as object) },
+        ),
+        took_ms: Math.round((performance.now() - t0) * 1000) / 1000,
+      });
+    }
+    if (typeof query !== "string") return fail(`${tool}: give query, or queries for several at once`);
+    return single({ ...rest, query });
+  };
+}
+
 // Wall-clock of a synchronous engine call, so results can carry the true engine
 // time (`took_ms`) — this excludes query embedding and the MCP/stdio transport,
 // which the client can't isolate from its own round-trip timing.

@@ -16,12 +16,14 @@ import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } 
 import {
   agentErrFor,
   annotations,
+  batched,
   databaseArg,
   errTextFor,
   fail,
   heldTable,
   ok,
   otherDatabase,
+  queryArgs,
   reachesAccount,
   tableArg,
   tableOf,
@@ -55,6 +57,14 @@ const SERVICE_EMBEDS_NOTE =
   " On Infino Cloud, the query for a table the service embedded is embedded by the service, with the " +
   "model that filled the table, not by this server.";
 
+/** What the three ranked searches say of `queries`, in their descriptions
+ * and on the argument. */
+const SEVERAL_SEARCHES = " Several searches at once: pass `queries`.";
+const SEARCH_QUERIES_PARAM =
+  "Several queries in one call, run at the same time over the one table and sharing the other arguments; " +
+  "the result is then `results`, one search's result per query in the same order, each under its `query`, " +
+  "a failed one as its `error`. Use it in place of one call per query. With it, `query` is not read.";
+
 /** A keyword mode as the service's routes spell it. */
 const wireMode = (mode: "or" | "and" | undefined): "Or" | "And" => (mode === "and" ? "And" : "Or");
 
@@ -77,6 +87,9 @@ export function registerSearchTools(
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
+  // The three ranked searches take several queries in one call (`queries`)
+  // on an account with the agent tools on.
+  const several = agent !== null;
 
   // Each table's shape as the service describes it (its full-text column,
   // the vector column the service fills), read on the first search that
@@ -210,10 +223,11 @@ export function registerSearchTools(
         "whose keyword column matches a predicate first (a pushdown pre-filter, e.g. semantic search only within rows " +
         "tagged 'billing'). For exact terms use infino_keyword_search; when the query has both literal terms and an " +
         "intent use infino_hybrid_search." +
+        (several ? SEVERAL_SEARCHES : "") +
         (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
         table: z.string().describe("Table to search."),
-        query: z.string().describe("Query text; embedded and matched by vector similarity."),
+        ...queryArgs(several, "Query text; embedded and matched by vector similarity.", SEARCH_QUERIES_PARAM),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results."),
         column: z.string().optional().describe("Text column to return with each hit; inferred if omitted."),
         vectorColumn: z.string().optional().describe("Vector column to search; inferred if omitted."),
@@ -238,7 +252,7 @@ export function registerSearchTools(
           ),
       },
     },
-    async ({ table, query, k, column, vectorColumn, columns, filter }) => {
+    batched("semantic_search", async ({ table, query, k, column, vectorColumn, columns, filter }) => {
       try {
         const handle = db.openTable(table);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
@@ -271,7 +285,7 @@ export function registerSearchTools(
       } catch (err) {
         return fail(`semantic_search failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 
   server.registerTool(
@@ -285,10 +299,11 @@ export function registerSearchTools(
         "tokens (and their stems) match, each with a relevance score (higher is better) plus the columns you project " +
         "('columns'; the full text column by default). Matches exact tokens, not synonyms or paraphrases. " +
         "Prefer this over SQL LIKE for known literal terms. For meaning-based search use infino_semantic_search; for " +
-        "both at once use infino_hybrid_search.",
+        "both at once use infino_hybrid_search." +
+        (several ? SEVERAL_SEARCHES : ""),
       inputSchema: {
         table: z.string().describe("Table to search."),
-        query: z.string().describe("Query terms, matched as literal tokens."),
+        ...queryArgs(several, "Query terms, matched as literal tokens.", SEARCH_QUERIES_PARAM),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results to return."),
         column: z
           .string()
@@ -306,7 +321,7 @@ export function registerSearchTools(
           ),
       },
     },
-    async ({ table, query, k, column, mode, columns }) => {
+    batched("keyword_search", async ({ table, query, k, column, mode, columns }) => {
       try {
         const handle = db.openTable(table);
         const col = column ?? inferTextColumn(handle);
@@ -327,7 +342,7 @@ export function registerSearchTools(
       } catch (err) {
         return fail(`keyword_search failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 
   server.registerTool(
@@ -344,6 +359,7 @@ export function registerSearchTools(
             "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
             "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
             "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only).") +
+        (several ? SEVERAL_SEARCHES : "") +
         (agent
           ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
             "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
@@ -363,9 +379,11 @@ export function registerSearchTools(
         (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
         ...tableArg(ctx, z.string().describe("Table to search.")),
-        query: z
-          .string()
-          .describe("Query text; matched as keyword terms AND embedded for vector similarity."),
+        ...queryArgs(
+          several,
+          "Query text; matched as keyword terms AND embedded for vector similarity.",
+          SEARCH_QUERIES_PARAM,
+        ),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results."),
         column: z.string().optional().describe("Text column for the keyword half; inferred if omitted."),
         vectorColumn: z
@@ -420,7 +438,19 @@ export function registerSearchTools(
           : {}),
       },
     },
-    async ({ table: named, query, k, column, vectorColumn, mode, columns, question, expand, database }) => {
+    batched("hybrid_search", async (args) => {
+      const {
+        table: named,
+        query,
+        k,
+        column,
+        vectorColumn,
+        mode,
+        columns,
+        question,
+        expand,
+        database,
+      } = args;
       // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
       const table = tableOf(ctx)(named);
       const asked = agent ? question?.trim() : undefined;
@@ -500,7 +530,7 @@ export function registerSearchTools(
       } catch (err) {
         return fail(`hybrid_search failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 
   server.registerTool(

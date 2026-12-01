@@ -23,18 +23,25 @@ import {
   type Join,
 } from "../join-gate.js";
 import type { RowRecord } from "../platform/client.js";
-import { budgetSqlRows, foldValidationFacts, sqlBudgetHint } from "../platform/facts.js";
+import {
+  SQL_RESULT_CHAR_BUDGET,
+  budgetSqlRows,
+  foldValidationFacts,
+  sqlBudgetHint,
+} from "../platform/facts.js";
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
 import {
   agentErrFor,
   annotations,
+  batched,
   databaseArg,
   errTextFor,
   fail,
   heldTable,
   ok,
   otherDatabase,
+  queryArgs,
   reachesAccount,
   timed,
   type AgentContext,
@@ -231,6 +238,8 @@ export function registerSqlTool(
   const agentErr = agentErrFor(hosted);
   const agentApi = agent?.api ?? null;
   const agentTools = agent?.tools ?? false;
+  // Several statements in one call (`queries`), on an account with the agent tools on.
+  const several = agentApi !== null && agentTools;
 
   let tablesListed: { at: number; names: string[] } | null = null;
   function knownTables(): string[] {
@@ -282,6 +291,9 @@ export function registerSqlTool(
       embeds?: Record<string, string>;
       budget?: boolean;
       expand?: boolean;
+      // How many statements the call carries, when it carries `queries`:
+      // they share the one size budget.
+      share?: number;
     },
     rows: RowRecord[],
     tookMs: number,
@@ -312,7 +324,11 @@ export function registerSqlTool(
     let hint: string | null = null;
     if (asked.budget) {
       const folded = foldValidationFacts(rows, validation);
-      const held = budgetSqlRows(folded.rows, (row) => jsonify(row).length);
+      const held = budgetSqlRows(
+        folded.rows,
+        (row) => jsonify(row).length,
+        SQL_RESULT_CHAR_BUDGET / (asked.share ?? 1),
+      );
       out = held.rows;
       validation = folded.verdict;
       hint = sqlBudgetHint(folded.rows.length, held.budget);
@@ -426,6 +442,7 @@ export function registerSqlTool(
         (readOnly
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
+        (several ? " Several read statements at once: pass `queries`." : "") +
         (agentApi
           ? " On Infino Cloud a query that searches a text column has its rows checked against `question`: the " +
             "result's `validation` says whether they answer it, and what the column holds nowhere if not. A GROUP BY " +
@@ -470,9 +487,16 @@ export function registerSqlTool(
             "database is refused.") +
         (described ? foldedCard(described) : ""),
       inputSchema: {
-        query: z
-          .string()
-          .describe("A single SQL statement. May use search TVFs and {{name}} vector placeholders."),
+        ...queryArgs(
+          several,
+          "A single SQL statement. May use search TVFs and {{name}} vector placeholders.",
+          "Several read statements in one call (each a SELECT, or a WITH that only selects), run at the same " +
+            "time and sharing the other arguments; the result is then `results`, one statement's result per " +
+            "statement in the same order, each under its `query`, a failed or refused one as its `error`. " +
+            "With `budget`, the statements share the one size budget. A statement that writes is refused " +
+            "here: send it alone, as `query`. Use it in place of one call per statement. With it, `query` " +
+            "is not read.",
+        ),
         embed: z
           .record(z.string(), z.string())
           .optional()
@@ -534,14 +558,22 @@ export function registerSqlTool(
           : {}),
       },
     },
-    async ({ query, embed: embeds, question, budget, expand, database }) => {
+    batched("sql", async ({ query, embed: embeds, question, budget, expand, database, share }) => {
       // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
-      // here, before a placeholder is embedded or a request made.
-      const refused = readOnly ? writeWord(withoutComments(query)) : null;
-      if (refused !== null) {
+      // here, before a placeholder is embedded or a request made. So is a
+      // write among `queries` in any mode: the statements of a batch run at
+      // the same time, so none may depend on what another changed.
+      const refused = readOnly || share !== undefined ? writeWord(withoutComments(query)) : null;
+      if (refused !== null && readOnly) {
         return fail(
           `sql refused: this server is read-only, so only a read runs (a SELECT, or a WITH that only selects), ` +
             `and this statement names ${refused}. Nothing was sent or run.`,
+        );
+      }
+      if (refused !== null) {
+        return fail(
+          "sql refused: `queries` runs reads only (a SELECT, or a WITH that only selects), and this " +
+            `statement names ${refused}. Send a statement that writes alone, as \`query\`. Nothing was sent or run.`,
         );
       }
       try {
@@ -580,7 +612,7 @@ export function registerSqlTool(
         const code = withoutComments(sql);
         // What an account with the agent tools on adds applies to reads alone.
         const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
-        const extras = { statement: query, code, embeds: texts, budget, expand };
+        const extras = { statement: query, code, embeds: texts, budget, expand, share };
         if (other !== undefined) return await readOnDatabase(other, extras, sent, question);
         if (agentApi && agentTools) {
           const verdict = await joinGate(code, knownTables(), keysAmong);
@@ -624,6 +656,6 @@ export function registerSqlTool(
       } catch (err) {
         return fail(`sql failed: ${errText(err)}`);
       }
-    },
+    }),
   );
 }

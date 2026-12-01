@@ -262,3 +262,33 @@ test("on an Infino Cloud account the load tools are gone and a write through SQL
     await reader.client.close();
   }
 });
+
+test("on an Infino Cloud account a batch of writes through SQL makes no request either", async () => {
+  const svc = await standIn();
+  const reader = await spawn({
+    INFINO_MCP_URI: svc.uri,
+    INFINO_API_KEY: "inf_test",
+    INFINO_MCP_READ_ONLY: "true",
+  });
+  after(() => svc.server.close());
+  try {
+    const asked = svc.seen.length;
+    for (const database of [undefined, "archive"]) {
+      const batch = await reader.call("infino_sql", {
+        queries: ["DELETE FROM notes", "INSERT INTO notes SELECT * FROM {{q}}", "DROP TABLE notes"],
+        embed: { q: "anything" },
+        ...(database ? { database } : {}),
+      });
+      assert.ok(batch.ok, batch.text);
+      assert.equal(batch.body.results.length, 3);
+      for (const entry of batch.body.results) {
+        assert.deepEqual(Object.keys(entry), ["query", "error"]);
+        assert.match(entry.error, /sql refused: this server is read-only/);
+        assert.match(entry.error, /Nothing was sent or run/);
+      }
+    }
+    assert.equal(svc.seen.length, asked, "a refused write reached the service");
+  } finally {
+    await reader.client.close();
+  }
+});
