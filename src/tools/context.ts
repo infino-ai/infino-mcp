@@ -6,6 +6,7 @@
 import type { connect } from "@infino-ai/infino";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
 import { errText as translate } from "../guards.js";
+import type { PlatformDb } from "../platform/client.js";
 
 /** A catalog opened with the binding's `connect`. */
 export type Db = ReturnType<typeof connect>;
@@ -15,6 +16,10 @@ export interface ToolContext {
   db: Db;
   /** Whether `db` is a hosted Infino Cloud database rather than a local path or bucket. */
   hosted: boolean;
+  /** The Infino Cloud client for the hosted database's REST routes, for the
+   * tools that read through it; absent on a local or bucket connection, and
+   * on a hosted one without an API key. */
+  platform?: PlatformDb;
 }
 
 /** The Infino Cloud agent routes, for a hosted connection with an API key. */
