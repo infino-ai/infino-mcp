@@ -4,6 +4,10 @@
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.infino--ai%2Fmcp--server-blue)](https://registry.modelcontextprotocol.io/?search=io.github.infino-ai/mcp-server)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](./LICENSE)
 
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Infino-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522infino%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522%2540infino-ai%252Fmcp-server%2522%255D%257D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_Infino-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522infino%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522%2540infino-ai%252Fmcp-server%2522%255D%257D)
+[![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=infino&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBpbmZpbm8tYWkvbWNwLXNlcnZlciJdfQ%3D%3D)
+
 An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com/infino-ai/infino) — it lets an AI agent run **keyword**, **semantic**, **hybrid**, and **SQL** retrieval over your data on object storage — the retrieval layer for RAG, persistent agent memory, and search over your own files — from any MCP-compatible client (Claude Code, Claude Desktop, Cursor, VS Code, and others). Published on npm as [`@infino-ai/mcp-server`](https://www.npmjs.com/package/@infino-ai/mcp-server) and listed on the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.infino-ai/mcp-server` (which propagates to catalogs like Smithery, Glama, and PulseMCP).
 
 - **Local embeddings, no key.** Semantic search embeds queries with a local model — nothing leaves the machine for embedding.
@@ -23,6 +27,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com
   - [Claude Desktop](#claude-desktop)
   - [Cursor](#cursor)
   - [VS Code](#vs-code)
+  - [Docker](#docker)
   - [Other MCP clients](#other-mcp-clients)
 - [Configuration](#configuration)
   - [Environment variables](#environment-variables)
@@ -38,7 +43,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com
 
 ## Requirements
 
-- **Node.js ≥ 20** (the server runs as a Node process over stdio).
+- **Node.js ≥ 22.19** (the server runs as a Node process over stdio).
 - **An MCP-compatible client** (Claude Code, Claude Desktop, Cursor, VS Code, …).
 - **Data reachable by Infino** — a local directory, a bucket with credentials available in the environment, or a hosted Infino Cloud endpoint with an API key (see [Storage backends](#storage-backends)).
 - On first run the server downloads the local embedding model (~90 MB) once and caches it; subsequent runs are offline for embedding.
@@ -80,14 +85,14 @@ The sections below show the exact place each client expects this block.
 
 ## Claude Code plugin (one-step install)
 
-For [Claude Code](https://claude.com/claude-code), this repo is also a plugin marketplace. Installing the plugin wires up the MCP server **plus** a how-to-use skill and an `/infino-search` command in one step — no JSON to edit. Inside Claude Code:
+For [Claude Code](https://claude.com/claude-code), this repo is also a plugin marketplace. Installing the plugin wires up the MCP server **plus** two skills and an `/infino-search` command in one step, with no JSON to edit. Inside Claude Code:
 
 ```
 /plugin marketplace add infino-ai/infino-mcp
 /plugin install infino@infino-ai
 ```
 
-On enable you'll be prompted for your **Infino data URI** (`INFINO_MCP_URI`) and, for Infino Cloud, your **API key**. That's it: the `infino_*` tools, the `using-infino` skill, and `/infino-search <query>` are then available. (Other clients: use the [Client setup](#client-setup) configs below.)
+On enable you'll be asked for an **Infino data URI** (`INFINO_MCP_URI`) and, for Infino Cloud, an **API key**. Both are optional: leave the URI blank to keep data in `~/.infino/mcp`. You then have the `infino_*` tools, the `using-infino` skill (how to call those tools), the `search-with-infino` skill (how to add Infino search to your own Python, Node.js or Rust code), and `/infino-search <query>`. (Other clients: use the [Client setup](#client-setup) configs below.)
 
 ---
 
@@ -137,6 +142,10 @@ Edit the configuration file (create it if it doesn't exist), then fully restart 
 
 ### Cursor
 
+[![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=infino&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBpbmZpbm8tYWkvbWNwLXNlcnZlciJdfQ%3D%3D)
+
+The button installs the server with its defaults (data in `~/.infino/mcp`). To serve a bucket or Infino Cloud, add an `env` block afterwards, or configure it by hand.
+
 Add the server to **`~/.cursor/mcp.json`** (available in all projects) or **`<project>/.cursor/mcp.json`** (this project only), then reload. The format matches Claude Desktop:
 
 ```jsonc
@@ -155,6 +164,10 @@ Add the server to **`~/.cursor/mcp.json`** (available in all projects) or **`<pr
 
 ### VS Code
 
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Infino-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522infino%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522%2540infino-ai%252Fmcp-server%2522%255D%257D) [![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_Infino-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522infino%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522%2540infino-ai%252Fmcp-server%2522%255D%257D)
+
+The buttons install the server with its defaults (data in `~/.infino/mcp`). To serve a bucket or Infino Cloud, add an `env` block afterwards, or configure it by hand.
+
 VS Code (1.102+) reads MCP servers from **`.vscode/mcp.json`** in the workspace (or your user `mcp.json` via the command palette → *MCP: Open User Configuration*). Note the top-level key is `servers` and each entry declares `"type": "stdio"`:
 
 ```jsonc
@@ -171,6 +184,17 @@ VS Code (1.102+) reads MCP servers from **`.vscode/mcp.json`** in the workspace 
   }
 }
 ```
+
+### Docker
+
+The repository's `Dockerfile` builds an image with the server and its local embedding model, so semantic search works offline. Data goes to a named volume so it survives across sessions:
+
+```sh
+docker build -t infino-mcp .
+docker run -i --rm -v infino-data:/home/node/.infino infino-mcp
+```
+
+Pass `-e INFINO_MCP_URI=s3://...` (with the bucket's credentials) or an Infino Cloud `https://<host>/<database>` endpoint with `-e INFINO_API_KEY=...` to serve data outside the container.
 
 ### Other MCP clients
 
@@ -308,8 +332,8 @@ On a hosted connection, the server asks Infino Cloud once at startup whether the
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `infino_describe_columns` | `table`, `pattern`, `limit?` | A table's column entries from the card Infino Cloud computed from the table itself: type, index role, rows with a value, distinct count, range and most frequent values. `pattern` is a column name or a `*` pattern (`property_*`, `*monthly*`). For wide tables, call it before a statement names a column. |
-| `infino_join_keys` | `tables` (2 to 8) | The keys the tables join on, found on their values rather than by column name, each with its `predicate`, the `ON` clause to paste into `infino_sql`. |
+| `infino_describe_columns` | `table`, `pattern`, `limit?` | A table's column entries from the card Infino Cloud computed from the table itself: type, index role, rows with a value, distinct count, range and most frequent values. `pattern` is a column name or a `*` pattern (`property_*`, `*monthly*`). For wide tables, call it before a statement names a column. A table with no card yet (it has not been optimized since it was created) is answered from its schema, names and types only, with `card: false`. |
+| `infino_join_keys` | `tables` (2 to 8) | The keys the tables join on, found on their values rather than by column name, each with its `predicate`, the `ON` clause to paste into `infino_sql`. When a table has no card yet there are no keys (`joins: []`, `card: false`), and `infino_sql` runs a join on it as written. |
 | `infino_ask` (with `INFINO_MCP_ASK`) | `question`, `table?`, `tables?`, `k?`, `context?`, `maxWallSecs?` | A plain-language question answered by a retrieval agent on Infino Cloud, which runs the searches and SQL itself and returns the rows it found (`facts`), the statement whose rows answer the question (`statement`) and `coverage`, never a summary. Each ask runs a model loop billed to the account and takes seconds to a few minutes; when you already know the statement, use `infino_sql`. |
 
 ### Writing data
