@@ -46,6 +46,8 @@ export interface ServerConfig {
   readOnly: boolean;
   /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
   scope: Scope;
+  /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
+  table: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
 }
@@ -168,6 +170,9 @@ export function readConfig(): ServerConfig {
   }
   const scope = scopeNamed as Scope;
 
+  // The one table a host points the server at for its user. Blank is unset.
+  const table = process.env.INFINO_MCP_TABLE?.trim() || undefined;
+
   const connectOptions: ConnectOptions = {};
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
@@ -191,5 +196,5 @@ export function readConfig(): ServerConfig {
   }
   if (validate) connectOptions.validate = true;
 
-  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, connectOptions };
+  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, table, connectOptions };
 }

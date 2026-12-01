@@ -22,9 +22,12 @@ import {
   ok,
   otherDatabase,
   reachesAccount,
+  tableArg,
+  tableOf,
   timed,
   type ToolContext,
 } from "./context.js";
+import { fixedSearchLead } from "./table-text.js";
 
 // Build the returned-column projection for a search hit. A caller-supplied
 // `columns` list is honored so clients can retrieve the fields they need
@@ -62,9 +65,10 @@ const SHAPE_CARD_TIER = "lean";
  * or null on every other connection, where each tool is as it always was. */
 export function registerSearchTools(
   server: McpServer,
-  { db, hosted, data, scope }: ToolContext,
+  ctx: ToolContext,
   agent: AgentApi | null = null,
 ): void {
+  const { db, hosted, data, scope, described } = ctx;
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const { READ_ONLY } = annotations(hosted);
@@ -329,11 +333,14 @@ export function registerSearchTools(
       title: "Hybrid (keyword + semantic) search",
       annotations: READ_ONLY,
       description:
-        "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
-        "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
-        "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
-        "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
-        "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only)." +
+        // Opened with the fixed table's own columns where startup read them.
+        (described
+          ? fixedSearchLead(described)
+          : "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
+            "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
+            "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
+            "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
+            "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only).") +
         (agent
           ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
             "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
@@ -348,7 +355,7 @@ export function registerSearchTools(
           : "") +
         (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
-        table: z.string().describe("Table to search."),
+        ...tableArg(ctx, z.string().describe("Table to search.")),
         query: z
           .string()
           .describe("Query text; matched as keyword terms AND embedded for vector similarity."),
@@ -402,7 +409,9 @@ export function registerSearchTools(
           : {}),
       },
     },
-    async ({ table, query, k, column, vectorColumn, mode, columns, question, expand, database }) => {
+    async ({ table: named, query, k, column, vectorColumn, mode, columns, question, expand, database }) => {
+      // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+      const table = tableOf(ctx)(named);
       const asked = agent ? question?.trim() : undefined;
       // Another database is searched by the service alone: the search without
       // a question runs in the binding, which reaches the connected database.

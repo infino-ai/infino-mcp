@@ -17,15 +17,20 @@ import {
   ok,
   otherDatabase,
   reachesAccount,
+  tableArg,
+  tableOf,
   type ToolContext,
 } from "./context.js";
 
 export function registerAgentTools(
   server: McpServer,
-  { db, hosted, data, scope }: ToolContext,
+  ctx: ToolContext,
   agentApi: AgentApi,
   askTool: boolean,
 ): void {
+  const { db, hosted, data, scope } = ctx;
+  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+  const pick = tableOf(ctx);
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
@@ -48,7 +53,7 @@ export function registerAgentTools(
         "its schema, names and types only, with `card: false`." +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table to describe."),
+        ...tableArg(ctx, z.string().min(1).describe("The table to describe.")),
         pattern: z
           .string()
           .min(1)
@@ -65,7 +70,8 @@ export function registerAgentTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, pattern, limit, database }) => {
+    async ({ table: named, pattern, limit, database }) => {
+      const table = pick(named);
       const other = otherDatabase(data, database);
       const there = other === undefined ? {} : { database: other };
       try {

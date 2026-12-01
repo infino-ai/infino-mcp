@@ -8,7 +8,9 @@ import { z } from "zod";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
 import type { Scope } from "../config.js";
 import { errText as translate } from "../guards.js";
+import type { RowRecord } from "../platform/client.js";
 import type { DataPlane } from "../platform/data.js";
+import type { TableShape } from "../platform/table-shape.js";
 
 /** A catalog opened with the binding's `connect`. */
 export type Db = ReturnType<typeof connect>;
@@ -31,7 +33,47 @@ export interface ToolContext {
   /** How much of the account the tools reach (INFINO_MCP_SCOPE). Absent
    * reads as `account`. */
   scope?: Scope;
+  /** The fixed table (INFINO_MCP_TABLE): the table of the connected database
+   * the Infino Cloud tools read when a call names none. Set only where there
+   * is a `DataPlane`; absent, every tool names its table as ever. */
+  table?: string;
+  /** What startup read of the fixed table, for the tool descriptions. Absent
+   * with no fixed table, or when it could not be described in time. */
+  described?: FixedTable;
 }
+
+/** The fixed table as startup read it. */
+export interface FixedTable {
+  shape: TableShape;
+  /** Its card, laid out within the card budget, when the service has one. */
+  card?: RowRecord;
+  /** Whether the service embeds a query for its vector column. */
+  serviceEmbeds: boolean;
+}
+
+/** The `table` argument of an Infino Cloud tool, to spread into its schema:
+ * `named`, the argument as the tool has always declared it, where there is
+ * no fixed table; with one, the same argument made optional, its
+ * description saying what a call that leaves it out reads. */
+export function tableArg(
+  { table }: Pick<ToolContext, "table">,
+  named: z.ZodString,
+): { table?: z.ZodOptional<z.ZodString> } {
+  // Typed optional either way, so one handler serves both: where the
+  // argument is required the schema has already refused a call without it.
+  if (table === undefined) return { table: named as unknown as z.ZodOptional<z.ZodString> };
+  return {
+    table: named
+      .optional()
+      .describe(`${named.description} Absent, ${table}, the table this server is set to.`),
+  };
+}
+
+/** The table a call acts on: the one it named, else the fixed table. */
+export const tableOf =
+  ({ table }: Pick<ToolContext, "table">) =>
+  (named: string | undefined): string =>
+    (named ?? table) as string;
 
 /** Whether the tools reach the account's other databases: where there is a
  * `DataPlane` and the scope is the whole account. Only then is `database`

@@ -31,8 +31,11 @@ import {
   ok,
   otherDatabase,
   reachesAccount,
+  tableArg,
+  tableOf,
   type ToolContext,
 } from "./context.js";
+import { fixedFindDescription, fixedTableLacks } from "./table-text.js";
 
 /** The bytes a read's numbered lines may take as sent, JSON-escaped and
  * UTF-8 encoded, before each path's share (`readBudget`). MCP clients
@@ -88,8 +91,11 @@ function tableGone(err: unknown): boolean {
   );
 }
 
-export function registerPlatformTools(server: McpServer, { hosted, data, scope }: ToolContext): void {
+export function registerPlatformTools(server: McpServer, ctx: ToolContext): void {
+  const { hosted, data, scope, described } = ctx;
   if (!data) return;
+  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+  const pick = tableOf(ctx);
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
   // `database` is offered, and said, only where the scope is the account.
@@ -121,20 +127,23 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
       title: "Find exact text in a table (every row, like grep)",
       annotations: READ_ONLY,
       description:
-        "Every row of a table whose text holds every word of an exact string, like grep over a table: complete " +
-        "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole " +
-        "words, punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the " +
-        "literal is not checked character by character. Use it where you would grep: a name, a product, an " +
-        "error code, a phrase that must appear. The words are matched in the table's main full-text column, " +
-        "named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
-        `columns, and the text columns as snippets of at most ${SNIPPET_CHARS} characters; the whole row is one ` +
-        "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
-        "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
-        "use infino_sql. Where the table holds documents (a path column), read the ones a find names whole with " +
-        "infino_read, never page one through infino_sql." +
+        // Written from the fixed table's own columns where startup read them.
+        ((described && fixedFindDescription(described)) ??
+          "Every row of a table whose text holds every word of an exact string, like grep over a table: complete " +
+            "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole " +
+            "words, punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the " +
+            "literal is not checked character by character. Use it where you would grep: a name, a product, an " +
+            "error code, a phrase that must appear. The words are matched in the table's main full-text column, " +
+            "named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
+            `columns, and the text columns as snippets of at most ${SNIPPET_CHARS} characters; the whole row is one ` +
+            "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
+            "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
+            "use infino_sql. Where the table holds documents (a path column), read the ones a find names whole with " +
+            "infino_read, never page one through infino_sql.") +
+        (described ? fixedTableLacks(described, "full text") : "") +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table to look in."),
+        ...tableArg(ctx, z.string().min(1).describe("The table to look in.")),
         query: z
           .string()
           .min(1)
@@ -158,7 +167,8 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, query, limit, question, database }) => {
+    async ({ table: named, query, limit, question, database }) => {
+      const table = pick(named);
       try {
         const shape = await shapeOf(table, database);
         if (shape.primaryText === "") {
@@ -193,9 +203,10 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         "`next` lists the infino_read calls that fetch the rest of every document cut short - make them, all in " +
         "one reply. A path the table does not hold comes back as a miss beside the others. A table with no " +
         "path column holds no documents, and the call says so: read its rows with infino_sql by their key." +
+        (described ? fixedTableLacks(described, "documents") : "") +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table holding the documents."),
+        ...tableArg(ctx, z.string().min(1).describe("The table holding the documents.")),
         paths: z
           .array(z.string().min(1))
           .min(1)
@@ -218,7 +229,8 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, paths, from: first, to, database }) => {
+    async ({ table: named, paths, from: first, to, database }) => {
+      const table = pick(named);
       try {
         const ranges = readRanges(first, to);
         const shape = await shapeOf(table, database);
@@ -263,7 +275,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         "gives its columns." +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table to describe."),
+        ...tableArg(ctx, z.string().min(1).describe("The table to describe.")),
         tier: z
           .enum(["lean", "enriched"])
           .optional()
@@ -288,7 +300,8 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, tier, whole, families, database }) => {
+    async ({ table: named, tier, whole, families, database }) => {
+      const table = pick(named);
       try {
         const record = await data.client(database).tableCard(table, tier, {
           whole: whole ?? WHOLE_COLUMNS,
@@ -318,7 +331,7 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         "the table's main full-text column." +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table the statement ran over."),
+        ...tableArg(ctx, z.string().min(1).describe("The table the statement ran over.")),
         question: z
           .string()
           .min(1)
@@ -337,7 +350,8 @@ export function registerPlatformTools(server: McpServer, { hosted, data, scope }
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, question, statement, rows, database }) => {
+    async ({ table: named, question, statement, rows, database }) => {
+      const table = pick(named);
       try {
         const shape = await shapeOf(table, database);
         if (shape.primaryText === "") {

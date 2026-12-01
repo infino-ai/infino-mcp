@@ -8,7 +8,8 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { agentErrFor, annotations, fail, type ToolContext } from "./context.js";
+import { agentErrFor, annotations, fail, tableArg, tableOf, type ToolContext } from "./context.js";
+import { fixedTableLacks } from "./table-text.js";
 
 /** The largest result, in characters, infino_page declares to a client that
  * reads `anthropic/maxResultSizeChars` (whose ceiling this is). A page's
@@ -17,8 +18,11 @@ import { agentErrFor, annotations, fail, type ToolContext } from "./context.js";
  * whole. */
 export const PAGE_RESULT_MAX_CHARS = 500_000;
 
-export function registerPageTools(server: McpServer, { hosted, data }: ToolContext, webFetch: boolean): void {
+export function registerPageTools(server: McpServer, ctx: ToolContext, webFetch: boolean): void {
+  const { hosted, data, described } = ctx;
   if (!data) return;
+  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+  const pick = tableOf(ctx);
   // Both reads are of the connected database.
   const platform = data.client();
   const { READ_ONLY } = annotations(hosted);
@@ -43,14 +47,16 @@ export function registerPageTools(server: McpServer, { hosted, data }: ToolConte
         "when the row's text cannot settle the question - a chart or a shading the text only describes " +
         "('[figure: ...]'), a figure that looks misread (digits that do not add up to the printed total), " +
         "columns the text has run together. The image is the page as printed: read the figures off it. Only " +
-        "a table whose rows were parsed from scanned documents has pages; for any other table the call says so.",
+        "a table whose rows were parsed from scanned documents has pages; for any other table the call says so." +
+        (described ? fixedTableLacks(described, "pages") : ""),
       inputSchema: {
-        table: z.string().min(1).describe("The table the row is in."),
+        ...tableArg(ctx, z.string().min(1).describe("The table the row is in.")),
         document: z.string().min(1).describe("The row's `document`, as the table holds it."),
         page: z.number().int().min(1).describe("The row's `page`, counted from 1."),
       },
     },
-    async ({ table, document, page }) => {
+    async ({ table: named, document, page }) => {
+      const table = pick(named);
       try {
         if (!(await shapeOf(table)).pages) {
           return fail(

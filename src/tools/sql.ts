@@ -38,6 +38,7 @@ import {
   type AgentContext,
   type ToolContext,
 } from "./context.js";
+import { fixedSqlLead, foldedCard } from "./table-text.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
@@ -216,7 +217,7 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope }: ToolContext,
+  { db, hosted, data, readOnly, scope, described }: ToolContext,
   agent: AgentContext | null,
 ): void {
   // `database` is offered, and said, only where the scope is the account.
@@ -406,14 +407,18 @@ export function registerSqlTool(
       title: "SQL over Infino",
       annotations: readOnly ? READ_ONLY : DESTRUCTIVE,
       description:
-        "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
-        "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
-        "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
-        "exact_match — need no embedding. vector_search('table','vec_col', {{q}}, k) and " +
-        "hybrid_search('table','text_col','terms','vec_col', {{q}}, k) need a query vector: put a {{name}} placeholder " +
-        'where the vector goes and pass embed:{"name":"query text"} — the server embeds the text and substitutes the ' +
-        "vector in. Example: SELECT path, SUM(end_line - start_line + 1) AS lines FROM " +
-        "bm25_search('docs','body','error timeout', 300) GROUP BY path ORDER BY lines DESC. " +
+        // Opened with the fixed table's own columns and search functions
+        // where startup read them, and closed with its card.
+        (described
+          ? fixedSqlLead(described)
+          : "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
+            "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
+            "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
+            "exact_match — need no embedding. vector_search('table','vec_col', {{q}}, k) and " +
+            "hybrid_search('table','text_col','terms','vec_col', {{q}}, k) need a query vector: put a {{name}} placeholder " +
+            'where the vector goes and pass embed:{"name":"query text"} — the server embeds the text and substitutes the ' +
+            "vector in. Example: SELECT path, SUM(end_line - start_line + 1) AS lines FROM " +
+            "bm25_search('docs','body','error timeout', 300) GROUP BY path ORDER BY lines DESC. ") +
         (readOnly
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
@@ -443,7 +448,8 @@ export function registerSqlTool(
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
             "by the service, with the model that filled the table, not by this server."
-          : ""),
+          : "") +
+        (described ? foldedCard(described) : ""),
       inputSchema: {
         query: z
           .string()
