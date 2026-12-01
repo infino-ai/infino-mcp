@@ -3,14 +3,28 @@
 //
 // infino_sql: one statement, with the search functions callable inside it. On
 // Infino Cloud its rows can be checked against the question, and a join held
-// to the keys the service found.
+// to the keys the service found. On an account with the agent tools on, a
+// read is also ordered for its question by the service's grader, and, when
+// the caller asks, held to a size budget (`budget`) and joined by the rows
+// the service's graph links to it (`expand`).
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { searchedTextColumn, validationUnavailable } from "../agent-api.js";
+import { searchedTextColumn, validationUnavailable, type CheckedRows } from "../agent-api.js";
 import { embed } from "../embedding.js";
 import { guardSql } from "../guards.js";
-import { joinGate, joinRefusal, withoutComments, type Join } from "../join-gate.js";
+import {
+  joinGate,
+  joinRefusal,
+  tablesNamed,
+  withoutComments,
+  withoutGraphCalls,
+  type Join,
+} from "../join-gate.js";
+import type { RowRecord } from "../platform/client.js";
+import { budgetSqlRows, foldValidationFacts, sqlBudgetHint } from "../platform/facts.js";
+import { jsonify } from "../platform/json.js";
+import { overPool, overPoolNote } from "../platform/rows.js";
 import {
   agentErrFor,
   annotations,
@@ -55,6 +69,16 @@ async function applyEmbeds(sql: string, embeds: Record<string, string> | undefin
 // since a statement may name a table created a moment ago.
 const TABLES_TTL_MS = 60_000;
 
+// A statement that reads: what can be ordered, budgeted and expanded on an
+// account with the agent tools on. A write's result is returned as it came.
+const READ_STATEMENT = /^\s*(?:select|with)\b/i;
+
+// What a reranked result that left rows out says beside the count: how to
+// get every row instead.
+const OVER_POOL_SQL_HINT =
+  "A statement with its own GROUP BY, or an ORDER BY on anything but a search's score, is not reranked " +
+  "and returns every row it finds";
+
 export function registerSqlTool(
   server: McpServer,
   { db, hosted }: ToolContext,
@@ -98,6 +122,67 @@ export function registerSqlTool(
     return pending;
   }
 
+  // A read's result on an account with the agent tools on. As it came, unless
+  // the caller asked for more: with `budget`, the verdict's facts about a
+  // ranked aggregate's groups are folded into the rows and the rows held to
+  // the size budget; with `expand`, and a statement over one table, the rows
+  // the service's graph links to them are added, at the cost of one more
+  // request. `checked` is what the service said of the rows when it was
+  // asked to check or order them.
+  async function readResult(
+    asked: {
+      statement: string;
+      code: string;
+      embeds?: Record<string, string>;
+      budget?: boolean;
+      expand?: boolean;
+    },
+    rows: RowRecord[],
+    tookMs: number,
+    checked: Pick<CheckedRows, "validation" | "rerank"> = {},
+  ) {
+    let connected = null;
+    if (asked.expand) {
+      // An aggregate's rows seed nothing; the words the statement searched by
+      // still find the facts holding them. A statement over several tables has
+      // crossed them already, and one calling a graph function asked for itself.
+      const named = /\bgraph_(?:walk|rank)\s*\(/i.test(asked.code)
+        ? []
+        : tablesNamed(withoutGraphCalls(asked.code), knownTables());
+      const embedded = Object.values(asked.embeds ?? {})
+        .join(" ")
+        .trim();
+      if (named.length === 1) {
+        connected = await agentApi!.connected(named[0], rows, {
+          statement: asked.statement,
+          ...(embedded ? { query: embedded } : {}),
+        });
+      }
+    }
+    let out: Record<string, unknown>[] = rows;
+    let validation = checked.validation;
+    let hint: string | null = null;
+    if (asked.budget) {
+      const folded = foldValidationFacts(rows, validation);
+      const held = budgetSqlRows(folded.rows, (row) => jsonify(row).length);
+      out = held.rows;
+      validation = folded.verdict;
+      hint = sqlBudgetHint(folded.rows.length, held.budget);
+    }
+    // Rows the grader's pool left out are said, so the rows returned are not
+    // taken for every row there is.
+    const reranked = checked.rerank !== undefined && checked.rerank.skipped === undefined;
+    const cut = reranked ? overPool(checked.rerank) : 0;
+    return ok({
+      rows: out,
+      ...(hint ? { hint } : {}),
+      ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
+      ...(connected ? { connected } : {}),
+      ...(validation ? { validation } : {}),
+      took_ms: tookMs,
+    });
+  }
+
   server.registerTool(
     "infino_sql",
     {
@@ -121,7 +206,15 @@ export function registerSqlTool(
           : "") +
         (agentTools
           ? " A statement that joins tables must join them on a key infino_join_keys found; one that does not is " +
-            "refused with the keys."
+            "refused with the keys. With `question`, a read's rows are also ordered for it by the service's " +
+            "grader, unless the statement groups them or orders them by anything but a search's score; " +
+            "`over_pool` then says when rows past the grader's pool were left out. Two optional arguments " +
+            "change a read's result, and without them nothing changes: `budget: true` keeps every row but " +
+            "cuts long text cells and, past a size budget, leaves rows their short cells only (`hint` says " +
+            "so), and puts `file_lines` and `term_lines` on the rows of a ranking grouped by a column where " +
+            "the service measured them; `expand: true` adds `connected`, the rows of other tables and facts " +
+            "the service's graph links to the result of a read over one table, for one more request to the " +
+            "service, which may be metered."
           : ""),
       inputSchema: {
         query: z
@@ -142,35 +235,79 @@ export function registerSqlTool(
                 .optional()
                 .describe(
                   "The question these rows are meant to answer, in the words it was asked. Used only to check the " +
-                    "rows against it; put nothing else here.",
+                    "rows against it; put nothing else here." +
+                    (agentTools
+                      ? " On this account the service's grader also orders a read's rows for it."
+                      : ""),
+                ),
+            }
+          : {}),
+        ...(agentApi && agentTools
+          ? {
+              budget: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Reads only. true holds the result to a size budget: every row is kept, a text cell over " +
+                    "12,000 characters is cut, and once the result passes 24,000 characters the remaining rows " +
+                    "carry their short cells only, with `hint` saying what was cut. It also moves the facts the " +
+                    "check reports about a ranked aggregate's groups from `validation.groups` onto the rows, as " +
+                    "`file_lines` and `term_lines`. Absent or false, rows and `validation` come back whole, as " +
+                    "the service sent them.",
+                ),
+              expand: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Reads over one table only. true asks the service's graph for the rows of other tables and " +
+                    "the facts it links to this result, returned as `connected` when it links any. It is one " +
+                    "more request to the service, which may be metered, and can add up to five seconds. Absent " +
+                    "or false, no such request is made.",
                 ),
             }
           : {}),
       },
     },
-    async ({ query, embed: embeds, question }) => {
+    async ({ query, embed: embeds, question, budget, expand }) => {
       try {
-        const sql = guardSql(await applyEmbeds(query, embeds as Record<string, string> | undefined));
+        const texts = embeds as Record<string, string> | undefined;
+        const sql = guardSql(await applyEmbeds(query, texts));
         const code = withoutComments(sql);
+        // What an account with the agent tools on adds applies to reads alone.
+        const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
+        const extras = { statement: query, code, embeds: texts, budget, expand };
         if (agentApi && agentTools) {
           const verdict = await joinGate(code, knownTables(), keysAmong);
           if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
         }
         const searched = agentApi ? searchedTextColumn(code) : null;
-        if (agentApi && searched) {
+        // The grader orders a read for its question, in the call that runs it.
+        const asked = reads ? question?.trim() || undefined : undefined;
+        if (agentApi && (searched || asked)) {
           const t0 = performance.now();
           try {
-            const { rows, validation } = await agentApi.querySqlValidated(sql, {
-              ...searched,
-              ...(question ? { question } : {}),
-            });
-            return ok({ rows, validation, took_ms: Math.round((performance.now() - t0) * 1000) / 1000 });
+            const checked = await agentApi.querySqlChecked(
+              sql,
+              searched ? { ...searched, ...(question ? { question } : {}) } : null,
+              asked ? { question: asked } : undefined,
+            );
+            const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
+            if (reads) {
+              return await readResult(extras, checked.rows, tookMs, {
+                ...(searched ? { validation: checked.validation ?? {} } : {}),
+                rerank: checked.rerank,
+              });
+            }
+            return ok({ rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs });
           } catch (err) {
-            if (!validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
+            // A statement with no text search was sent for its order alone:
+            // whatever kept that from answering, it runs below as it always has.
+            if (searched && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
             // A deployment that cannot check results runs the query unchecked.
           }
         }
         const { value: rows, tookMs } = timed(() => db.querySql(sql));
+        if (reads) return await readResult(extras, rows as RowRecord[], tookMs);
         return ok({ rows, took_ms: tookMs });
       } catch (err) {
         return fail(`sql failed: ${errText(err)}`);

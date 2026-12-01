@@ -29,6 +29,8 @@ export interface ServerConfig {
   apiKey: string | undefined;
   /** Whether infino_ask was asked for (INFINO_MCP_ASK). */
   askTool: boolean;
+  /** Whether infino_web_fetch was asked for (INFINO_MCP_WEB_FETCH). */
+  webFetchTool: boolean;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
 }
@@ -116,6 +118,10 @@ export function readConfig(): ServerConfig {
   // when asked for, and only on an account with the agent tools on.
   const askTool = ["1", "true", "yes"].includes((process.env.INFINO_MCP_ASK ?? "").toLowerCase());
 
+  // infino_web_fetch has the service fetch an address the agent chooses, so it
+  // too is offered only when asked for, on an account with the agent tools on.
+  const webFetchTool = ["1", "true", "yes"].includes((process.env.INFINO_MCP_WEB_FETCH ?? "").toLowerCase());
+
   const connectOptions: ConnectOptions = {};
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
@@ -139,5 +145,5 @@ export function readConfig(): ServerConfig {
   }
   if (validate) connectOptions.validate = true;
 
-  return { uri, isHosted, apiKey, askTool, connectOptions };
+  return { uri, isHosted, apiKey, askTool, webFetchTool, connectOptions };
 }
