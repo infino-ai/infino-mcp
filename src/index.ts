@@ -27,6 +27,11 @@
 // confirms before a destructive call is the client's decision, driven by the
 // tool annotations (tools/context.ts). There is no server-side write gate.
 //
+// One extra a host can turn on: INFINO_MCP_READ_ONLY, for a client that embeds
+// this server for someone who must not change the data. The tools that write
+// are then not registered and infino_sql runs reads only, on every kind of
+// connection. It is off unless asked for, and off is the design above.
+//
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
 // groups in the order a client lists them.
@@ -60,7 +65,7 @@ import { registerSqlTool } from "./tools/sql.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, webFetchTool, connectOptions } = readConfig();
+const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, connectOptions } = readConfig();
 
 let db: Db;
 try {
@@ -72,10 +77,11 @@ try {
 
 // Writes used to sit behind INFINO_MCP_ENABLE_WRITES. The variable is accepted
 // and ignored so an existing config keeps booting; it is never honored, because
-// honoring it would reintroduce the read-only mode this server no longer has.
+// honoring it would make writes something a config has to switch on again.
+// Read-only mode is its own variable, INFINO_MCP_READ_ONLY, read in config.ts.
 if (process.env.INFINO_MCP_ENABLE_WRITES !== undefined) {
   console.error(
-    "INFINO_MCP_ENABLE_WRITES is set but no longer read: writes are always on. " +
+    "INFINO_MCP_ENABLE_WRITES is set but no longer read: writes are on unless INFINO_MCP_READ_ONLY is set. " +
       "Remove the variable; scope the API key instead to restrict a hosted connection.",
   );
 }
@@ -107,18 +113,23 @@ const server = new McpServer(
       "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
       "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
       "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n" +
-      "Writing data, in order: infino_create_database if a hosted database answers 404; infino_create_table " +
-      "with a utf8 key column, large_utf8 text columns, and vector: true for semantic search (the server sizes " +
-      "the vector column to its embedder); infino_add_documents with tens of rows per call, always including " +
-      "the key; rows without a vector are embedded from their text. To replace rows, infino_delete_documents " +
-      "by key predicate then add again; before any delete, check the predicate with infino_count or infino_sql. " +
-      "Every write is one commit and is durable when the tool returns. For a whole corpus use the infino CLI " +
-      "(infino ingest) or an SDK, not this server. There is no server-side write gate: the API key's " +
-      "capabilities decide what a hosted connection may do, and you are responsible for what you change.",
+      // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
+      (readOnly
+        ? "This server is read-only: it offers no tool that creates, changes, loads or deletes data, and " +
+          "infino_sql runs reads only (a SELECT, or a WITH that only selects). Do not attempt a write; say " +
+          "that this connection cannot change data."
+        : "Writing data, in order: infino_create_database if a hosted database answers 404; infino_create_table " +
+          "with a utf8 key column, large_utf8 text columns, and vector: true for semantic search (the server sizes " +
+          "the vector column to its embedder); infino_add_documents with tens of rows per call, always including " +
+          "the key; rows without a vector are embedded from their text. To replace rows, infino_delete_documents " +
+          "by key predicate then add again; before any delete, check the predicate with infino_count or infino_sql. " +
+          "Every write is one commit and is durable when the tool returns. For a whole corpus use the infino CLI " +
+          "(infino ingest) or an SDK, not this server. There is no server-side write gate: the API key's " +
+          "capabilities decide what a hosted connection may do, and you are responsible for what you change."),
   },
 );
 
-const ctx: ToolContext = { db, hosted: isHosted };
+const ctx: ToolContext = { db, hosted: isHosted, readOnly };
 
 registerCatalogTools(server, ctx);
 
@@ -157,7 +168,7 @@ if (endpoint && apiKey && agentTools) {
 // tools on, the hybrid search can also be run by the service.
 registerSearchTools(server, ctx, agentApi && agentTools ? agentApi : null);
 registerSqlTool(server, ctx, agentApi ? { api: agentApi, tools: agentTools } : null);
-registerDocumentTools(server, ctx);
+if (!readOnly) registerDocumentTools(server, ctx);
 
 // --- agent tools (Infino Cloud accounts with the agent routes on) ----------
 
@@ -167,10 +178,12 @@ if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, askTool);
 // (tools/databases.ts) and the tools that read a table's rows over the
 // service's REST routes (tools/platform.ts). The hydrate tools
 // (tools/hydrate.ts) share the table shapes the read tools keep, so a load
-// drops what is remembered of its table.
+// drops what is remembered of its table. A read-only server offers none of
+// the three: a load and its cancel write, and the status of a load is only
+// asked beside them.
 if (ctx.data) {
   registerDatabaseTools(server, ctx);
-  registerHydrateTools(server, ctx);
+  if (!readOnly) registerHydrateTools(server, ctx);
   registerPageTools(server, ctx, webFetchTool);
   registerPlatformTools(server, ctx);
 }
@@ -184,5 +197,5 @@ await server.connect(transport);
 console.error(
   `infino MCP server ready on stdio (uri: ${uri}, mode: ${isHosted ? "hosted" : "embedded"}, ` +
     `embedder: ${embedderInfo()}, agent tools: ${agentTools ? "on" : "off"}, ` +
-    `ask: ${agentTools && askTool ? "on" : "off"})`,
+    `ask: ${agentTools && askTool ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"})`,
 );

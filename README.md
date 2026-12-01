@@ -227,6 +227,7 @@ All configuration is via environment variables — there are no config files and
 | `INFINO_MCP_VALIDATE` | No | _off_ | When set (`1`/`true`/`yes`), probes the object store at startup so bad credentials or an unreachable bucket fail then instead of on the first search. |
 | `INFINO_MCP_ASK` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_ask` on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account. |
 | `INFINO_MCP_WEB_FETCH` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_web_fetch` on an Infino Cloud account with the agent tools on. It lets the agent have the service fetch any public web address. |
+| `INFINO_MCP_READ_ONLY` | No | _off_ | When on (`1`/`true`/`yes`/`on`), the server offers nothing that changes data, on any kind of connection: the tools that write are not listed and `infino_sql` runs reads only. `0`/`false`/`no`/`off`, blank or unset is off. Any other value stops the server at startup, so a typo cannot leave writes on. See [Read-only mode](#read-only-mode). |
 
 Cloud credentials are read from the standard provider environment variables — the server maps them to the store's config and introduces no credential vars of its own. Omit them entirely to use ambient cloud identity (an IAM instance role or Azure managed identity).
 
@@ -370,7 +371,17 @@ The write path an agent follows, each step one tool call and one commit:
 
 A tool call carries tens of documents. For a whole corpus, use the [`infino` CLI](https://github.com/infino-ai/infino-cli) (`infino ingest` takes Parquet or NDJSON against the same URI) or an SDK. The CLI is bring-your-own-vectors like the engine, so include the `embedding` column in the rows or load text and search by keyword.
 
-There is no server-side write gate, and the retired `INFINO_MCP_ENABLE_WRITES` variable is ignored (the server says so on stderr if it is set). On Infino Cloud the API key's capabilities bound what the connection may do: a read-scoped key is refused every write, and the tool result says to mint one with write capability. Locally, point the server only at data the agent may change.
+By default there is no server-side write gate, and the retired `INFINO_MCP_ENABLE_WRITES` variable is ignored (the server says so on stderr if it is set). On Infino Cloud the API key's capabilities bound what the connection may do: a read-scoped key is refused every write, and the tool result says to mint one with write capability. Locally, point the server only at data the agent may change.
+
+### Read-only mode
+
+`INFINO_MCP_READ_ONLY=1` is an extra a host can turn on when it embeds this server for someone who must not change the data, such as a chat assistant reading a team's database. It is off unless set, and it applies to a local path, a bucket and Infino Cloud alike. A value the server does not know stops it at startup with the reason on stderr. With it on:
+
+- These tools are not listed at all: `infino_create_database`, `infino_create_table`, `infino_drop_table`, `infino_add_documents`, `infino_update_documents`, `infino_delete_documents`, and on Infino Cloud `infino_hydrate`, `infino_hydrate_status` and `infino_hydrate_cancel`.
+- `infino_sql` runs one `SELECT`, or a `WITH` that only selects, per call. Any other statement is refused before anything is embedded, sent or run, and the tool is annotated read-only. The check reads the statement's words rather than parsing it, and errs toward refusing: `EXPLAIN`, `SHOW` and `DESCRIBE` are refused, and so is a read that names a column `insert`, `update`, `delete`, `merge`, `create`, `drop`, `alter`, `truncate` or `into` outside quotes. Quote such a column name to read it.
+- The server's instructions say it is read-only and leave out how to write.
+
+Read-only mode is a guard in this server, not a credential. On Infino Cloud pair it with a read-scoped API key, which the service enforces whatever the client sends; locally, anything else that can reach the path or bucket can still write to it.
 
 ---
 
@@ -381,7 +392,7 @@ This server runs locally, beside the client, and keeps data and credentials on t
 - **Local execution, no inbound listener.** It runs as a subprocess of your MCP client over stdio and opens no network listener. In the default local/bucket mode it contacts no remote service. When `INFINO_MCP_URI` is a hosted `https://` endpoint, it makes **outbound** TLS calls to that endpoint to serve searches, SQL, and (if enabled) writes — so the data in those requests reaches the hosted service you configured, and nothing else.
 - **No data sent for embedding, by default.** With the default provider, query and document embedding uses a local model, so text is never sent to a third-party embedding API and there is no embedding API key to provision or leak. In hosted mode only the resulting vector, not the text, reaches the Infino Cloud endpoint. If you configure the OpenAI-compatible provider, the text being embedded is sent to the endpoint you name.
 - **Credentials stay in the environment.** Storage credentials (`AWS_*`/`AZURE_*`) and the hosted API key (`INFINO_API_KEY`) are read from environment variables and used only to reach the store or endpoint you configured. They are never logged or returned in tool output.
-- **Who can write is decided outside the server.** Every data tool, writes included, is always available to the agent. On Infino Cloud the API key's capabilities bound what the connection may do (a read-scoped key is refused every write). Locally, point the server only at data the agent may change. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) so your client can ask for confirmation on its own terms.
+- **Who can write is decided outside the server, unless you turn on read-only mode.** By default every data tool, writes included, is available to the agent; with `INFINO_MCP_READ_ONLY` set the write tools are not offered and `infino_sql` runs reads only (see [Read-only mode](#read-only-mode)). On Infino Cloud the API key's capabilities bound what the connection may do (a read-scoped key is refused every write). Locally, point the server only at data the agent may change. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) so your client can ask for confirmation on its own terms.
 - **Least privilege.** Point `INFINO_MCP_URI` at the narrowest dataset the task needs, and supply storage credentials scoped to that bucket/prefix.
 
 ---

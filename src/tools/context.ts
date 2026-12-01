@@ -17,6 +17,10 @@ export interface ToolContext {
   db: Db;
   /** Whether `db` is a hosted Infino Cloud database rather than a local path or bucket. */
   hosted: boolean;
+  /** Whether the server is in read-only mode (INFINO_MCP_READ_ONLY): the
+   * tools that write are not registered, and infino_sql runs reads only.
+   * Absent reads as off. */
+  readOnly?: boolean;
   /** The account's data over the service's REST routes, on an Infino Cloud
    * account with the features on: the one owner of the clients (one per
    * database, the connected one the default) and of what the process

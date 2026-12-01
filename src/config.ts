@@ -31,6 +31,8 @@ export interface ServerConfig {
   askTool: boolean;
   /** Whether infino_web_fetch was asked for (INFINO_MCP_WEB_FETCH). */
   webFetchTool: boolean;
+  /** Whether the server offers nothing that changes data (INFINO_MCP_READ_ONLY). */
+  readOnly: boolean;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
 }
@@ -122,6 +124,22 @@ export function readConfig(): ServerConfig {
   // too is offered only when asked for, on an account with the agent tools on.
   const webFetchTool = ["1", "true", "yes"].includes((process.env.INFINO_MCP_WEB_FETCH ?? "").toLowerCase());
 
+  // Read-only mode is an extra a host turns on when it embeds this server for
+  // someone who must not change the data: the tools that write are not
+  // offered, and infino_sql runs reads only. Off, nothing here holds a write
+  // back, on any kind of connection. It is a safety switch, so unlike the
+  // settings above a value it does not know stops the server: a typo read as
+  // off would serve writes to someone who was meant to have none.
+  const readOnlyNamed = (process.env.INFINO_MCP_READ_ONLY ?? "").trim().toLowerCase();
+  const readOnly = ["1", "true", "yes", "on"].includes(readOnlyNamed);
+  if (!readOnly && !["", "0", "false", "no", "off"].includes(readOnlyNamed)) {
+    console.error(
+      `INFINO_MCP_READ_ONLY=${readOnlyNamed} is not understood: set it to 1, true, yes or on for read-only ` +
+        "mode, to 0, false, no or off (or leave it unset) for none. The server did not start.",
+    );
+    process.exit(1);
+  }
+
   const connectOptions: ConnectOptions = {};
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
@@ -145,5 +163,5 @@ export function readConfig(): ServerConfig {
   }
   if (validate) connectOptions.validate = true;
 
-  return { uri, isHosted, apiKey, askTool, webFetchTool, connectOptions };
+  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, connectOptions };
 }

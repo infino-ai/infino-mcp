@@ -99,10 +99,10 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data }: ToolContext,
+  { db, hosted, data, readOnly }: ToolContext,
   agent: AgentContext | null,
 ): void {
-  const { DESTRUCTIVE } = annotations(hosted);
+  const { READ_ONLY, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
   const agentApi = agent?.api ?? null;
@@ -285,7 +285,7 @@ export function registerSqlTool(
     "infino_sql",
     {
       title: "SQL over Infino",
-      annotations: DESTRUCTIVE,
+      annotations: readOnly ? READ_ONLY : DESTRUCTIVE,
       description:
         "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
         "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
@@ -295,7 +295,9 @@ export function registerSqlTool(
         'where the vector goes and pass embed:{"name":"query text"} — the server embeds the text and substitutes the ' +
         "vector in. Example: SELECT path, SUM(end_line - start_line + 1) AS lines FROM " +
         "bm25_search('docs','body','error timeout', 300) GROUP BY path ORDER BY lines DESC. " +
-        "Any single statement is allowed, DDL/DML included." +
+        (readOnly
+          ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
+          : "Any single statement is allowed, DDL/DML included.") +
         (agentApi
           ? " On Infino Cloud a query that searches a text column has its rows checked against `question`: the " +
             "result's `validation` says whether they answer it, and what the column holds nowhere if not. A GROUP BY " +
@@ -381,6 +383,15 @@ export function registerSqlTool(
       },
     },
     async ({ query, embed: embeds, question, budget, expand, database }) => {
+      // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
+      // here, before a placeholder is embedded or a request made.
+      const refused = readOnly ? writeWord(withoutComments(query)) : null;
+      if (refused !== null) {
+        return fail(
+          `sql refused: this server is read-only, so only a read runs (a SELECT, or a WITH that only selects), ` +
+            `and this statement names ${refused}. Nothing was sent or run.`,
+        );
+      }
       try {
         const texts = embeds as Record<string, string> | undefined;
         const sql = guardSql(await applyEmbeds(query, texts));
