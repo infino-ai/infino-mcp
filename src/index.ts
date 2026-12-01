@@ -44,6 +44,7 @@ import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { agentErrFor, type Db, type ToolContext } from "./tools/context.js";
 import { registerDocumentTools } from "./tools/documents.js";
+import { registerHydrateTools } from "./tools/hydrate.js";
 import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
@@ -153,7 +154,11 @@ if (endpoint && apiKey && agentTools) {
     { baseUrl: endpoint.base, database: endpoint.database, apiKey },
     { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
   );
-  registerPlatformTools(server, { ...ctx, platform });
+  // The hydrate tools (tools/hydrate.ts) share the table shapes the read
+  // tools keep, so a load drops what is remembered of its table.
+  const platformCtx: ToolContext = { ...ctx, platform, shapes: new Map() };
+  registerHydrateTools(server, platformCtx);
+  registerPlatformTools(server, platformCtx);
 }
 
 // --- transport -------------------------------------------------------------

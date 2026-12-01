@@ -87,7 +87,10 @@ function tableGone(err: unknown): boolean {
   );
 }
 
-export function registerPlatformTools(server: McpServer, { hosted, platform }: ToolContext): void {
+export function registerPlatformTools(
+  server: McpServer,
+  { hosted, platform, shapes: kept }: ToolContext,
+): void {
   if (!platform) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
@@ -96,7 +99,7 @@ export function registerPlatformTools(server: McpServer, { hosted, platform }: T
   // its card when it has one, and the record of the load that made it. No
   // search by meaning runs here, so the service is not asked whether it
   // embeds queries for the table's vector column.
-  const shapes = new Map<string, Promise<TableShape>>();
+  const shapes = kept ?? new Map<string, Promise<TableShape>>();
   const shapeOf = (table: string): Promise<TableShape> => {
     let shape = shapes.get(table);
     if (!shape) {
