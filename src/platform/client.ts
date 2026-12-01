@@ -1023,7 +1023,8 @@ export class PlatformDb {
    * the column's own model, so a caller needs no embedder and no vectors of
    * its own, and the query is embedded by the same recipe that embedded the
    * rows. With `rerank`, the rows are ordered by the service's grader
-   * (`withRerank`). */
+   * (`withRerank`). `mode` is the keyword leg's: any term (the default) or
+   * every term. */
   async hybridSearch(
     table: string,
     textField: string,
@@ -1032,6 +1033,7 @@ export class PlatformDb {
     k: number,
     projection: string[],
     rerank?: ReadChecks["rerank"],
+    mode: "Or" | "And" = "Or",
   ): Promise<RowRecord[]> {
     return this.withRerank({ rerank }, (asked) =>
       this.postJson(
@@ -1042,7 +1044,7 @@ export class PlatformDb {
           text_query: query,
           // The engine's Or: a row need not carry every term. The service's
           // own loop searches the same way.
-          mode: "Or",
+          mode,
           vector_field: vectorField,
           vector_text: query,
           k,
@@ -1058,13 +1060,30 @@ export class PlatformDb {
    * `text` by `field`, the text embedded by the service. The service embeds
    * it only for an embedding column of the model it embeds queries with, and
    * refuses any other column with a 400 saying why (for a column filled
-   * under another model, both models named). No projection is sent, so each
-   * row comes back as the engine's `_id` and `score`. */
-  async vectorSearchText(table: string, field: string, text: string, k: number): Promise<RowRecord[]> {
+   * under another model, both models named). With no projection each row
+   * comes back as the engine's `_id` and `score`; with one, as its columns.
+   * `filter` ranks only among the rows whose full-text column matches. */
+  async vectorSearchText(
+    table: string,
+    field: string,
+    text: string,
+    k: number,
+    opts: { projection?: string[]; filter?: { column: string; query: string; mode?: "Or" | "And" } } = {},
+  ): Promise<RowRecord[]> {
+    const { projection, filter } = opts;
     return this.rows(
       await this.postJson(
         "vector_search",
-        { table_name: table, field_name: field, query_text: text, k },
+        {
+          table_name: table,
+          field_name: field,
+          query_text: text,
+          k,
+          ...(projection ? { projection } : {}),
+          ...(filter
+            ? { filter: { field_name: filter.column, query: filter.query, mode: filter.mode ?? "Or" } }
+            : {}),
+        },
         true,
       ),
       "vector_search",

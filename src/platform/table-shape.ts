@@ -478,6 +478,30 @@ export async function serviceEmbedsQueriesFor(
   }
 }
 
+/** The status of the service's refusal of a request as written: its no to
+ * embedding a query for a column. */
+const HTTP_BAD_REQUEST = 400;
+
+/** The same check for a caller that must tell the service's no from no
+ * answer: true when the service embedded a query for `column`, false when it
+ * refused the request as written (a 400: not a column it embeds, one filled
+ * under another model, or a deployment that embeds nothing), and undefined
+ * when nothing was established (an embedding server that is starting, a
+ * service that cannot be reached, a table it does not find). An answer can
+ * be kept; undefined is asked again. */
+export async function serviceEmbedsQueries(
+  check: Pick<PlatformDb, "vectorSearchText">,
+  table: string,
+  column: string,
+): Promise<boolean | undefined> {
+  try {
+    await check.vectorSearchText(table, column, VECTOR_CHECK_TEXT, VECTOR_CHECK_K);
+    return true;
+  } catch (err) {
+    return err instanceof PlatformError && err.status === HTTP_BAD_REQUEST ? false : undefined;
+  }
+}
+
 /** What a caller of `tableShapeFrom` can ask of the choices it makes, and
  * hear about them. */
 export interface ShapeOptions {

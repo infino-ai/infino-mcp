@@ -13,7 +13,7 @@
 
 import { listDatabases, type AccountDatabase, type AccountTarget } from "./account.js";
 import { PlatformDb, type PlatformOptions } from "./client.js";
-import { resolveTableShape, type TableShape } from "./table-shape.js";
+import { resolveTableShape, serviceEmbedsQueries, type TableShape } from "./table-shape.js";
 
 /** How long a database's table names are kept before they are listed again:
  * a statement may name a table created a moment ago. */
@@ -60,6 +60,7 @@ export class DataPlane {
   private readonly clients = new Map<string, PlatformDb>();
   private readonly quickClients = new Map<string, PlatformDb>();
   private readonly shapes = new Map<string, Promise<TableShape>>();
+  private readonly embedded = new Map<string, Promise<boolean | undefined>>();
   private readonly names = new Map<string, { at: number; pending: Promise<string[]> }>();
 
   constructor(opts: DataPlaneOptions) {
@@ -158,15 +159,43 @@ export class DataPlane {
     return pending;
   }
 
+  /** Whether the service embeds a query for `column` of `table` in
+   * `database`: whether a search of it by meaning sends the query's text for
+   * the service to embed, or a vector the caller embedded itself. Asked of
+   * the service once per column, with one search for one row through the
+   * client that waits out no cold start (`serviceEmbedsQueries`), and its
+   * yes or no kept until `forget`. Where nothing was established the answer
+   * here is no, which keeps the caller's own embedding, and it is not kept:
+   * the next call asks again.
+   *
+   * ponytail: an answer outlives a table dropped and made again under the
+   * same name by a route that does not call `forget`; a search the service
+   * then refuses forgets it, a statement does not. Call `forget` from the
+   * drop and create tools if that turns out to matter. */
+  serviceEmbeds(database: string | undefined, table: string, column: string): Promise<boolean> {
+    const key = `${this.resolve(database)}\n${table}\n${column}`;
+    let pending = this.embedded.get(key);
+    if (!pending) {
+      pending = serviceEmbedsQueries(this.quick(database), table, column);
+      this.embedded.set(key, pending);
+      void pending.then((answer) => {
+        if (answer === undefined && this.embedded.get(key) === pending) this.embedded.delete(key);
+      });
+    }
+    return pending.then((answer) => answer === true);
+  }
+
   /** Forget what was read of `database`: its table names, and the shape of
-   * `table` or, with none named, of every table. After a load into it, which
-   * adds a table, rewrites one or drops one, or when the service no longer
-   * finds a table. */
+   * `table` and who embeds its queries or, with none named, of every table.
+   * After a load into it, which adds a table, rewrites one or drops one, or
+   * when the service no longer finds a table. */
   forget(database?: string, table?: string): void {
     const name = this.resolve(database);
     this.names.delete(name);
     const prefix = table === undefined ? `${name}\n` : `${name}\n${table}\n`;
-    for (const key of [...this.shapes.keys()]) if (key.startsWith(prefix)) this.shapes.delete(key);
+    for (const kept of [this.shapes, this.embedded]) {
+      for (const key of [...kept.keys()]) if (key.startsWith(prefix)) kept.delete(key);
+    }
   }
 }
 
