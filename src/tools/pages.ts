@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The Infino Authors
+//
+// Two reads Infino Cloud makes on the caller's behalf, for accounts with the
+// agent tools on: a row's page as its scanned image (page), for the tables
+// whose card says they have pages, and a web page's text (web_fetch), which
+// is offered only when asked for.
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
+import { agentErrFor, annotations, fail, type ToolContext } from "./context.js";
+
+/** The largest result, in characters, infino_page declares to a client that
+ * reads `anthropic/maxResultSizeChars` (whose ceiling this is). A page's
+ * image travels as base64, and most scanned pages pass the 50,000 characters
+ * such a client shows inline by default; at this size nearly all go through
+ * whole. */
+export const PAGE_RESULT_MAX_CHARS = 500_000;
+
+export function registerPageTools(
+  server: McpServer,
+  { hosted, platform, shapes: kept }: ToolContext,
+  webFetch: boolean,
+): void {
+  if (!platform) return;
+  const { READ_ONLY } = annotations(hosted);
+  const agentErr = agentErrFor(hosted);
+
+  // Whether a table has pages is part of its shape, read the way the read
+  // tools (tools/platform.ts) read it and kept in the same map, so a table
+  // either group has asked about is not asked about again.
+  const shapes = kept ?? new Map<string, Promise<TableShape>>();
+  const shapeOf = (table: string): Promise<TableShape> => {
+    let shape = shapes.get(table);
+    if (!shape) {
+      const reading = resolveTableShape(platform, table, "lean", undefined, true, { checkVector: false });
+      shape = reading;
+      shapes.set(table, reading);
+      // A shape that could not be read is not remembered: the next call asks again.
+      reading.catch(() => {
+        if (shapes.get(table) === reading) shapes.delete(table);
+      });
+    }
+    return shape;
+  };
+
+  // The text a row holds is a parse of its page; what the parse loses (a
+  // chart's shading, a misread figure) is still on the page, and the service
+  // hands back its scanned image.
+  server.registerTool(
+    "infino_page",
+    {
+      title: "A row's page as it was printed",
+      annotations: READ_ONLY,
+      _meta: { "anthropic/maxResultSizeChars": PAGE_RESULT_MAX_CHARS },
+      description:
+        "The page a row came from, as its scanned image: pass the row's table, `document` and `page`. Use it " +
+        "when the row's text cannot settle the question - a chart or a shading the text only describes " +
+        "('[figure: ...]'), a figure that looks misread (digits that do not add up to the printed total), " +
+        "columns the text has run together. The image is the page as printed: read the figures off it. Only " +
+        "a table whose rows were parsed from scanned documents has pages; for any other table the call says so.",
+      inputSchema: {
+        table: z.string().min(1).describe("The table the row is in."),
+        document: z.string().min(1).describe("The row's `document`, as the table holds it."),
+        page: z.number().int().min(1).describe("The row's `page`, counted from 1."),
+      },
+    },
+    async ({ table, document, page }) => {
+      try {
+        if (!(await shapeOf(table)).pages) {
+          return fail(
+            `page failed: ${table} has no pages: Infino Cloud holds no scanned documents for it, so a row ` +
+              "of it has no page image; read the row's text with infino_sql",
+          );
+        }
+        const image = await platform.page(table, document, page);
+        return {
+          content: [
+            { type: "image" as const, data: String(image.data), mimeType: String(image.media_type) },
+            {
+              type: "text" as const,
+              text: `${document}, page ${page} (${image.width} x ${image.height} px)`,
+            },
+          ],
+        };
+      } catch (err) {
+        return fail(`page failed: ${agentErr(err)}`);
+      }
+    },
+  );
+
+  // A web page, read by the service: nothing is fetched from this machine,
+  // and the service refuses any address not on the public internet. It lets
+  // an agent have the service fetch a URL of its choosing, so it is offered
+  // only when asked for (INFINO_MCP_WEB_FETCH).
+  if (!webFetch) return;
+  server.registerTool(
+    "infino_web_fetch",
+    {
+      title: "A web page's text",
+      annotations: { ...READ_ONLY, openWorldHint: true },
+      description:
+        "The text of a web page, read by Infino Cloud: pass its `url` (http or https), such as a page a web " +
+        "search named. A markup page comes back as its words, a table's cells kept apart; a CSV, JSON or plain " +
+        "text page as sent. A long page comes a stretch at a time: pass the answer's `next_offset` as `offset` " +
+        "to read on. Use it for figures the database does not hold - a published series, an index's values - " +
+        "and take them from the page, never from memory.",
+      inputSchema: {
+        url: z.string().min(1).describe("The page's address, http or https."),
+        offset: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("The character to start from: a previous answer's `next_offset`. 0 when absent."),
+      },
+    },
+    async ({ url, offset }) => {
+      try {
+        const page = await platform.webFetch(url, offset ?? 0);
+        const text = String(page.text ?? "");
+        const from = Number(page.offset ?? 0);
+        const next = page.next_offset == null ? "" : `; read on with offset ${page.next_offset}`;
+        const header =
+          `${page.url} (${page.content_type || "no stated type"}): characters ${from}-${from + Array.from(text).length} ` +
+          `of ${page.total_chars}${next}`;
+        return { content: [{ type: "text" as const, text: `${header}\n\n${text}` }] };
+      } catch (err) {
+        return fail(`web_fetch failed: ${agentErr(err)}`);
+      }
+    },
+  );
+}

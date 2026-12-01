@@ -63,6 +63,12 @@
           "description": "Set (1/true/yes) to offer infino_ask on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account.",
           "isRequired": false,
           "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_WEB_FETCH",
+          "description": "Set (1/true/yes) to offer infino_web_fetch on an Infino Cloud account with the agent tools on. It lets the agent have the service fetch any public web address.",
+          "isRequired": false,
+          "format": "string"
         }
       ]
     }
