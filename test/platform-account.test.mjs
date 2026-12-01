@@ -70,6 +70,20 @@ test("createDatabase posts the name, and a name already held is an outcome, not 
   await assert.rejects(createDatabase(TARGET, "_x", { fetch: refused.fetch }), /400: invalid name/);
 });
 
+test("an empty success is an error where an answer was due, and fine where none is read", async () => {
+  for (const call of [listDatabases, accountFeatures]) {
+    const { fetch } = recordingFetch(200, "");
+    await assert.rejects(call(TARGET, { fetch }), (err) => {
+      assert.ok(err instanceof PlatformError);
+      assert.equal(err.status, 200);
+      assert.match(err.message, /the service sent an empty response/);
+      return true;
+    });
+  }
+  const made = recordingFetch(201, "");
+  assert.equal(await createDatabase(TARGET, "logs", { fetch: made.fetch }), "created");
+});
+
 test("accountFeatures turns the agent routes on only for an answer that says so", async () => {
   for (const [body, expected] of [
     [{ agent_apis: true }, true],

@@ -17,7 +17,7 @@
 // an account with no billing details, a name already taken) rather than one
 // that passes.
 
-import { PlatformError, serverMessage } from "./client.js";
+import { EMPTY_RESPONSE, PlatformError, serverMessage } from "./client.js";
 
 /** Per-call wall clock. Short on purpose: a service that cannot answer a
  * metadata read in ten seconds is a failure to report rather than one to
@@ -105,7 +105,7 @@ export async function createDatabase(
     await accountCall(
       "create_database",
       target,
-      { method: "POST", body: JSON.stringify({ name }), contentType: "application/json" },
+      { method: "POST", body: JSON.stringify({ name }), contentType: "application/json", emptyOk: true },
       opts,
     );
   } catch (err) {
@@ -121,7 +121,9 @@ export async function createDatabase(
 async function accountCall(
   op: string,
   target: AccountTarget,
-  request: { method: string; body?: string; contentType?: string },
+  // `emptyOk`: the caller reads nothing from the answer, so a success with no
+  // body is still one. Every other call is owed a body and says so without.
+  request: { method: string; body?: string; contentType?: string; emptyOk?: boolean },
   opts: AccountApiOptions,
   route = "/databases",
 ): Promise<string> {
@@ -154,5 +156,8 @@ async function accountCall(
 
   const text = await response.text();
   if (!response.ok) throw new PlatformError(op, response.status, serverMessage(response.status, text));
+  if (!request.emptyOk && text.trim().length === 0) {
+    throw new PlatformError(op, response.status, EMPTY_RESPONSE);
+  }
   return text;
 }
