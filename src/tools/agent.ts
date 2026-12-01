@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The Infino Authors
+//
+// The agent tools, for Infino Cloud accounts with the agent routes on:
+// describe_columns, join_keys and, when asked for, ask.
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { DESCRIBE_COLUMNS_LIMIT, columnMatcher, noCard, type AgentApi } from "../agent-api.js";
+import { agentErrFor, annotations, errTextFor, fail, ok, type ToolContext } from "./context.js";
+
+export function registerAgentTools(
+  server: McpServer,
+  { db, hosted }: ToolContext,
+  agentApi: AgentApi,
+  askTool: boolean,
+): void {
+  const { READ_ONLY } = annotations(hosted);
+  const errText = errTextFor(hosted);
+  const agentErr = agentErrFor(hosted);
+
+  server.registerTool(
+    "infino_describe_columns",
+    {
+      title: "A table's column entries, by name or name family",
+      annotations: READ_ONLY,
+      description:
+        "List a table's column entries from its card, as Infino Cloud last computed them from the table itself: " +
+        "type, index role, rows with a value, distinct count, range and most frequent values. A wide table has " +
+        "more columns than infino_describe_table usefully shows; call this with a column's name, or a family " +
+        "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
+        "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
+        "its schema, names and types only, with `card: false`.",
+      inputSchema: {
+        table: z.string().min(1).describe("The table to describe."),
+        pattern: z
+          .string()
+          .min(1)
+          .describe(
+            "A column name, matched whole; `*` matches any run of characters, for a prefix (`property_*`) " +
+              "or a word anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter.",
+          ),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Entries to list, most rows with a value first (default 40)."),
+      },
+    },
+    async ({ table, pattern, limit }) => {
+      try {
+        const record = await agentApi.describeColumns(table, { pattern, limit });
+        const card = (record.card ?? record) as { schema?: unknown };
+        const columns = Array.isArray(card.schema) ? card.schema : [];
+        const matched = typeof record.matched === "number" ? record.matched : columns.length;
+        return ok({ table, pattern, matched, listed: columns.length, columns });
+      } catch (err) {
+        if (!noCard(err)) return fail(`describe_columns failed: ${agentErr(err)}`);
+      }
+      // No card for the table yet: answer from its schema, as infino_describe_table does.
+      try {
+        const matches = columnMatcher(pattern);
+        const all = db
+          .openTable(table)
+          .schema()
+          .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }))
+          .filter((c: { name: string }) => matches(c.name));
+        const columns = all.slice(0, limit ?? DESCRIBE_COLUMNS_LIMIT);
+        return ok({ table, pattern, matched: all.length, listed: columns.length, columns, card: false });
+      } catch (err) {
+        return fail(`describe_columns failed: ${errText(err)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "infino_join_keys",
+    {
+      title: "The keys two or more tables join on, found on their values",
+      annotations: READ_ONLY,
+      description:
+        "The keys the named tables join on, found by Infino Cloud on the tables' values, never by matching " +
+        "column names: which columns hold each other's values, and through which expression where they meet " +
+        "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
+        "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
+        "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
+        "write the join from infino_describe_table, and infino_sql runs it as written.",
+      inputSchema: {
+        tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
+      },
+    },
+    async ({ tables }) => {
+      try {
+        return ok(await agentApi.joinKeys(tables));
+      } catch (err) {
+        if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);
+        // A table with no card yet has no keys found on its values: the join is
+        // written from the regular API's columns and infino_sql runs it unchecked.
+        return ok({
+          joins: [],
+          card: false,
+          note:
+            `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
+            "infino_sql runs it as written.",
+        });
+      }
+    },
+  );
+
+  if (askTool) {
+    server.registerTool(
+      "infino_ask",
+      {
+        title: "Ask a question of the data: one retrieval, the rows back",
+        annotations: READ_ONLY,
+        description:
+          "Ask a question about this database in plain language. A retrieval agent on Infino Cloud reads the " +
+          "tables' cards, chooses and runs the searches and SQL itself (joins included), checks the result " +
+          "against the question, and returns the rows it found (`facts`), the statement whose rows answer the " +
+          "question (`statement`), and how many rows that statement returned (`coverage`). It never writes a " +
+          "summary: read the rows, and reuse `statement` with infino_sql to go further. Use it for any question " +
+          "that is not one statement you already know how to write: where a value lives, which column holds a " +
+          "name, counts and rankings across tables. Several asks in one reply run at the same time. When the " +
+          "database holds several tables and the question is about one or a few, name them in `table` or " +
+          "`tables`. Each ask runs a model loop on the service: it takes seconds to a few minutes and its model " +
+          "calls are billed to the account, so when you already know the statement, run it with infino_sql " +
+          "instead. A loop that found no answer still returns, with `terminate` saying why; if an ask comes back " +
+          "thin, rephrase it, narrower or broader, and ask again.",
+        inputSchema: {
+          question: z
+            .string()
+            .min(1)
+            .describe(
+              "The question, about the data, in plain language. Its names, numbers and quoted terms are what " +
+                "the result is checked for, so put only the question here.",
+            ),
+          table: z.string().min(1).optional().describe("The one table the question is about."),
+          tables: z
+            .array(z.string().min(1))
+            .min(1)
+            .max(8)
+            .optional()
+            .describe("The few tables the question is about, which the agent may join."),
+          k: z.number().int().min(1).max(1000).optional().describe("Rows to return at most (default 10)."),
+          context: z
+            .string()
+            .optional()
+            .describe(
+              "Anything the agent should know beside the question (a convention, a definition); not checked for.",
+            ),
+          maxWallSecs: z
+            .number()
+            .int()
+            .min(10)
+            .max(600)
+            .optional()
+            .describe("A shorter time budget in seconds than the service's own, for a cheaper, faster ask."),
+        },
+      },
+      async (request) => {
+        try {
+          return ok(await agentApi.ask(request));
+        } catch (err) {
+          return fail(`ask failed: ${agentErr(err)}`);
+        }
+      },
+    );
+  }
+}
