@@ -35,7 +35,7 @@
 // to the database it was pointed at, whatever else the key could see.
 // INFINO_MCP_TABLE names the one table such a connection is for: the Infino
 // Cloud tools read it when a call names none, and their descriptions are
-// written from its columns.
+// written from its columns. The `table` scope holds the session to it.
 //
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
@@ -52,7 +52,14 @@ import { errText as translate } from "./guards.js";
 import { DataPlane } from "./platform/data.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
-import { agentErrFor, reachesAccount, type Db, type ToolContext } from "./tools/context.js";
+import {
+  agentErrFor,
+  heldTable,
+  holdToTable,
+  reachesAccount,
+  type Db,
+  type ToolContext,
+} from "./tools/context.js";
 import { registerDatabaseTools } from "./tools/databases.js";
 import { registerDocumentTools } from "./tools/documents.js";
 import { registerHydrateTools } from "./tools/hydrate.js";
@@ -144,6 +151,17 @@ if (endpoint && apiKey && agentTools) {
 // once and within a budget, for the tool descriptions (tools/table-text.ts);
 // a table not described in time is still the default, under the general text.
 if (table !== undefined && !ctx.data) {
+  // The `table` scope cannot be kept on a connection with no fixed table,
+  // and serving without it would offer every table to someone meant to have
+  // one: the server stops, as it does for a scope it does not know.
+  if (scope === "table") {
+    console.error(
+      `INFINO_MCP_SCOPE=table holds the server to ${table}, which takes an Infino Cloud connection whose ` +
+        "account has the agent tools on, and this is not one (or the service could not be asked). " +
+        "The server did not start.",
+    );
+    process.exit(1);
+  }
   console.error(
     `INFINO_MCP_TABLE=${table} is ignored: a fixed table applies only to an Infino Cloud connection ` +
       "whose account has the agent tools on.",
@@ -152,6 +170,13 @@ if (table !== undefined && !ctx.data) {
   ctx.table = table;
   ctx.described = await describeFixedTable(ctx.data, table, agentErrFor(isHosted));
 }
+
+// The table the session is held to (INFINO_MCP_SCOPE=table), if it is. The
+// service's own retrieval loop reads whatever tables its question needs, so
+// infino_ask is not offered there.
+const held = heldTable(ctx);
+const ask = askTool && held === undefined;
+if (askTool && !ask) console.error("INFINO_MCP_ASK is ignored in the table scope: an ask reads any table.");
 
 const server = new McpServer(
   { name: "infino", version },
@@ -182,9 +207,13 @@ const server = new McpServer(
           "Every write is one commit and is durable when the tool returns. For a whole corpus use the infino CLI " +
           "(infino ingest) or an SDK, not this server. There is no server-side write gate: the API key's " +
           "capabilities decide what a hosted connection may do, and you are responsible for what you change.") +
-      (ctx.described ? fixedTableInstruction(ctx.described) : ""),
+      (ctx.described ? fixedTableInstruction(ctx.described, held !== undefined) : ""),
   },
 );
+
+// In the `table` scope every tool registered below is held to the fixed
+// table: a call that names another is refused before its handler runs.
+if (held !== undefined) holdToTable(server, held);
 
 registerCatalogTools(server, ctx);
 
@@ -196,7 +225,7 @@ if (!readOnly) registerDocumentTools(server, ctx);
 
 // --- agent tools (Infino Cloud accounts with the agent routes on) ----------
 
-if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, askTool);
+if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, ask);
 
 // The same accounts get the listing of the account's databases
 // (tools/databases.ts) and the tools that read a table's rows over the
@@ -223,6 +252,6 @@ await server.connect(transport);
 console.error(
   `infino MCP server ready on stdio (uri: ${uri}, mode: ${isHosted ? "hosted" : "embedded"}, ` +
     `embedder: ${embedderInfo()}, agent tools: ${agentTools ? "on" : "off"}, ` +
-    `ask: ${agentTools && askTool ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"}, scope: ${scope}, ` +
+    `ask: ${agentTools && ask ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"}, scope: ${scope}, ` +
     `table: ${ctx.table ?? "none"})`,
 );

@@ -78,7 +78,7 @@
         },
         {
           "name": "INFINO_MCP_SCOPE",
-          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database.",
+          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database; table holds every call to the table INFINO_MCP_TABLE names.",
           "isRequired": false,
           "format": "string"
         },

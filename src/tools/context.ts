@@ -3,6 +3,7 @@
 //
 // What every tool module is handed, and the helpers they share.
 
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { connect } from "@infino-ai/infino";
 import { z } from "zod";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
@@ -51,17 +52,47 @@ export interface FixedTable {
   serviceEmbeds: boolean;
 }
 
+/** The table the session is held to: the fixed table in the `table` scope
+ * (INFINO_MCP_SCOPE), else undefined. */
+export const heldTable = ({ table, scope }: Pick<ToolContext, "table" | "scope">): string | undefined =>
+  scope === "table" ? table : undefined;
+
+/** Hold every tool registered on `server` after this to `table`, for the
+ * `table` scope: a call whose `table` argument names another table is
+ * refused before its handler runs, with nothing sent. One gate in front of
+ * every tool rather than a check in each, so a tool added later is held
+ * without being remembered here. The Infino Cloud tools take no `table` in
+ * this scope (`tableArg`), so one sent to them never reaches a handler; this
+ * is what holds the tools the binding runs, whose `table` stays. */
+export function holdToTable(server: McpServer, table: string): void {
+  const register = server.registerTool.bind(server) as (...registration: unknown[]) => unknown;
+  server.registerTool = ((name: string, config: unknown, handler: (...call: unknown[]) => unknown) =>
+    register(name, config, (...call: unknown[]) => {
+      const named = (call[0] as { table?: unknown } | undefined)?.table;
+      if (named !== undefined && named !== table) {
+        return fail(
+          `${name.replace(/^infino_/, "")} refused: this server is held to the ${table} table ` +
+            `(INFINO_MCP_SCOPE=table), and the call names ${String(named)}. Nothing was sent or run.`,
+        );
+      }
+      return handler(...call);
+    })) as typeof server.registerTool;
+}
+
 /** The `table` argument of an Infino Cloud tool, to spread into its schema:
  * `named`, the argument as the tool has always declared it, where there is
  * no fixed table; with one, the same argument made optional, its
- * description saying what a call that leaves it out reads. */
+ * description saying what a call that leaves it out reads; and in the
+ * `table` scope no argument at all, so one sent anyway is dropped with the
+ * rest of what a schema does not name. */
 export function tableArg(
-  { table }: Pick<ToolContext, "table">,
+  { table, scope }: Pick<ToolContext, "table" | "scope">,
   named: z.ZodString,
 ): { table?: z.ZodOptional<z.ZodString> } {
   // Typed optional either way, so one handler serves both: where the
   // argument is required the schema has already refused a call without it.
   if (table === undefined) return { table: named as unknown as z.ZodOptional<z.ZodString> };
+  if (scope === "table") return {};
   return {
     table: named
       .optional()
@@ -69,11 +100,12 @@ export function tableArg(
   };
 }
 
-/** The table a call acts on: the one it named, else the fixed table. */
+/** The table a call acts on: the one it named, else the fixed table; in the
+ * `table` scope the fixed table whatever it named. */
 export const tableOf =
-  ({ table }: Pick<ToolContext, "table">) =>
+  ({ table, scope }: Pick<ToolContext, "table" | "scope">) =>
   (named: string | undefined): string =>
-    (named ?? table) as string;
+    ((scope === "table" ? undefined : named) ?? table) as string;
 
 /** Whether the tools reach the account's other databases: where there is a
  * `DataPlane` and the scope is the whole account. Only then is `database`

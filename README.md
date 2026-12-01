@@ -228,7 +228,7 @@ All configuration is via environment variables — there are no config files and
 | `INFINO_MCP_ASK` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_ask` on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account. |
 | `INFINO_MCP_WEB_FETCH` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_web_fetch` on an Infino Cloud account with the agent tools on. It lets the agent have the service fetch any public web address. |
 | `INFINO_MCP_READ_ONLY` | No | _off_ | When on (`1`/`true`/`yes`/`on`), the server offers nothing that changes data, on any kind of connection: the tools that write are not listed and `infino_sql` runs reads only. `0`/`false`/`no`/`off`, blank or unset is off. Any other value stops the server at startup, so a typo cannot leave writes on. See [Read-only mode](#read-only-mode). |
-| `INFINO_MCP_SCOPE` | No | `account` | How much of an Infino Cloud account with the agent tools on the server reaches. `account`: the connected database, and any other the key may see when a call names it in `database`. `database`: the connected database only, so no tool takes `database` and `infino_list_databases` is not listed. Any other value stops the server at startup. No effect on a local or bucket connection. |
+| `INFINO_MCP_SCOPE` | No | `account` | How much of an Infino Cloud account with the agent tools on the server reaches. `account`: the connected database, and any other the key may see when a call names it in `database`. `database`: the connected database only, so no tool takes `database` and `infino_list_databases` is not listed. `table`: the fixed table (`INFINO_MCP_TABLE`, required with it) only; see [A fixed table](#a-fixed-table-infino-cloud). Any other value stops the server at startup. `account` and `database` have no effect on a local or bucket connection; `table` stops the server there. |
 | `INFINO_MCP_TABLE` | No | — | The one table of the connected database the server is for, on an Infino Cloud account with the agent tools on. The Infino Cloud tools then read it when a call names no `table`, and the descriptions of `infino_sql`, `infino_find` and `infino_hybrid_search` are written from its columns and card. Ignored, with a line on stderr, on any other connection. See [A fixed table](#a-fixed-table-infino-cloud). |
 
 Cloud credentials are read from the standard provider environment variables — the server maps them to the store's config and introduces no credential vars of its own. Omit them entirely to use ambient cloud identity (an IAM instance role or Azure managed identity).
@@ -373,6 +373,15 @@ To hold the server to the database it was pointed at, set `INFINO_MCP_SCOPE=data
 - `infino_read` and `infino_page` stay listed, since another table may hold documents or pages, and say so in their description when the fixed table has none.
 
 The startup read has five seconds. If the table cannot be read, or the read takes longer (a database that is still starting), the server starts anyway with the general descriptions and one line on stderr saying why; the fixed table is still the default, and the read is kept for the tools once it lands. The startup line on stderr reports `table: <name>`, or `table: none` when the setting is unset or ignored.
+
+To hold the session to that table, also set `INFINO_MCP_SCOPE=table`:
+
+- The tools in the first point above have no `table` argument (one sent anyway is dropped) and always read the fixed table. No tool has `database` or `expand`.
+- `infino_join_keys`, `infino_list_databases` and `infino_ask` are not listed. `infino_list_tables` names the fixed table only.
+- Every tool that keeps a `table` argument (the searches and matches the binding runs, `infino_describe_table`, the document writes, `infino_create_table`, `infino_drop_table`, the hydrate tools) refuses a call that names another table, before anything is sent.
+- `infino_sql` refuses a statement that names another table of the database, in any spelling (bare, quoted, schema-qualified, or as a search function's argument), before anything is embedded or run. The check reads the statement's words against the database's current table names rather than parsing it, and errs toward refusing: a column or a string literal that shares another table's name is refused too.
+
+The `table` scope needs `INFINO_MCP_TABLE` and a connection the fixed table applies to; without either the server stops at startup with the reason on stderr, rather than serving more than was meant. Like read-only mode it is a guard in this server, not a credential, and it has limits: a statement that names no other table passes, so a table reached only through a view or a function is not caught, and without `INFINO_MCP_READ_ONLY` a statement may still create a table. Pair it with read-only mode and a read-scoped API key when the user must see one table and change nothing.
 
 ### Writing data
 

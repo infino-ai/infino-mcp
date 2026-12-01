@@ -19,6 +19,7 @@ import {
   databaseArg,
   errTextFor,
   fail,
+  heldTable,
   ok,
   otherDatabase,
   reachesAccount,
@@ -69,6 +70,8 @@ export function registerSearchTools(
   agent: AgentApi | null = null,
 ): void {
   const { db, hosted, data, scope, described } = ctx;
+  // Whether the session is held to the fixed table (the `table` scope).
+  const held = heldTable(ctx) !== undefined;
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const { READ_ONLY } = annotations(hosted);
@@ -345,8 +348,12 @@ export function registerSearchTools(
           ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
             "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
             "column the service fills, and a table without one is ranked by keywords alone (the result's `ranking` " +
-            "says which). With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
-            "the service's graph links to the hits, for one more request to the service, which may be metered. " +
+            "says which). " +
+            // Not in the `table` scope, where no other table's rows are reached.
+            (held
+              ? ""
+              : "With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
+                "the service's graph links to the hits, for one more request to the service, which may be metered. ") +
             "Without `question` nothing changes."
           : "") +
         (agent && account
@@ -388,6 +395,10 @@ export function registerSearchTools(
                     "keyword half then matches any query token, so it does not go with mode 'and'. Absent, the " +
                     "search runs as it always has.",
                 ),
+            }
+          : {}),
+        ...(agent && !held
+          ? {
               expand: z
                 .boolean()
                 .optional()

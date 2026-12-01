@@ -228,9 +228,9 @@ const embedder = (fixed: FixedTable): string =>
  * the general opening: the table's columns with their types, which are
  * full-text indexed (said to be inferred where no card named them), the
  * vector column and who embeds it, and the search functions written with
- * the table's own names. What the tool says about its arguments follows it
- * unchanged. */
-export function fixedSqlLead(fixed: FixedTable): string {
+ * the table's own names. What the tool says about its arguments follows it.
+ * `held` is the `table` scope, where no other table is named. */
+export function fixedSqlLead(fixed: FixedTable, held = false): string {
   const { shape } = fixed;
   const { table, keyColumn: key, primaryText: text, vectorColumn: vec, vectorSource } = shape;
   const scalar = exampleScalar(shape);
@@ -275,9 +275,13 @@ export function fixedSqlLead(fixed: FixedTable): string {
       `${vec ? "keyword and meaning search (the terms, then the embed text)" : "keyword search"}, group, count - ` +
       `with your own words in place of the example's: SELECT ${scalar}, COUNT(*) AS ranked_rows FROM ${ranked} ` +
       `AS ${table} WHERE ${table}.<another scalar column> = '...' GROUP BY ${scalar} ORDER BY ranked_rows DESC ` +
-      "LIMIT 15; another table of the database joins into the same statement (JOIN <other> ON <the predicate " +
-      "infino_join_keys returned>) - one call, not a search, then a filter, then a count. When you COUNT over a " +
-      "search: the relation holds the top k rows, so the count is the rows that " +
+      "LIMIT 15" +
+      // In the `table` scope there is no other table to join.
+      (held
+        ? ". "
+        : "; another table of the database joins into the same statement (JOIN <other> ON <the predicate " +
+          "infino_join_keys returned>) - one call, not a search, then a filter, then a count. ") +
+      "When you COUNT over a search: the relation holds the top k rows, so the count is the rows that " +
       "ranked within the top k - report it as 'rows ranked in the top 300 for <topic>', never the table's " +
       "count. That limits counting only; finding the rows that hold a figure or are about a topic is still the " +
       "ranked search. A question with no topic in it - how many rows, the largest values, a count over the " +
@@ -406,7 +410,10 @@ export function fixedTableLacks({ shape }: FixedTable, what: "documents" | "page
 }
 
 /** The sentence the server's instructions gain for a fixed table that was
- * described. */
-export const fixedTableInstruction = ({ shape }: FixedTable): string =>
-  ` This server is set to the ${shape.table} table: the Infino Cloud tools read it when a call names no table, ` +
-  "and the infino_sql description gives its columns.";
+ * described; `held` is the `table` scope. */
+export const fixedTableInstruction = ({ shape }: FixedTable, held = false): string =>
+  held
+    ? ` This server is held to the ${shape.table} table: every tool reads it alone, a call or statement that ` +
+      "names another table is refused, and the infino_sql description gives its columns."
+    : ` This server is set to the ${shape.table} table: the Infino Cloud tools read it when a call names no ` +
+      "table, and the infino_sql description gives its columns.";

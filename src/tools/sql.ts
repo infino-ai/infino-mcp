@@ -17,6 +17,7 @@ import {
   joinGate,
   joinRefusal,
   tablesNamed,
+  tablesReached,
   withoutComments,
   withoutGraphCalls,
   type Join,
@@ -31,6 +32,7 @@ import {
   databaseArg,
   errTextFor,
   fail,
+  heldTable,
   ok,
   otherDatabase,
   reachesAccount,
@@ -217,9 +219,11 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope, described }: ToolContext,
+  { db, hosted, data, readOnly, scope, table, described }: ToolContext,
   agent: AgentContext | null,
 ): void {
+  // The table the session is held to in the `table` scope, if it is.
+  const alone = heldTable({ table, scope });
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const { READ_ONLY, DESTRUCTIVE } = annotations(hosted);
@@ -410,7 +414,7 @@ export function registerSqlTool(
         // Opened with the fixed table's own columns and search functions
         // where startup read them, and closed with its card.
         (described
-          ? fixedSqlLead(described)
+          ? fixedSqlLead(described, alone !== undefined)
           : "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
             "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
             "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
@@ -428,17 +432,28 @@ export function registerSqlTool(
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
             "than the table."
           : "") +
+        // In the `table` scope there is no other table to join or to expand
+        // to, so neither is described.
         (agentTools
-          ? " A statement that joins tables must join them on a key infino_join_keys found; one that does not is " +
-            "refused with the keys. With `question`, a read's rows are also ordered for it by the service's " +
+          ? (alone === undefined
+              ? " A statement that joins tables must join them on a key infino_join_keys found; one that does not is " +
+                "refused with the keys."
+              : "") +
+            " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
-            "`over_pool` then says when rows past the grader's pool were left out. Two optional arguments " +
-            "change a read's result, and without them nothing changes: `budget: true` keeps every row but " +
+            "`over_pool` then says when rows past the grader's pool were left out. " +
+            (alone === undefined
+              ? "Two optional arguments change a read's result, and without them nothing changes: "
+              : "One optional argument changes a read's result, and without it nothing changes: ") +
+            "`budget: true` keeps every row but " +
             "cuts long text cells and, past a size budget, leaves rows their short cells only (`hint` says " +
             "so), and puts `file_lines` and `term_lines` on the rows of a ranking grouped by a column where " +
-            "the service measured them; `expand: true` adds `connected`, the rows of other tables and facts " +
-            "the service's graph links to the result of a read over one table, for one more request to the " +
-            "service, which may be metered."
+            "the service measured them" +
+            (alone === undefined
+              ? "; `expand: true` adds `connected`, the rows of other tables and facts " +
+                "the service's graph links to the result of a read over one table, for one more request to the " +
+                "service, which may be metered."
+              : ".")
           : "") +
         (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
@@ -449,6 +464,10 @@ export function registerSqlTool(
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
             "by the service, with the model that filled the table, not by this server."
           : "") +
+        (alone === undefined
+          ? ""
+          : ` This server is held to the ${alone} table: a statement that names another table of its ` +
+            "database is refused.") +
         (described ? foldedCard(described) : ""),
       inputSchema: {
         query: z
@@ -489,6 +508,10 @@ export function registerSqlTool(
                     "`file_lines` and `term_lines`. Absent or false, rows and `validation` come back whole, as " +
                     "the service sent them.",
                 ),
+            }
+          : {}),
+        ...(agentApi && agentTools && alone === undefined
+          ? {
               expand: z
                 .boolean()
                 .optional()
@@ -522,6 +545,25 @@ export function registerSqlTool(
         );
       }
       try {
+        // The `table` scope (INFINO_MCP_SCOPE): a statement that reaches
+        // another table of the database is refused here, before a placeholder
+        // is embedded or a request made. Another table is one the database
+        // lists now, by any spelling of its name (bare, quoted, qualified, or
+        // as a search function's argument); a column or a string that shares
+        // its name is refused with it, which errs the safe way. Listed afresh
+        // for every statement: a table made a moment ago must not pass.
+        if (alone !== undefined) {
+          const outside = tablesReached(
+            withoutComments(query),
+            db.listTables().filter((name) => name !== alone),
+          );
+          if (outside.length > 0) {
+            return fail(
+              `sql refused: this server is held to the ${alone} table (INFINO_MCP_SCOPE=table), and the ` +
+                `statement names ${outside.join(", ")}, another table of its database. Nothing was sent or run.`,
+            );
+          }
+        }
         const texts = embeds as Record<string, string> | undefined;
         const other = otherDatabase(data, database);
         const filled = await applyEmbeds(

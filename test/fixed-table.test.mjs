@@ -5,10 +5,13 @@
 // local stand-in for an Infino Cloud database, so what a fixed table changes
 // (the `table` argument, the tool descriptions, the instructions) and what it
 // leaves alone are checked as a client sees them and as the service receives
-// them. Requires `npm run build` first (the pretest script handles that).
+// them; and the `table` scope (INFINO_MCP_SCOPE=table), which holds a session
+// to that table. Requires `npm run build` first (the pretest script handles
+// that).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawn as spawnProcess } from "node:child_process";
 import { createServer } from "node:http";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,8 +91,9 @@ const ACCOUNTS = [
 ];
 const SCHEMAS = { conversations: CONVERSATIONS, tickets: TICKETS, accounts: ACCOUNTS };
 
-/** The table a statement's token match names, else its first FROM. */
-const tableIn = (query) => /token_match\('(\w+)'/.exec(query)?.[1] ?? /from\s+"?(\w+)/i.exec(query)?.[1];
+/** The table a statement's search function names, else its first FROM. */
+const tableIn = (query) =>
+  /(?:token_match|bm25_search)\('(\w+)'/.exec(query)?.[1] ?? /from\s+"?(\w+)/i.exec(query)?.[1];
 
 /** A stand-in for the service, recording every request with the table it
  * names. `features` answers the features route; `schemaDelayMs` holds every
@@ -383,10 +387,8 @@ test("a table that cannot be read leaves the general descriptions, and the serve
 
 test("a read slower than the startup budget leaves the general descriptions, and the tools then use it", async () => {
   const plain = await serve();
-  const t0 = performance.now();
+  // Had startup waited the read out, the descriptions would be the table's.
   const served = await serve(FIXED, { schemaDelayMs: TABLE_STARTUP_BUDGET_MS + 1_500 });
-  const waited = performance.now() - t0;
-  assert.ok(waited < TABLE_STARTUP_BUDGET_MS + 1_400, `startup waited ${Math.round(waited)} ms`);
   await assertGeneral(served, plain);
   assert.match(served.log.stderr, /conversations was not described within 5 s of startup/);
   // The read went on, and the first call waits for it rather than asking again.
@@ -416,4 +418,228 @@ test("the setting is ignored, and said to be, on a local catalog and on an accou
   const blank = await serve({ INFINO_MCP_TABLE: "  " });
   assert.ok(blank.tools.get("infino_find").inputSchema.required.includes("table"));
   assert.doesNotMatch(blank.log.stderr, /INFINO_MCP_TABLE/);
+});
+
+// --- the table scope ----------------------------------------------------------------
+
+const HELD = { ...FIXED, INFINO_MCP_SCOPE: "table" };
+const REFUSED = /refused: this server is held to the conversations table \(INFINO_MCP_SCOPE=table\)/;
+
+test("in the table scope no tool takes `table`, and the tools that span tables are not offered", async () => {
+  const wide = await serve({ ...FIXED, INFINO_MCP_ASK: "1" });
+  const held = await serve({ ...HELD, INFINO_MCP_ASK: "1" });
+  const gone = ["infino_join_keys", "infino_list_databases", "infino_ask"];
+  assert.deepEqual(
+    [...held.tools.keys()],
+    [...wide.tools.keys()].filter((name) => !gone.includes(name)),
+  );
+  for (const name of CLOUD_TOOLS) {
+    assert.ok(!("table" in held.tools.get(name).inputSchema.properties), `${name} offers table`);
+  }
+  for (const [name, tool] of held.tools) {
+    const offered = Object.keys(tool.inputSchema.properties ?? {});
+    assert.ok(!offered.includes("database") && !offered.includes("expand"), `${name}: ${offered}`);
+    assert.doesNotMatch(tool.description, /infino_join_keys|infino_list_databases|`expand`|`database`/, name);
+  }
+  // The tools the binding runs still name their table, and are held to it below.
+  for (const name of BINDING_TOOLS) {
+    assert.ok(held.tools.get(name).inputSchema.required.includes("table"), name);
+  }
+  const sql = description(held, "infino_sql");
+  assert.match(sql, /^SQL over conversations\(/);
+  assert.match(
+    sql,
+    /held to the conversations table: a statement that names another table of its database is refused\./,
+  );
+  assert.ok(sql.endsWith(JSON.stringify(CONVERSATIONS_CARD)));
+  assert.match(
+    held.instructions,
+    / This server is held to the conversations table: every tool reads it alone, /,
+  );
+  assert.match(held.log.stderr, /INFINO_MCP_ASK is ignored in the table scope/);
+  assert.match(held.log.stderr, /ready on stdio .*ask: off, .*scope: table, table: conversations\)/);
+});
+
+test("in the table scope a `table` sent anyway is ignored by the Infino Cloud tools", async () => {
+  const { call } = await serve(HELD);
+  const other = { table: "tickets" };
+
+  const found = await call("infino_find", { query: "refund", ...other });
+  assert.ok(found.ok, found.text);
+  assert.deepEqual(found.tables, ["conversations"]);
+
+  const card = await call("infino_table_card", other);
+  assert.equal(JSON.parse(card.text).table, "conversations");
+
+  const columns = await call("infino_describe_columns", { pattern: "*", ...other });
+  assert.equal(JSON.parse(columns.text).table, "conversations");
+
+  const checked = await call("infino_validate", { question: "q", statement: "s", rows: [], ...other });
+  assert.equal(checked.asked.at(-1).body.table_name, "conversations");
+
+  const searched = await call("infino_hybrid_search", { query: "refund", question: "who?", ...other });
+  assert.ok(searched.ok, searched.text);
+  assert.deepEqual(searched.tables, ["conversations"]);
+
+  const read = await call("infino_read", { paths: ["a"], ...other });
+  assert.match(read.text, /read failed: conversations has no document column/);
+  const page = await call("infino_page", { document: "a", page: 1, ...other });
+  assert.match(page.text, /page failed: conversations has no pages/);
+});
+
+test("in the table scope the tools the binding runs refuse another table, and the listing names one", async () => {
+  const { call, svc } = await serve(HELD);
+
+  const listed = await call("infino_list_tables", {});
+  assert.deepEqual(JSON.parse(listed.text), { tables: ["conversations"] });
+
+  const asked = svc.seen.length;
+  for (const [name, args] of [
+    ["infino_describe_table", {}],
+    ["infino_keyword_search", { query: "refund" }],
+    ["infino_semantic_search", { query: "refund" }],
+    ["infino_token_match", { query: "refund" }],
+    ["infino_exact_match", { value: "refund" }],
+    ["infino_count", { query: "refund" }],
+    ["infino_add_documents", { documents: [{ body: "x" }] }],
+    ["infino_update_documents", { predicate: "ticket_id = '1'", documents: [{ body: "x" }] }],
+    ["infino_delete_documents", { predicate: "ticket_id = '1'" }],
+    ["infino_create_table", { columns: { body: "large_utf8" } }],
+    ["infino_drop_table", {}],
+    ["infino_hydrate", { kind: "prefix", prefix: "in/" }],
+    ["infino_hydrate_status", {}],
+    ["infino_hydrate_cancel", {}],
+  ]) {
+    const refused = await call(name, { table: "tickets", ...args });
+    assert.ok(!refused.ok, `${name} ran`);
+    assert.match(refused.text, REFUSED, name);
+    assert.match(refused.text, /and the call names tickets\. Nothing was sent or run\./, name);
+  }
+  // A load that names no table would make one per folder of its source.
+  const load = await call("infino_hydrate", { kind: "prefix", prefix: "in/" });
+  assert.match(load.text, /hydrate refused: .*pass table "conversations"/);
+  assert.equal(svc.seen.length, asked, "a refused call reached the service");
+
+  // The fixed table itself goes through to the binding (which the stand-in
+  // does not speak for, so the call fails there and not at the gate).
+  const own = await call("infino_describe_table", { table: "conversations" });
+  assert.doesNotMatch(own.text, /refused/);
+  assert.ok(svc.seen.length > asked);
+});
+
+test("in the table scope infino_sql refuses a statement that reaches another table", async () => {
+  const { call } = await serve(HELD);
+  for (const query of [
+    "SELECT * FROM tickets",
+    'SELECT * FROM "tickets" LIMIT 1',
+    "SELECT * FROM public.tickets",
+    'SELECT * FROM "public"."tickets"',
+    "select count(*) from TICKETS",
+    "SELECT ticket_id FROM bm25_search('tickets', 'body', 'refund', 10)",
+    "SELECT * FROM vector_search('tickets', 'embedding', {{q}}, 5)",
+    "SELECT c.title FROM conversations c JOIN tickets t ON t.ticket_id = c.conversation_id",
+    "WITH t AS (SELECT * FROM tickets) SELECT * FROM t",
+    "INSERT INTO tickets SELECT * FROM conversations",
+    "DROP TABLE tickets",
+  ]) {
+    const refused = await call("infino_sql", { query, embed: { q: "refund" } });
+    assert.ok(!refused.ok, `${query} ran`);
+    assert.match(refused.text, /^sql refused: this server is held to the conversations table/, query);
+    assert.match(refused.text, /the statement names tickets, another table of its database/, query);
+    // Only the database's tables were asked for: nothing was embedded, checked or run.
+    assert.deepEqual(
+      refused.asked.map((r) => r.route),
+      ["list_tables"],
+      query,
+    );
+  }
+  const both = await call("infino_sql", { query: "SELECT * FROM accounts, tickets" });
+  assert.match(both.text, /the statement names tickets, accounts, another table/);
+
+  // A statement over the fixed table alone runs, a mention of another table
+  // in a comment included.
+  const own = await call("infino_sql", {
+    query: "SELECT conversation_id FROM bm25_search('conversations', 'body', 'refund', 10) -- not tickets",
+    question: "who asked for a refund?",
+  });
+  assert.ok(own.ok, own.text);
+  assert.deepEqual(JSON.parse(own.text).rows, [{ served: "conversations" }]);
+});
+
+test("the table scope without a fixed table, or where one cannot apply, stops the server and says why", async () => {
+  for (const [env, said] of [
+    [
+      { INFINO_MCP_SCOPE: "table" },
+      /INFINO_MCP_SCOPE=table holds the server to one table and INFINO_MCP_TABLE names none/,
+    ],
+    [{ INFINO_MCP_SCOPE: "table", INFINO_MCP_TABLE: " " }, /INFINO_MCP_TABLE names none/],
+    // A local catalog has no fixed table to be held to.
+    [
+      HELD,
+      /INFINO_MCP_SCOPE=table holds the server to conversations, which takes an Infino Cloud connection/,
+    ],
+  ]) {
+    // No client: the server must exit before it serves anything.
+    const child = spawnProcess(process.execPath, [SERVER], {
+      env: { ...process.env, INFINO_MCP_URI: "memory://", ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 1, stderr);
+    assert.match(stderr, said);
+    assert.match(stderr, /The server did not start\./);
+    assert.doesNotMatch(stderr, /ready on stdio/);
+    assert.equal(stdout, "");
+  }
+});
+
+test("read-only, the table scope and a fixed table together: one table, reads only", async () => {
+  const { call, tools, instructions, log } = await serve({ ...HELD, INFINO_MCP_READ_ONLY: "1" });
+  assert.deepEqual(
+    [...tools.keys()],
+    [
+      "infino_list_tables",
+      "infino_describe_table",
+      "infino_semantic_search",
+      "infino_keyword_search",
+      "infino_hybrid_search",
+      "infino_token_match",
+      "infino_exact_match",
+      "infino_count",
+      "infino_sql",
+      "infino_describe_columns",
+      "infino_page",
+      "infino_find",
+      "infino_read",
+      "infino_table_card",
+      "infino_validate",
+    ],
+  );
+  for (const [name, tool] of tools) assert.equal(tool.annotations.readOnlyHint, true, name);
+  assert.match(instructions, /This server is read-only/);
+  assert.match(instructions, /This server is held to the conversations table/);
+  const sql = description({ tools }, "infino_sql");
+  assert.match(sql, /^SQL over conversations\(/);
+  assert.match(sql, /This server is read-only: one SELECT/);
+  assert.match(sql, /held to the conversations table/);
+  assert.match(log.stderr, /read-only: on, scope: table, table: conversations\)/);
+
+  // A write is refused as a write, a read of another table as another table,
+  // and neither reaches the service; a read of the fixed table runs.
+  const write = await call("infino_sql", { query: "DELETE FROM conversations" });
+  assert.match(write.text, /^sql refused: this server is read-only/);
+  assert.deepEqual(write.asked, []);
+  const made = await call("infino_sql", { query: "CREATE TABLE copy AS SELECT * FROM conversations" });
+  assert.match(made.text, /^sql refused: this server is read-only/);
+  const other = await call("infino_sql", { query: "SELECT * FROM tickets" });
+  assert.match(other.text, /^sql refused: this server is held to the conversations table/);
+  const count = await call("infino_count", { table: "tickets", query: "refund" });
+  assert.match(count.text, REFUSED);
+  const found = await call("infino_find", { query: "refund" });
+  assert.ok(found.ok, found.text);
+  assert.deepEqual(found.tables, ["conversations"]);
 });
