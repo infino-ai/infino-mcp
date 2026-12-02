@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { PlatformError } from "../dist/platform/client.js";
 import {
   CONNECTED_NOTE,
+  NO_CONNECTED,
   SEED_ROWS_CAP,
   engineId,
   expandAcrossGraph,
@@ -269,4 +270,48 @@ test("a graph that is not there ends expansion for the session; a failure that m
   assert.equal(await connected(ISSUES, [{ _id: "2" }]), null);
   assert.equal(busy.asked.length, 1, "not asked again while paused");
   assert.match(lines.at(-1), /^graph expansion paused for 60 s: /);
+});
+
+test("an expansion that adds nothing tells its caller why, and one that adds something tells it nothing", async () => {
+  /** The reasons one session's calls gave, in order. */
+  const reasons = async (answer, calls) => {
+    const connected = graphConnector(service(answer));
+    const said = [];
+    for (const [table, rows] of calls) {
+      const told = [];
+      const out = await connected(table, rows, undefined, (reason) => told.push(reason));
+      assert.equal(told.length, out === null ? 1 : 0, "one reason for nothing, none for something");
+      said.push(told[0]);
+    }
+    return said;
+  };
+  const one = [ISSUES, [{ _id: "1" }]];
+  const noted = (note) => ({ connected: [], seeds: 0, note });
+  // The service's note names its settings; the reason is in words of this server's.
+  assert.deepEqual(
+    await reasons(noted("this deployment builds no knowledge graph (optimizer_settings.graph)"), [one, one]),
+    [NO_CONNECTED.noGraph, NO_CONNECTED.noGraph],
+  );
+  assert.deepEqual(await reasons(noted("the graph does not cover table issues"), [one, one]), [
+    NO_CONNECTED.tableLeftOut,
+    NO_CONNECTED.tableLeftOut,
+  ]);
+  assert.deepEqual(await reasons(noted("no seeds: the rows carry no _id"), [one]), [NO_CONNECTED.noSeeds]);
+  assert.deepEqual(await reasons({ connected: [], seeds: 1 }, [one]), [NO_CONNECTED.nothingLinked]);
+  assert.deepEqual(await reasons(ANSWER, [[ISSUES, []]]), [NO_CONNECTED.noRows]);
+  // Something reached says nothing; the same rows again were shown before.
+  assert.deepEqual(await reasons(ANSWER, [one, one]), [undefined, NO_CONNECTED.shownBefore]);
+  assert.deepEqual(await reasons(new PlatformError("graph_expand", 404, "no such route"), [one, one]), [
+    NO_CONNECTED.unavailable,
+    NO_CONNECTED.unavailable,
+  ]);
+  assert.deepEqual(await reasons(new PlatformError("graph_expand", 503, "starting"), [one, one]), [
+    NO_CONNECTED.failed,
+    NO_CONNECTED.failed,
+  ]);
+  // Every reason is one plain sentence that names no setting of the service.
+  for (const reason of Object.values(NO_CONNECTED)) {
+    assert.match(reason, /^No `connected` section: [^.]+\.$/);
+    assert.doesNotMatch(reason, /optimizer|settings|_/);
+  }
 });

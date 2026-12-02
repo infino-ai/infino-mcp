@@ -146,7 +146,11 @@ export function registerSearchTools(
         : await rowsOf.bm25Search(table, textCol, query, k, projection, rerank);
       const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
       const ranking = vecCol ? "hybrid" : "keyword";
-      const connected = args.expand ? await api.connected(table, rows, { query }) : null;
+      // Why `expand` added nothing, said in the result in place of `connected`.
+      let graph: string | undefined;
+      const connected = args.expand
+        ? await api.connected(table, rows, { query }, (reason) => (graph = reason))
+        : null;
       return ok({
         table,
         ...(database === undefined ? {} : { database }),
@@ -157,7 +161,7 @@ export function registerSearchTools(
           : SCORE_KIND[ranking],
         ranking,
         results: rows.slice(0, k),
-        ...(connected ? { connected } : {}),
+        ...(connected ? { connected } : graph ? { graph } : {}),
         took_ms: tookMs,
       });
     } catch (err) {

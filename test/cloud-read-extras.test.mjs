@@ -24,6 +24,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { NO_CONNECTED } from "../dist/platform/graph-expand.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const ON = { agent_apis: true };
@@ -318,14 +319,18 @@ test("with expand, the rows the graph links to a read over one table come back b
   // The statement's words are still handed over, with no row to walk from.
   const second = await call("infino_sql", { query: SEARCH, expand: true });
   assert.deepEqual(to(second.sent, "graph_expand")[0].body.rows, []);
-  assert.deepEqual(Object.keys(second.body), ["rows", "validation", "took_ms"]);
-  // Without expand, or with it false, the graph is not asked at all.
+  // And the result says why it carries no `connected`.
+  assert.deepEqual(Object.keys(second.body), ["rows", "graph", "validation", "took_ms"]);
+  assert.equal(second.body.graph, NO_CONNECTED.shownBefore);
+  // Without expand, or with it false, the graph is not asked at all, and
+  // nothing is said of it.
   for (const args of [{ query: SEARCH }, { query: SEARCH, expand: false }]) {
     const plain = await call("infino_sql", args);
     assert.deepEqual(
       plain.sent.map((r) => r.route),
       ["query_sql"],
     );
+    assert.deepEqual(Object.keys(plain.body), ["rows", "validation", "took_ms"]);
   }
 });
 
@@ -338,22 +343,93 @@ test("a statement over two tables, or one calling a graph function, is not expan
     const result = await call("infino_sql", { query, question: "which?", expand: true });
     assert.ok(result.ok, result.text);
     assert.equal(to(result.sent, "graph_expand").length, 0, query);
+    assert.equal(result.body.graph, NO_CONNECTED.notOneTable, query);
+    assert.ok(!("connected" in result.body), query);
   }
 });
 
-test("a service with no graph is asked once, and the result is as it was without one", async () => {
+test("a service with no graph route is asked once, and the result says the graph is not there", async () => {
   const { call } = await serve(ON, { graph: () => [404, { error: "no route" }] });
   const first = await call("infino_sql", { query: SEARCH, expand: true });
   assert.ok(first.ok, first.text);
   assert.equal(to(first.sent, "graph_expand").length, 1);
   assert.deepEqual(first.body, {
     rows: [{ id: "a" }],
+    graph: NO_CONNECTED.unavailable,
     validation: { valid: true },
     took_ms: first.body.took_ms,
   });
   const second = await call("infino_sql", { query: SEARCH, expand: true });
   assert.equal(to(second.sent, "graph_expand").length, 0, "not asked again this session");
-  assert.deepEqual(Object.keys(second.body), ["rows", "validation", "took_ms"]);
+  assert.deepEqual(Object.keys(second.body), ["rows", "graph", "validation", "took_ms"]);
+  assert.equal(second.body.graph, NO_CONNECTED.unavailable);
+});
+
+test("with expand and nothing connected, `graph` says why in one sentence, and only then", async () => {
+  // What the service answers where the deployment builds no graph: its note
+  // names a setting of the service, which the model is not shown.
+  const note = "this deployment builds no knowledge graph (optimizer_settings.graph)";
+  const none = await serve(ON, { graph: () => [200, { connected: [], seeds: 0, note }] });
+  for (const asked of [1, 0]) {
+    const result = await none.call("infino_sql", { query: SEARCH, expand: true });
+    assert.ok(result.ok, result.text);
+    assert.equal(to(result.sent, "graph_expand").length, asked, "asked once a session");
+    assert.deepEqual(Object.keys(result.body), ["rows", "graph", "validation", "took_ms"]);
+    assert.equal(
+      result.body.graph,
+      "No `connected` section: the service builds no graph for this deployment.",
+    );
+    assert.doesNotMatch(result.text, /optimizer_settings|knowledge graph/);
+  }
+  // Not asked for, nothing is said, on the statement or the search.
+  const plain = await none.call("infino_sql", { query: SEARCH });
+  assert.deepEqual(Object.keys(plain.body), ["rows", "validation", "took_ms"]);
+  const search = { table: "docs", query: "indemnity cap", question: "what caps it?" };
+  const unasked = await none.call("infino_hybrid_search", search);
+  assert.ok(unasked.ok, unasked.text);
+  assert.ok(!("graph" in unasked.body) && !("connected" in unasked.body));
+  // The search with a question says it the same way.
+  const searched = await none.call("infino_hybrid_search", { ...search, expand: true });
+  assert.ok(searched.ok, searched.text);
+  assert.deepEqual(Object.keys(searched.body), [
+    "table",
+    "query",
+    "score_kind",
+    "ranking",
+    "results",
+    "graph",
+    "took_ms",
+  ]);
+  assert.equal(searched.body.graph, NO_CONNECTED.noGraph);
+
+  // The other reasons: rows the graph cannot start from, and a request that failed.
+  const seedless = await serve(ON);
+  assert.equal(
+    (await seedless.call("infino_sql", { query: SEARCH, expand: true })).body.graph,
+    "No `connected` section: the graph holds nothing to start from for these rows.",
+  );
+  const failing = await serve(ON, { graph: () => [500, { error: "the graph is rebuilding" }] });
+  for (const asked of [1, 0]) {
+    const result = await failing.call("infino_sql", { query: SEARCH, expand: true });
+    assert.equal(to(result.sent, "graph_expand").length, asked, "paused after a failure");
+    assert.equal(
+      result.body.graph,
+      "No `connected` section: the graph request failed, so the result stands without it.",
+    );
+  }
+
+  // Something connected: `connected`, and no `graph`.
+  // A row of its own for each call: one shown once is not shown again.
+  const linked = (body) => ({ table: "notes", rows: [{ _id: `${90 + body.rows.length}`, id: "n1" }] });
+  const some = await serve(ON, { graph: (body) => [200, { connected: [linked(body)], seeds: 1 }] });
+  for (const result of [
+    await some.call("infino_sql", { query: SEARCH, expand: true }),
+    await some.call("infino_hybrid_search", { ...search, expand: true }),
+  ]) {
+    assert.ok(result.ok, result.text);
+    assert.equal(result.body.connected.tables.length, 1);
+    assert.ok(!("graph" in result.body), result.text);
+  }
 });
 
 // --- infino_sql: what stays as it was ---------------------------------------------
