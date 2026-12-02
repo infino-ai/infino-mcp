@@ -180,9 +180,12 @@ export class DataPlane {
    * the service to embed, or a vector the caller embedded itself. Asked of
    * the service once per column, with one search for one row through the
    * client that waits out no cold start (`serviceEmbedsQueries`), and its
-   * yes or no kept until `forget`. Where nothing was established the answer
-   * here is no, which keeps the caller's own embedding, and it is not kept:
-   * the next call asks again.
+   * yes or no kept until `forget`. Only the service's refusal of the request
+   * as written is a no. A failure that may pass (an embedding server that is
+   * down or starting, a service that did not answer) rejects with an
+   * `EmbeddingUnavailableError` and is not kept, so the caller fails its
+   * call rather than embedding with a model the column was not filled by,
+   * and the next call asks again.
    *
    * ponytail: an answer outlives a table dropped and made again under the
    * same name by a route that does not call `forget`; a search the service
@@ -194,9 +197,12 @@ export class DataPlane {
     if (!pending) {
       pending = serviceEmbedsQueries(this.quick(database), table, column);
       this.embedded.set(key, pending);
+      const drop = () => {
+        if (this.embedded.get(key) === pending) this.embedded.delete(key);
+      };
       void pending.then((answer) => {
-        if (answer === undefined && this.embedded.get(key) === pending) this.embedded.delete(key);
-      });
+        if (answer === undefined) drop();
+      }, drop);
     }
     return pending.then((answer) => answer === true);
   }

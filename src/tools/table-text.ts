@@ -14,6 +14,7 @@ import { SHAPE_CARD_TIER, type DataPlane } from "../platform/data.js";
 import { jsonify } from "../platform/json.js";
 import {
   ENGINE_ID_COLUMN,
+  EmbeddingUnavailableError,
   MAP_FAMILIES,
   SNIPPET_CHARS,
   WHOLE_COLUMNS,
@@ -77,12 +78,25 @@ export async function describeFixedTable(
         },
       ),
     ]);
+    // Who embeds a query for the vector column. A service that cannot say
+    // just now leaves it unsaid: the descriptions then name no embedder,
+    // and each search asks again.
     const serviceEmbeds =
-      shape.vectorColumn !== null && (await data.serviceEmbeds(undefined, table, shape.vectorColumn));
+      shape.vectorColumn !== null &&
+      (await data.serviceEmbeds(undefined, table, shape.vectorColumn).catch((err: unknown) => {
+        if (!(err instanceof EmbeddingUnavailableError)) throw err;
+        if (!late) {
+          console.error(
+            `INFINO_MCP_TABLE: who embeds a query for ${table}.${shape.vectorColumn} is not known yet, so ` +
+              `the descriptions do not say: ${err.message}`,
+          );
+        }
+        return undefined;
+      }));
     if (noCard && !late) {
       console.error(`INFINO_MCP_TABLE: no card of ${table} in the infino_sql description: ${noCard}`);
     }
-    return { shape, ...(card ? { card } : {}), serviceEmbeds };
+    return { shape, ...(card ? { card } : {}), ...(serviceEmbeds === undefined ? {} : { serviceEmbeds }) };
   })();
   let timer: NodeJS.Timeout | undefined;
   const cut = new Promise<null>((resolve) => {
@@ -348,11 +362,14 @@ function rowCitation(shape: TableShape): string {
   );
 }
 
-/** Who embeds a query for the table's vector column, in a clause. */
+/** Who embeds a query for the table's vector column, in a clause. Where
+ * startup could not learn who, no embedder is named. */
 const embedder = (fixed: FixedTable): string =>
-  fixed.serviceEmbeds
-    ? "Infino Cloud embeds a query for it, with the model that filled it"
-    : "this server's embedder embeds a query for it";
+  fixed.serviceEmbeds === undefined
+    ? "a query for it is embedded for you"
+    : fixed.serviceEmbeds
+      ? "Infino Cloud embeds a query for it, with the model that filled it"
+      : "this server's embedder embeds a query for it";
 
 // --- the descriptions ------------------------------------------------------------
 
@@ -398,7 +415,11 @@ export function fixedSqlLead(fixed: FixedTable, held = false): string {
       "meaning, and ranks nothing. " +
       (vec
         ? "Each {{name}} placeholder is filled from the embed map, its text embedded " +
-          (fixed.serviceEmbeds ? "by Infino Cloud with the table's own model" : "by this server's embedder") +
+          (fixed.serviceEmbeds === undefined
+            ? "for you"
+            : fixed.serviceEmbeds
+              ? "by Infino Cloud with the table's own model"
+              : "by this server's embedder") +
           ", so it costs you nothing but the text. "
         : "") +
       "Every search function returns _id, the table's scalar columns and score, so select and filter them " +

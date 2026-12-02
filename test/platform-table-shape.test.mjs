@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { PlatformError } from "../dist/platform/client.js";
 import {
   ENGINE_ID_COLUMN,
+  EmbeddingUnavailableError,
   SNIPPET_CHARS,
   cardLayouts,
   chunkingFrom,
@@ -26,6 +27,7 @@ import {
   rowFact,
   rowHit,
   rowKey,
+  serviceEmbedsQueries,
   serviceEmbedsQueriesFor,
   snippet,
   sqlIdentifier,
@@ -569,21 +571,36 @@ test("a column the service refuses to embed a query for is not offered, in the s
   }
 });
 
-test("a check that could not be made reads as no", async () => {
+test("a check that could not be made is no answer: the read fails as temporary, in the service's words", async () => {
   for (const [status, words] of [
     [503, "embedding server unreachable; retry after the Retry-After seconds, once it is back"],
+    [429, "too many requests"],
     [0, "request failed: connect ECONNREFUSED"],
   ]) {
     const { db } = service(refused(status, words));
-    const { shape, heard } = await resolve(db);
-    assert.equal(shape.vectorColumn, null);
-    assert.equal(heard.length, 1);
-    assert.match(
-      heard[0],
-      /^vector column emb is not searched by meaning: the service did not embed a query for it \(vector_search: /,
-    );
-    assert.ok(heard[0].includes(words));
+    await assert.rejects(resolve(db), (err) => {
+      assert.ok(err instanceof EmbeddingUnavailableError, `${status}: ${err}`);
+      assert.match(
+        err.message,
+        /^the service cannot embed a query for articles\.emb right now \(vector_search: /,
+      );
+      assert.ok(err.message.includes(words));
+      assert.match(err.message, /This is temporary\. .* Retry in a few seconds\.$/);
+      return true;
+    });
+    await assert.rejects(serviceEmbedsQueries(db, "articles", "emb"), EmbeddingUnavailableError);
   }
+  // The wait the service names is the wait the message gives.
+  const wait = new PlatformError("vector_search", 503, "starting", { retryAfterSecs: 20 });
+  assert.match(new EmbeddingUnavailableError("articles", "emb", wait).message, / Retry in 20 s\.$/);
+  // An answer that will not change on its own is not thrown: a refusal is a
+  // no, and a table the service does not find establishes nothing.
+  assert.equal(await serviceEmbedsQueries(service(refused(400, MISMATCH)).db, "articles", "emb"), false);
+  assert.equal(
+    await serviceEmbedsQueries(service(refused(404, "no table")).db, "articles", "emb"),
+    undefined,
+  );
+  assert.equal(await serviceEmbedsQueries(service(async () => NEAREST).db, "articles", "emb"), true);
 });
 
 test("the check goes through checkWith when given, and nothing is asked where there is no candidate", async () => {

@@ -325,6 +325,8 @@ On every connection, the three ranked searches and `infino_sql` take either one 
 
 Search hits return **full column values** — the `columns` argument is a projection passed straight to the engine (embedded or hosted), so any column in the table can come back with each hit: `["id"]` for compact hits at a large `k`, `["id", "text"]` for the full text alongside an id to cite, metadata columns for filtering. It defaults to the text column, with `_id` and `score` always included, and nothing is ever truncated; to keep results small, project fewer columns or ask for a smaller `k`. Every search response also carries `score_kind`, stating whether its `score` is a distance (semantic: lower is closer) or a relevance (keyword and hybrid: higher is better).
 
+On Infino Cloud the service embeds the query for a vector column it filled, and the server asks it once per column whether it does. Only the service's refusal counts as a no. When its embedding server is down or starting, a search by meaning fails with the service's words and a note to retry, rather than embedding the query here with a model the column was not filled by.
+
 For plain retrieval prefer the dedicated search tools, which embed and project for you. `infino_sql` is for filters, joins, and aggregates, including over a search table function's results, so one query can rank and aggregate at once.
 
 ### Checked SQL (Infino Cloud)

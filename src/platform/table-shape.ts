@@ -455,11 +455,12 @@ const VECTOR_CHECK_K = 1;
  * the one it embeds with now, and a table can be loaded under a model of
  * its own.
  *
- * Any failure leaves the column unoffered, said to `onNote` in the
- * service's words: a refusal is the service's no, and anything else (an
- * embedding server that is starting, a service that cannot be reached)
- * leaves the match unestablished. `check` should not wait out a starting
- * server. */
+ * A refusal leaves the column unoffered, said to `onNote` in the service's
+ * words: it is the service's no. A failure that may pass (an embedding
+ * server that is down or starting, a service that cannot be reached) is no
+ * answer at all and is thrown as an `EmbeddingUnavailableError`, so a
+ * column the service embeds for is never taken for one it does not.
+ * `check` should not wait out a starting server. */
 export async function serviceEmbedsQueriesFor(
   check: Pick<PlatformDb, "vectorSearchText">,
   table: string,
@@ -470,6 +471,7 @@ export async function serviceEmbedsQueriesFor(
     await check.vectorSearchText(table, vector.name, VECTOR_CHECK_TEXT, VECTOR_CHECK_K);
     return true;
   } catch (err) {
+    if (mayPass(err)) throw new EmbeddingUnavailableError(table, vector.name, err);
     onNote(
       `vector column ${vector.name} is not searched by meaning: the service did not embed a query for it ` +
         `(${(err as Error).message})`,
@@ -482,13 +484,42 @@ export async function serviceEmbedsQueriesFor(
  * embedding a query for a column. */
 const HTTP_BAD_REQUEST = 400;
 
+/** The statuses of a failure that may pass: too many requests, and any
+ * failure of the service's own. A call that got no answer has status 0. */
+const HTTP_TOO_MANY_REQUESTS = 429;
+const HTTP_SERVER_ERROR = 500;
+
+/** Whether `err` is a failure of the vector check that may pass: no answer
+ * (a timeout, a service that cannot be reached), a 429 or a 5xx. */
+const mayPass = (err: unknown): err is PlatformError =>
+  err instanceof PlatformError &&
+  (err.status <= 0 || err.status === HTTP_TOO_MANY_REQUESTS || err.status >= HTTP_SERVER_ERROR);
+
+/** The service could not say, for now, whether it embeds a query for a
+ * column: its embedding server is down or starting, or it did not answer.
+ * Not a no, so nothing is decided from it and nothing is kept: the call
+ * that asked fails with the service's words and is worth making again. */
+export class EmbeddingUnavailableError extends Error {
+  constructor(table: string, column: string, cause: PlatformError) {
+    const wait = cause.retryAfterSecs;
+    super(
+      `the service cannot embed a query for ${table}.${column} right now (${cause.message}). This is ` +
+        "temporary. Nothing was searched, and this server's own embedder was not used in its place, since " +
+        `its vectors need not match the column. Retry ${wait ? `in ${wait} s` : "in a few seconds"}.`,
+      { cause },
+    );
+    this.name = "EmbeddingUnavailableError";
+  }
+}
+
 /** The same check for a caller that must tell the service's no from no
  * answer: true when the service embedded a query for `column`, false when it
  * refused the request as written (a 400: not a column it embeds, one filled
  * under another model, or a deployment that embeds nothing), and undefined
- * when nothing was established (an embedding server that is starting, a
- * service that cannot be reached, a table it does not find). An answer can
- * be kept; undefined is asked again. */
+ * when nothing was established by an answer that will not change on its
+ * own (a table it does not find, a key it refuses). An answer can be kept;
+ * undefined is asked again. A failure that may pass is thrown as an
+ * `EmbeddingUnavailableError`. */
 export async function serviceEmbedsQueries(
   check: Pick<PlatformDb, "vectorSearchText">,
   table: string,
@@ -498,6 +529,7 @@ export async function serviceEmbedsQueries(
     await check.vectorSearchText(table, column, VECTOR_CHECK_TEXT, VECTOR_CHECK_K);
     return true;
   } catch (err) {
+    if (mayPass(err)) throw new EmbeddingUnavailableError(table, column, err);
     return err instanceof PlatformError && err.status === HTTP_BAD_REQUEST ? false : undefined;
   }
 }

@@ -119,8 +119,15 @@ const tableIn = (query) =>
 
 /** A stand-in for the service, recording every request with the table it
  * names. `features` answers the features route; `schemaDelayMs` holds every
- * schema answer back that long; `schemaStatus` fails the schema route. */
-async function standIn({ features = { agent_apis: true }, schemaDelayMs = 0, schemaStatus = 200 } = {}) {
+ * schema answer back that long; `schemaStatus` fails the schema route;
+ * `embedStatus` fails every search by meaning, as a service whose embedding
+ * server is down does. */
+async function standIn({
+  features = { agent_apis: true },
+  schemaDelayMs = 0,
+  schemaStatus = 200,
+  embedStatus = 200,
+} = {}) {
   const seen = [];
   const server = createServer((req, res) => {
     let raw = "";
@@ -172,6 +179,9 @@ async function standIn({ features = { agent_apis: true }, schemaDelayMs = 0, sch
           : send(404, { error: "no hydrate job for the table" });
       }
       if (route === "join_keys") return send(200, { joins: [] });
+      if (route === "vector_search" && embedStatus !== 200) {
+        return send(embedStatus, { error: "embedding endpoint unavailable: retry once it is back" });
+      }
       if (route === "vector_search") return send(200, [{ _id: 7, score: 0.12 }]);
       if (route === "hybrid_search" || route === "bm25_search") {
         return send(200, [{ _id: 7, body: `a hit in ${table}`, score: 0.03 }]);
@@ -439,6 +449,41 @@ test("a table that cannot be read leaves the general descriptions, and the serve
   );
   const listed = await served.call("infino_table_card", {});
   assert.ok(listed.ok, listed.text);
+});
+
+test("an embedding server that is down at startup leaves who embeds unsaid, and a search fails as temporary", async () => {
+  const served = await serve(FIXED, { embedStatus: 503 });
+  // The table is described all the same, with no embedder named either way.
+  for (const name of ["infino_sql", "infino_hybrid_search"]) {
+    const text = description(served, name);
+    assert.match(text, /\bconversations\b/, name);
+    assert.doesNotMatch(
+      text,
+      /this server's embedder|Infino Cloud embeds a query|Infino Cloud's embedding/,
+      name,
+    );
+  }
+  assert.match(
+    description(served, "infino_sql"),
+    /Vector column: embedding; a query for it is embedded for you\. /,
+  );
+  assert.match(description(served, "infino_sql"), /its text embedded for you, so it costs you nothing/);
+  const said = served.log.stderr.split("\n").filter((line) => line.startsWith("INFINO_MCP_TABLE"));
+  assert.equal(said.length, 1, served.log.stderr);
+  assert.match(
+    said[0],
+    /^INFINO_MCP_TABLE: who embeds a query for conversations\.embedding is not known yet, so the descriptions do not say: .*the service answered 503: embedding endpoint unavailable/,
+  );
+
+  // With a question the service runs the search: it is not ranked by
+  // keywords alone as if the table had no vector column.
+  const asked = await served.call("infino_hybrid_search", { query: "refund", question: "who asked?" });
+  assert.ok(!asked.ok);
+  assert.match(
+    asked.text,
+    /^hybrid_search failed: the service cannot embed a query for conversations\.embedding right now \(.*503.*\)\. This is temporary\. .* Retry in a few seconds\.$/,
+  );
+  assert.ok(!asked.asked.some((r) => r.route === "hybrid_search" || r.route === "bm25_search"));
 });
 
 test("a read slower than the startup budget leaves the general descriptions, and the tools then use it", async () => {
