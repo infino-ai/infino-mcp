@@ -6,7 +6,14 @@
 // and the agent routes an account reaches only when its agent APIs are
 // switched on (a table's card, the keys tables join on). Called over plain
 // HTTPS with the same API key the binding uses, and only on a hosted
-// connection; an embedded catalog has none of these.
+// connection; an embedded catalog has none of these. The wire itself belongs
+// to the client under platform/; this file is what the tools ask of it.
+
+import { accountFeatures } from "./platform/account.js";
+import { PlatformDb, PlatformError, type AskRequest, type CheckedRows } from "./platform/client.js";
+import { GRAPH_TIMEOUT_MS, graphConnector, type GraphConnector } from "./platform/graph-expand.js";
+
+export type { AskRequest, CheckedRows };
 
 /** Where a hosted database lives: the service's origin (plus any path prefix
  * in front of the database) and the database name, the last path segment of
@@ -32,49 +39,23 @@ export function hostedEndpoint(uri: string): HostedEndpoint | null {
   return { base: `${url.origin}${prefix}`, database: decodeURIComponent(database) };
 }
 
-/** A failed call to the service: the HTTP status, the service's own words,
- * and when it said to try again, if it did. */
-export class AgentApiError extends Error {
-  constructor(
-    readonly op: string,
-    readonly status: number,
-    detail: string,
-    readonly retryAfterSecs?: number,
-  ) {
-    super(
-      `${op}: the service answered ${status}: ${detail}` +
-        (retryAfterSecs !== undefined ? `; it is busy, so try again in ${retryAfterSecs} s` : ""),
-    );
-  }
-}
-
-/** How long an ask may take when the caller sets no budget of its own: the
- * service runs a model loop, and stops it at its own cap before this. */
-const ASK_TIMEOUT_MS = 600_000;
-
-/** Wall clock an ask gets past its own budget: the loop may run right up to
- * the budget, and the answer still has to travel back. */
-const ASK_MARGIN_SECS = 60;
-
-/** One ask: a question about the database, and how wide and how long. */
-export interface AskRequest {
-  question: string;
-  /** Text the service's model reads beside the question, not as part of it. */
-  context?: string;
-  /** The one table the question is about. */
-  table?: string;
-  /** The few tables the question is about, which the loop may join. */
-  tables?: string[];
-  /** Rows to return at most. */
-  k?: number;
-  /** A shorter wall-clock budget than the service allows, in seconds. */
-  maxWallSecs?: number;
-}
+/** A failed call to the service: the HTTP status (0 when no answer came),
+ * the service's own words, and when it said to try again, if it did. The
+ * client's error under the name the tools know it by. */
+export const AgentApiError = PlatformError;
+export type AgentApiError = PlatformError;
 
 /** How long one call may take before it is given up on. A card or a join is a
  * read of state the service keeps; the first join over a pair of tables counts
  * it on the data, which is the slow case this allows for. */
-const CALL_TIMEOUT_MS = 120_000;
+export const CALL_TIMEOUT_MS = 120_000;
+
+/** The budgets of a search the service runs. An MCP client commonly gives a
+ * tool call a minute, so a search that waits out a database coming up and
+ * is then answered has to fit inside that: up to 15 s of retries on "not
+ * ready yet", then 40 s for the answer. */
+const ROWS_TIMEOUT_MS = 40_000;
+const ROWS_COLD_START_SECS = 15;
 
 /** How long the startup check waits: the server must come up even when the
  * service is slow to answer, and a check that times out reads as off. */
@@ -124,6 +105,9 @@ export function validationUnavailable(err: unknown): boolean {
 export interface ColumnLookup {
   pattern: string;
   limit?: number;
+  /** What the caller needs the columns for: the service then puts the
+   * matching columns that question needs first. */
+  question?: string;
 }
 
 /** Column entries a lookup lists when it names no `limit`, the service's own
@@ -150,23 +134,53 @@ type Fetch = typeof fetch;
 
 /** The agent-route client for one hosted database. */
 export class AgentApi {
+  private readonly db: PlatformDb;
+
+  /** The client a search the service runs goes through, and the read of the
+   * searched table's shape before it (`ROWS_TIMEOUT_MS`). */
+  readonly rows: PlatformDb;
+
+  /** What the service's graph links to a retrieval's rows, for the tools
+   * that add it to a result. One per connection, so a row is walked from
+   * and shown once a session whichever tool retrieved it. */
+  readonly connected: GraphConnector;
+
   constructor(
     private readonly endpoint: HostedEndpoint,
     private readonly apiKey: string,
     private readonly fetchImpl: Fetch = fetch,
-  ) {}
+  ) {
+    const target = { baseUrl: endpoint.base, database: endpoint.database, apiKey };
+    // No cold-start wait: a busy answer (503, 529) is reported at once, with
+    // when the service said to try again, and the caller decides.
+    this.db = new PlatformDb(target, { fetch: fetchImpl, timeoutMs: CALL_TIMEOUT_MS, coldStartSecs: 0 });
+    this.rows = new PlatformDb(target, {
+      fetch: fetchImpl,
+      timeoutMs: ROWS_TIMEOUT_MS,
+      coldStartSecs: ROWS_COLD_START_SECS,
+    });
+    // An expansion adds to a result already in hand: a short budget and no
+    // cold-start wait, so a slow graph never holds that result for long.
+    this.connected = graphConnector(
+      new PlatformDb(target, { fetch: fetchImpl, timeoutMs: GRAPH_TIMEOUT_MS, coldStartSecs: 0 }),
+      (line) => console.error(line),
+    );
+  }
 
   /** Whether the account has the agent routes switched on. A service that
    * does not know the features route (404) predates it and has none to
    * offer; any other failure is reported to the caller, which decides. */
   async agentApisEnabled(): Promise<boolean> {
-    const response = await this.request("account features", `${this.endpoint.base}/v1/account/features`, {
-      method: "GET",
-      timeoutMs: FEATURES_TIMEOUT_MS,
-      notFoundIsAnswer: true,
-    });
-    if (response === null) return false;
-    return (response as { agent_apis?: unknown }).agent_apis === true;
+    try {
+      const features = await accountFeatures(
+        { baseUrl: this.endpoint.base, apiKey: this.apiKey },
+        { fetch: this.fetchImpl, timeoutMs: FEATURES_TIMEOUT_MS },
+      );
+      return features.agentApis;
+    } catch (err) {
+      if (err instanceof AgentApiError && err.status === 404) return false;
+      throw err;
+    }
   }
 
   /** Run `sql` and have the service check its rows against the question:
@@ -174,33 +188,53 @@ export class AgentApi {
    * query. A GROUP BY over a search function's small top k is refused before
    * it runs (a 400 naming the shapes that rank the whole table). */
   async querySqlValidated(sql: string, validation: SqlValidation): Promise<ValidatedRows> {
-    const validate: Record<string, string> = { table_name: validation.table, field_name: validation.column };
-    if (validation.question !== undefined) validate.question = validation.question;
-    const result = (await this.request("query_sql", this.dataUrl("query_sql"), {
-      method: "POST",
-      body: JSON.stringify({ query: sql, validate }),
-    })) as Partial<ValidatedRows>;
-    return { rows: Array.isArray(result.rows) ? result.rows : [], validation: result.validation ?? {} };
+    const checked = await this.db.querySqlValidated(sql, {
+      table_name: validation.table,
+      field_name: validation.column,
+      ...(validation.question !== undefined ? { question: validation.question } : {}),
+    });
+    return { rows: checked.rows, validation: checked.validation ?? {} };
+  }
+
+  /** Run `sql` with what the service does to its rows in the same call:
+   * the check against the question (`validation`, as `querySqlValidated`
+   * asks it) and, with `rerank`, the order its grader gives them for the
+   * question. Either may be absent. A service that offers no rerank is
+   * asked again without one; `rerank` on the result is what it said of the
+   * order when it gave one. Any other refusal is thrown as it came. */
+  async querySqlChecked(
+    sql: string,
+    validation: SqlValidation | null,
+    rerank?: { question: string },
+  ): Promise<CheckedRows> {
+    return this.db.querySqlValidated(
+      sql,
+      validation
+        ? {
+            table_name: validation.table,
+            field_name: validation.column,
+            ...(validation.question !== undefined ? { question: validation.question } : {}),
+          }
+        : undefined,
+      rerank,
+    );
   }
 
   /** The column entries of `table`'s card whose names match `pattern`, most
    * populated first, as the service's optimizer last described them. */
   async describeColumns(table: string, lookup: ColumnLookup): Promise<Record<string, unknown>> {
-    const query = new URLSearchParams({ table, pattern: lookup.pattern });
-    if (lookup.limit !== undefined) query.set("limit", String(lookup.limit));
-    return (await this.request("table_card", `${this.dataUrl("table_card")}?${query}`, {
-      method: "GET",
-    })) as Record<string, unknown>;
+    return this.db.tableCard(table, undefined, {
+      pattern: lookup.pattern,
+      limit: lookup.limit,
+      question: lookup.question,
+    });
   }
 
   /** The keys two or more tables join on, found by the service on their
    * values: each join's two sides, how much of one side's values the other
    * holds, and the ON clause to paste. */
   async joinKeys(tables: readonly string[]): Promise<Record<string, unknown>> {
-    return (await this.request("join_keys", this.dataUrl("join_keys"), {
-      method: "POST",
-      body: JSON.stringify({ tables }),
-    })) as Record<string, unknown>;
+    return this.db.joinKeys(tables);
   }
 
   /** Ask the service's retrieval loop a question about the database: it
@@ -210,73 +244,6 @@ export class AgentApi {
    * found no answer still returns, with `terminate` saying why. Only the
    * fields given are sent, since the service refuses unknown ones. */
   async ask(request: AskRequest): Promise<Record<string, unknown>> {
-    const body: Record<string, unknown> = { question: request.question };
-    if (request.context !== undefined) body.context = request.context;
-    if (request.table !== undefined) body.table = request.table;
-    if (request.tables !== undefined && request.tables.length > 0) body.tables = request.tables;
-    if (request.k !== undefined) body.k = request.k;
-    if (request.maxWallSecs !== undefined) body.max_wall_secs = request.maxWallSecs;
-    const timeoutMs =
-      request.maxWallSecs !== undefined ? (request.maxWallSecs + ASK_MARGIN_SECS) * 1000 : ASK_TIMEOUT_MS;
-    return (await this.request("ask", this.dataUrl("sub_agent"), {
-      method: "POST",
-      body: JSON.stringify(body),
-      timeoutMs,
-    })) as Record<string, unknown>;
+    return this.db.ask(request);
   }
-
-  private dataUrl(op: string): string {
-    return `${this.endpoint.base}/v1/${op}/${encodeURIComponent(this.endpoint.database)}`;
-  }
-
-  private async request(
-    op: string,
-    url: string,
-    options: { method: string; body?: string; timeoutMs?: number; notFoundIsAnswer?: boolean },
-  ): Promise<unknown> {
-    const headers: Record<string, string> = {
-      authorization: `Bearer ${this.apiKey}`,
-      accept: "application/json",
-    };
-    if (options.body !== undefined) headers["content-type"] = "application/json";
-    const response = await this.fetchImpl(url, {
-      method: options.method,
-      headers,
-      body: options.body,
-      signal: AbortSignal.timeout(options.timeoutMs ?? CALL_TIMEOUT_MS),
-    });
-    if (response.status === 404 && options.notFoundIsAnswer) return null;
-    const text = await response.text();
-    if (!response.ok) {
-      throw new AgentApiError(op, response.status, errorDetail(text), retryAfter(response));
-    }
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new AgentApiError(op, response.status, `not JSON: ${text.slice(0, 200)}`);
-    }
-  }
-}
-
-/** HTTP statuses the service answers when it is busy for now and the call
- * may be made again: not ready yet (503), or at capacity (529). */
-const BUSY_STATUSES = new Set([503, 529]);
-
-/** The seconds a busy answer said to wait, from its `Retry-After` header. */
-function retryAfter(response: Response): number | undefined {
-  if (!BUSY_STATUSES.has(response.status)) return undefined;
-  const secs = Number(response.headers.get("retry-after"));
-  return Number.isFinite(secs) && secs > 0 ? secs : undefined;
-}
-
-/** The service's error message from a failed response body: its `error`
- * field when the body is the usual JSON envelope, else the text itself. */
-function errorDetail(text: string): string {
-  try {
-    const parsed = JSON.parse(text) as { error?: unknown };
-    if (typeof parsed.error === "string") return parsed.error;
-  } catch {
-    // Not JSON: the text is the message.
-  }
-  return text.trim().slice(0, 500) || "(no body)";
 }

@@ -7,17 +7,51 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { DESCRIBE_COLUMNS_LIMIT, columnMatcher, noCard, type AgentApi } from "../agent-api.js";
-import { agentErrFor, annotations, errTextFor, fail, ok, type ToolContext } from "./context.js";
+import {
+  DATABASE_NOTE,
+  agentErrFor,
+  annotations,
+  databaseArg,
+  errTextFor,
+  fail,
+  heldTable,
+  ok,
+  otherDatabase,
+  reachesAccount,
+  tableArg,
+  tableOf,
+  type ToolContext,
+} from "./context.js";
 
 export function registerAgentTools(
   server: McpServer,
-  { db, hosted }: ToolContext,
+  ctx: ToolContext,
   agentApi: AgentApi,
   askTool: boolean,
 ): void {
+  const { db, hosted, data, scope } = ctx;
+  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
+  const pick = tableOf(ctx);
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
+  // Where the account's other databases are reached, the two reads here take
+  // `database`; without it each asks the connected database as it always has.
+  const account = reachesAccount({ data, scope });
+  const databaseNote = account ? DATABASE_NOTE : "";
+  // The table the session is held to in the `table` scope, if it is.
+  const held = heldTable(ctx);
+  // With a fixed table outside the `table` scope, a question that names no
+  // table is asked across the database, and a pattern that names none reads
+  // the fixed table. With no fixed table every call names its table as ever.
+  const across = ctx.table !== undefined && held === undefined;
+  const describedTable = tableArg(ctx, z.string().min(1).describe("The table to describe."));
+  if (across && describedTable.table) {
+    describedTable.table = describedTable.table.describe(
+      `${describedTable.table.description} With a \`question\` and no table, the question is asked across ` +
+        "the database instead: the result is `cards`, the cards of the tables the question needs.",
+    );
+  }
 
   server.registerTool(
     "infino_describe_columns",
@@ -30,15 +64,27 @@ export function registerAgentTools(
         "more columns than infino_describe_table usefully shows; call this with a column's name, or a family " +
         "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
         "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
-        "its schema, names and types only, with `card: false`.",
+        "its schema, names and types only, with `card: false`. With `question`, the matching columns that " +
+        "question needs come first, and `pattern` may be left out to rank every column." +
+        databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table to describe."),
+        ...describedTable,
         pattern: z
           .string()
           .min(1)
+          .optional()
           .describe(
             "A column name, matched whole; `*` matches any run of characters, for a prefix (`property_*`) " +
-              "or a word anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter.",
+              "or a word anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter. " +
+              "Needed unless `question` is given; every column when it is and this is absent.",
+          ),
+        question: z
+          .string()
+          .optional()
+          .describe(
+            "What you need the columns for, in a sentence: the matching columns that question needs come " +
+              "first, best first, the rest after by rows with a value, and the result carries the service's " +
+              "`note` on the order when it gives one. Absent, the columns come by rows with a value alone.",
           ),
         limit: z
           .number()
@@ -46,67 +92,127 @@ export function registerAgentTools(
           .positive()
           .optional()
           .describe("Entries to list, most rows with a value first (default 40)."),
+        ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, pattern, limit }) => {
+    async ({ table: namedTable, pattern: named, limit, question, database }) => {
+      const asked = question?.trim() || undefined;
+      if (named === undefined && !asked) {
+        return fail("describe_columns needs `pattern`, or `question` (what you need the columns for)");
+      }
+      const other = otherDatabase(data, database);
+      const there = other === undefined ? {} : { database: other };
+      // With a fixed table, a question and no table: the cards of the
+      // tables the question needs, ranked and laid out by the service. A
+      // database of one table has only the fixed table to describe.
+      if (across && asked && namedTable === undefined && data) {
+        try {
+          const names = await data.tableNames(other);
+          if (names.length > 1) {
+            const rendered = await data.quick(other).tableCards(names, undefined, asked);
+            let cards: unknown = rendered.cards;
+            try {
+              cards = JSON.parse(rendered.cards);
+            } catch {
+              // Not JSON: handed over as it came.
+            }
+            return ok({
+              ...there,
+              question: asked,
+              cards,
+              ...(rendered.note ? { note: rendered.note } : {}),
+            });
+          }
+        } catch (err) {
+          return fail(`describe_columns failed: ${agentErr(err)}`);
+        }
+      }
+      const table = pick(namedTable);
+      const pattern = named ?? "*";
+      const lookup = { pattern, limit, ...(asked ? { question: asked } : {}) };
       try {
-        const record = await agentApi.describeColumns(table, { pattern, limit });
+        const record =
+          other === undefined
+            ? await agentApi.describeColumns(table, lookup)
+            : await data!.quick(other).tableCard(table, undefined, lookup);
         const card = (record.card ?? record) as { schema?: unknown };
         const columns = Array.isArray(card.schema) ? card.schema : [];
         const matched = typeof record.matched === "number" ? record.matched : columns.length;
-        return ok({ table, pattern, matched, listed: columns.length, columns });
+        // What the service says of the order it gave the columns for the question.
+        const note = asked && typeof record.note === "string" ? { note: record.note } : {};
+        return ok({ table, ...there, pattern, matched, listed: columns.length, columns, ...note });
       } catch (err) {
         if (!noCard(err)) return fail(`describe_columns failed: ${agentErr(err)}`);
       }
       // No card for the table yet: answer from its schema, as infino_describe_table does.
       try {
         const matches = columnMatcher(pattern);
-        const all = db
-          .openTable(table)
-          .schema()
-          .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }))
+        // The binding reaches the connected database alone, so another
+        // database's schema is read from the service.
+        const fields =
+          other === undefined
+            ? db.openTable(table).schema().fields
+            : ((await data!.quick(other).schema(table)) as unknown as { name: string; type: unknown }[]);
+        const all = fields
+          .map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }))
           .filter((c: { name: string }) => matches(c.name));
         const columns = all.slice(0, limit ?? DESCRIBE_COLUMNS_LIMIT);
-        return ok({ table, pattern, matched: all.length, listed: columns.length, columns, card: false });
+        return ok({
+          table,
+          ...there,
+          pattern,
+          matched: all.length,
+          listed: columns.length,
+          columns,
+          card: false,
+        });
       } catch (err) {
-        return fail(`describe_columns failed: ${errText(err)}`);
+        return fail(`describe_columns failed: ${other === undefined ? errText(err) : agentErr(err)}`);
       }
     },
   );
 
-  server.registerTool(
-    "infino_join_keys",
-    {
-      title: "The keys two or more tables join on, found on their values",
-      annotations: READ_ONLY,
-      description:
-        "The keys the named tables join on, found by Infino Cloud on the tables' values, never by matching " +
-        "column names: which columns hold each other's values, and through which expression where they meet " +
-        "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
-        "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
-        "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
-        "write the join from infino_describe_table, and infino_sql runs it as written.",
-      inputSchema: {
-        tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
+  // In the `table` scope there is one table and nothing to join.
+  if (heldTable(ctx) === undefined)
+    server.registerTool(
+      "infino_join_keys",
+      {
+        title: "The keys two or more tables join on, found on their values",
+        annotations: READ_ONLY,
+        description:
+          "The keys the named tables join on, found by Infino Cloud on the tables' values, never by matching " +
+          "column names: which columns hold each other's values, and through which expression where they meet " +
+          "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
+          "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
+          "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
+          "write the join from infino_describe_table, and infino_sql runs it as written. A call may ask a " +
+          "language model, and so spend model tokens on the account." +
+          databaseNote,
+        inputSchema: {
+          tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
+          ...(account ? { database: databaseArg() } : {}),
+        },
       },
-    },
-    async ({ tables }) => {
-      try {
-        return ok(await agentApi.joinKeys(tables));
-      } catch (err) {
-        if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);
-        // A table with no card yet has no keys found on its values: the join is
-        // written from the regular API's columns and infino_sql runs it unchecked.
-        return ok({
-          joins: [],
-          card: false,
-          note:
-            `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
-            "infino_sql runs it as written.",
-        });
-      }
-    },
-  );
+      async ({ tables, database }) => {
+        const other = otherDatabase(data, database);
+        try {
+          if (other !== undefined)
+            return ok({ database: other, ...(await data!.quick(other).joinKeys(tables)) });
+          return ok(await agentApi.joinKeys(tables));
+        } catch (err) {
+          if (!noCard(err)) return fail(`join_keys failed: ${agentErr(err)}`);
+          // A table with no card yet has no keys found on its values: the join is
+          // written from the regular API's columns and infino_sql runs it unchecked.
+          return ok({
+            joins: [],
+            card: false,
+            note:
+              `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
+              "infino_sql runs it as written.",
+          });
+        }
+      },
+    );
 
   if (askTool) {
     server.registerTool(
