@@ -172,7 +172,26 @@ if (apiTools && !ctx.data) {
 // named, a local catalog is served as it always was. The in-process catalog
 // (memory://) is not one of them: it starts empty on every run, so there is
 // no table of it to set the server to.
-if (!isHosted && !/^memory:/i.test(uri) && table !== undefined) ctx.local = new LocalTables(db);
+//
+// Such a catalog is commonly written by another process while this server
+// reads it, and an open connection keeps each table as it first read it: it
+// never sees a later commit of another connection's. So here every call of a
+// tool runs on a connection opened for it, and reads the catalog as it is.
+// ponytail: the engine keeps about 0.2 MB for each connection that ran a
+// query, after the connection is gone (measured on 0.13.0), so a server
+// grows by that much per call; hold one connection and refresh it when the
+// binding can reopen a snapshot.
+if (!isHosted && !/^memory:/i.test(uri) && table !== undefined) {
+  const open = (): Db => connect(uri, connectOptions);
+  ctx.db = new Proxy(db, {
+    get: (_held, name) =>
+      typeof name === "symbol" || name === "then"
+        ? undefined
+        : (...args: unknown[]) =>
+            (open() as unknown as Record<string, (...call: unknown[]) => unknown>)[name](...args),
+  });
+  ctx.local = new LocalTables(db, open);
+}
 
 // The fixed table (INFINO_MCP_TABLE) is read by the tools that read a table
 // by its shape, so it means something where those are: an Infino Cloud
@@ -204,8 +223,15 @@ if (table !== undefined && !ctx.data && !ctx.local) {
   try {
     // No card and no service: the schema describes the table, and this
     // server's embedder embeds a query for its vector column.
-    ctx.described = { shape: ctx.local.shape(table), serviceEmbeds: false, local: true };
-    if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table);
+    // Its vectors may sit in a table of their own beside it.
+    const vectors = ctx.local.vectors(table) ?? undefined;
+    ctx.described = {
+      shape: ctx.local.shape(table),
+      serviceEmbeds: false,
+      local: true,
+      ...(vectors ? { vectors } : {}),
+    };
+    if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table, vectors?.table);
   } catch (err) {
     console.error(
       `INFINO_MCP_TABLE: ${table} could not be described (${translate(err, { hosted: false })}); the tool ` +

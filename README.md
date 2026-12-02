@@ -398,11 +398,32 @@ To hold the session to that table, also set `INFINO_MCP_SCOPE=table`:
 
 On a local path or a bucket, `INFINO_MCP_TABLE` makes the table the default in the same way, with no service behind it:
 
-- `infino_find` and `infino_read` are listed and run over the engine in this process: a find over the table's main full-text column, a read of whole documents (the rows sharing a `path` or `*_path` column, or, in a table with a `session_id` column and full text, a whole session in the order it was written). `table` is optional on them and on `infino_hybrid_search`.
+- `infino_find` and `infino_read` are listed and run over the engine in this process: a find over every full-text column of the table, a read of whole documents (the rows sharing a `path` or `*_path` column, or, in a table with a `session_id` column and full text, a whole session in the order it was written). `table` is optional on them and on `infino_hybrid_search`.
+- A find matches a row when any one of the table's full-text columns holds every word, so a phrase that sits only in a second indexed column (a `tool_result` beside a `content`) is found. `total` counts rows, each once. For a table with one full-text column the result is unchanged. For a table with several, `column` still names the main one, `columns` names every column matched in, and each match carries `matched_in`, the columns that held the words in that row; the match's text columns come back as snippets as before.
 - The descriptions of `infino_sql`, `infino_find` and `infino_hybrid_search` and the server's instructions are written from the table's schema: its columns and types, the columns its schema indexes for full text, and its vector column, which this server's embedder embeds a query for. There is no card, and the tools that read one (`infino_describe_columns`, `infino_join_keys`, `infino_table_card`, `infino_validate`, `infino_page`) are not offered. The catalog's other tables are listed in the `infino_sql` description with their columns.
 - A table the catalog does not hold leaves the general descriptions, with one line on stderr, and is still the default.
+- Every tool call runs on a connection opened for it, so rows another process commits while the server runs are read by the next call. An open connection keeps each table as it first read it, which is why the server does not hold one here. The engine keeps a little memory (about 0.2 MB, measured) for every connection that ran a query, so a long-lived server grows by that much per call.
 
-Without `INFINO_MCP_TABLE` a local catalog is served as it always was. The in-process catalog (`memory://`) starts empty on every run, so the setting is ignored there.
+Without `INFINO_MCP_TABLE` a local catalog is served as it always was, on the one connection opened at startup. The in-process catalog (`memory://`) starts empty on every run, so the setting is ignored there.
+
+##### Vectors in a table beside the text
+
+Some writers keep a table's text and its vectors apart: the rows in `<table>`, with no vector column, and one vector per row in `<table>_vectors`. On a local catalog (a path, a bucket or `memory://`, with or without `INFINO_MCP_TABLE`) the server reads the second table as the first one's vectors when all of this holds:
+
+- `<table>` has no vector column of its own, and the catalog holds a table named `<table>_vectors`;
+- that table carries `<table>`'s key column (the first column named `id` or ending in `_id`) under the same name, which pairs a vector with its row;
+- that table has exactly one column with a vector index.
+
+Then, on `<table>`:
+
+- `infino_semantic_search` ranks the vectors by distance and returns the rows of `<table>` they belong to, with the columns you project read from `<table>`. `filter` is refused there, since the pre-filter runs inside one table.
+- `infino_hybrid_search` ranks `<table>` by BM25 over each full-text column (or the one `column` names) and the vectors by distance, each three times `k` deep, and fuses the rankings by reciprocal rank on the key: a row scores the sum of `1 / (60 + rank)` over the rankings that found it. A row with no vector yet is still found by its words, a row found by its vector alone is read from `<table>` by its key, and a vector whose row is gone returns nothing. An empty `<table>_vectors` leaves the keyword rankings.
+- Both results carry `vectors`, the name of the table searched, and a `score_kind` that says what was ranked or fused and by which key.
+- The embedder must be the one that made the vectors. When its width differs from the vector column's, the search fails with both numbers and names `INFINO_MCP_EMBED_MODEL`.
+- With `INFINO_MCP_TABLE=<table>`, the descriptions and instructions say that the table is searched by meaning through `<table>_vectors`, which is then not listed among the other tables. The SQL function `hybrid_search` runs within one table and cannot span the two, so the `infino_sql` description gives the statement that ranks by meaning instead: `SELECT t.<key>, t.<text>, v.score FROM vector_search('<table>_vectors','<vector column>', {{q}}, 20) v JOIN <table> t ON t.<key> = v.<key> ORDER BY v.score`, with `embed: {"q": "..."}`.
+- In the `table` scope, `<table>_vectors` is reachable as the fixed table's vectors: through the two searches, and by name in an `infino_sql` statement. A tool call that names it as its `table` is refused like any other table, and so is a statement naming another table's `_vectors` table.
+
+Nothing is written to either table by any of this. A table with no `<table>_vectors` beside it is searched exactly as before. On Infino Cloud nothing here applies.
 
 The `table` scope needs `INFINO_MCP_TABLE` and a connection the fixed table applies to (an Infino Cloud account with the agent tools on, or a local path or bucket); without either the server stops at startup with the reason on stderr, rather than serving more than was meant. Like read-only mode it is a guard in this server, not a credential, and it has limits: a statement that names no other table passes, so a table reached only through a view or a function is not caught, and without `INFINO_MCP_READ_ONLY` a statement may still create a table. Pair it with read-only mode and a read-scoped API key when the user must see one table and change nothing.
 

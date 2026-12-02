@@ -10,7 +10,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AgentApi } from "../agent-api.js";
 import { embed } from "../embedding.js";
-import { LocalTables } from "../local.js";
+import { LocalTables, type CompanionVectors } from "../local.js";
 import type { PlatformDb, RowRecord } from "../platform/client.js";
 import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
 import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } from "./columns.js";
@@ -215,6 +215,48 @@ export function registerSearchTools(
       return inferTextColumn(handle);
     }
   }
+  // A local catalog's tables, for a table whose vectors sit in a table of
+  // their own beside it (`<table>_vectors`, local.ts). Nothing of the kind is
+  // looked for on Infino Cloud.
+  const locals = hosted ? null : (ctx.local ?? new LocalTables(db));
+
+  // A search of `table` by the vectors `beside` holds for it: by distance
+  // alone, or, with `keyword`, fused with a BM25 ranking of each column it
+  // names (LocalTables.searchBeside). The rows are `table`'s. The embedder's
+  // width is checked against the vectors' first, as for a table's own.
+  async function searchBeside(
+    beside: CompanionVectors,
+    args: {
+      table: string;
+      query: string;
+      k: number;
+      columns: string[];
+      keyword?: { columns: string[]; mode?: "or" | "and" };
+    },
+  ) {
+    const { table, query, k, keyword } = args;
+    await assertVectorWidth(db.openTable(beside.table), beside.table, beside.column);
+    const vector = await embed(query);
+    const { value: results, tookMs } = timed(() =>
+      locals!.searchBeside(table, beside, vector, k, {
+        projection: searchProjection(args.columns, undefined),
+        ...(keyword ? { keyword: { ...keyword, query } } : {}),
+      }),
+    );
+    const vectors = `${beside.table}.${beside.column}, paired with ${table} by ${beside.key}`;
+    return ok({
+      table,
+      query,
+      score_kind: keyword
+        ? `reciprocal-rank fusion of keyword ranks over ${keyword.columns.join(", ")} and semantic ranks ` +
+          `over ${vectors}: higher is better`
+        : `distance over ${vectors}: lower is closer, 0 is an identical vector`,
+      vectors: beside.table,
+      results,
+      took_ms: tookMs,
+    });
+  }
+
   /** What a full-text search answers for a table that indexes no text column. */
   const noIndexedText = (op: string, table: string) =>
     fail(
@@ -286,9 +328,26 @@ export function registerSearchTools(
       try {
         const handle = db.openTable(table);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
-        if (!vecCol) return fail(`semantic_search: no vector column in '${table}' — pass 'vectorColumn'.`);
         // The text shown beside a hit needs no index, so the pick by type serves.
         const textCol = column ?? inferTextColumn(handle);
+        if (!vecCol) {
+          // A local table whose vectors sit in a table beside it.
+          const beside = locals?.vectors(table);
+          if (!beside) return fail(`semantic_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+          if (filter) {
+            return fail(
+              `semantic_search: 'filter' does not go with '${table}', whose vectors are kept in ` +
+                `'${beside.table}': the pre-filter runs inside one table. Drop 'filter', or use ` +
+                "infino_hybrid_search to rank by words and meaning together.",
+            );
+          }
+          return await searchBeside(beside, {
+            table,
+            query,
+            k,
+            columns: columns && columns.length > 0 ? columns : textCol ? [textCol] : [],
+          });
+        }
         const projection = searchProjection(columns, textCol);
         if (await serviceEmbeds(table, vecCol)) {
           return await searchOnService(
@@ -526,7 +585,20 @@ export function registerSearchTools(
         if (textCol === null) return noIndexedText("hybrid_search", table);
         if (!textCol) return fail(`hybrid_search: no text column in '${table}' — pass 'column'.`);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
-        if (!vecCol) return fail(`hybrid_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+        if (!vecCol) {
+          // A local table whose vectors sit in a table beside it: the keyword
+          // half ranks the column named, or every full-text column.
+          const beside = locals?.vectors(table);
+          if (!beside) return fail(`hybrid_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+          const searched = column ? [column] : locals!.shape(table).textColumns;
+          return await searchBeside(beside, {
+            table,
+            query,
+            k,
+            columns: columns && columns.length > 0 ? columns : searched,
+            keyword: { columns: searched, mode },
+          });
+        }
         if (await serviceEmbeds(table, vecCol)) {
           return await searchOnService(
             "hybrid_search",

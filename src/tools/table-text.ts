@@ -227,9 +227,11 @@ export async function readDatabaseTables(
 
 /** A local catalog's tables beside the fixed one, read from their schemas:
  * no service says anything of pages there. A table whose schema cannot be
- * read is named without its columns. */
-export function localDatabaseTables(local: LocalTables, fixed: string): DatabaseTables {
-  const names = local.names().filter((name) => name !== fixed);
+ * read is named without its columns. The table holding the fixed table's
+ * vectors (`vectors`) is not one of them: it is the fixed table's own, and
+ * the fixed table's text describes it. */
+export function localDatabaseTables(local: LocalTables, fixed: string, vectors?: string): DatabaseTables {
+  const names = local.names().filter((name) => name !== fixed && name !== vectors);
   return {
     pages: false,
     others: names.slice(0, OTHER_TABLES_LISTED).map((table) => {
@@ -371,6 +373,25 @@ const embedder = (fixed: FixedTable): string =>
       ? "Infino Cloud embeds a query for it, with the model that filled it"
       : "this server's embedder embeds a query for it";
 
+/** How a statement ranks by meaning a local table whose vectors sit in a
+ * table beside it: a vector_search over that table joined back by the key
+ * the two share, written with the tables' own names. The SQL hybrid_search
+ * runs within one table, so the fused ranking is the search tool's. */
+function vectorsBesideSentence({ shape, vectors }: FixedTable): string {
+  if (!vectors) return "";
+  const { table, primaryText: text } = shape;
+  const { table: beside, column, key } = vectors;
+  return (
+    `Its vectors are kept in a table beside it, ${beside}(${key}, ${column}), paired with it by ${key}. A search ` +
+    `by meaning in a statement is a vector_search over that table joined back to ${table}: SELECT t.${key}, ` +
+    `${text ? `t.${text}, ` : ""}v.score FROM vector_search('${beside}','${column}', {{q}}, 20) v JOIN ${table} t ` +
+    `ON t.${key} = v.${key} ORDER BY v.score, with embed:{"q":"what you are looking for"} - score is a distance, ` +
+    "lower is closer, and this server's embedder embeds the text. hybrid_search runs within one table, so it " +
+    `cannot fuse ${table}'s words with these vectors: for words and meaning in one ranking use ` +
+    "infino_hybrid_search. "
+  );
+}
+
 // --- the descriptions ------------------------------------------------------------
 
 /** What opens the infino_sql description for the fixed table, in place of
@@ -471,9 +492,11 @@ export function fixedSqlLead(fixed: FixedTable, held = false): string {
     ONE_STATEMENT_SENTENCE +
     (vec
       ? `Vector column: ${vec}${fixed.serviceEmbeds ? `, Infino Cloud's embedding of ${vectorSource.join(", ") || text}` : ""}; ${embedder(fixed)}. `
-      : text
-        ? "No vector column: rank by terms alone. "
-        : "No vector column. ") +
+      : fixed.vectors
+        ? vectorsBesideSentence(fixed)
+        : text
+          ? "No vector column: rank by terms alone. "
+          : "No vector column. ") +
     searchGuide +
     REGEX_SENTENCE +
     ROW_ID_SENTENCE +
@@ -503,8 +526,13 @@ export function foldedCard({ card }: FixedTable): string {
 export function fixedFindDescription({ shape, local }: FixedTable): string | null {
   const { table, keyColumn: key, primaryText: text } = shape;
   if (text === "") return null;
+  // A local table is matched in every full-text column it has.
+  const where =
+    local && shape.textColumns.length > 1
+      ? `that holds every word of an exact string in one of its full-text columns (${listed(shape.textColumns, local)})`
+      : `whose ${text} holds every word of an exact string`;
   return (
-    `Every row of ${table} whose ${text} holds every word of an exact string, like grep over a table: complete ` +
+    `Every row of ${table} ${where}, like grep over a table: complete ` +
     "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole words, " +
     "punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the literal is " +
     "not checked character by character. Use it where you would grep: a name, a product, an error code, a " +
@@ -526,6 +554,7 @@ export function fixedFindDescription({ shape, local }: FixedTable): string | nul
 export function fixedSearchLead(fixed: FixedTable): string {
   const { shape } = fixed;
   const { table, primaryText: text, vectorColumn: vec, vectorSource } = shape;
+  const texts = listed(shape.textColumns, fixed.local);
   const ranking =
     text === ""
       ? `no column of ${table} is full-text indexed, so there is no keyword half to rank by: use infino_sql`
@@ -533,15 +562,20 @@ export function fixedSearchLead(fixed: FixedTable): string {
         ? `fusing exact keyword matching over ${text} with semantic similarity over ${vec}` +
           (fixed.serviceEmbeds ? ` (Infino Cloud's embedding of ${vectorSource.join(", ") || text})` : "") +
           `, so it works whether or not you know the words; ${embedder(fixed)}`
-        : fixed.local
-          ? `${table} has no vector column, so there is no semantic half and the search is refused: rank ` +
-            `by exact keyword matching over ${text} with infino_keyword_search, in the words the rows use`
-          : `${table} has no vector column, so it is ranked by exact keyword matching (BM25) over ${text} when ` +
-            "the call carries `question`, and refused without one: use the words the rows use";
+        : fixed.vectors
+          ? `fusing exact keyword matching over ${texts} with semantic similarity over its vectors, kept ` +
+            `beside it in ${fixed.vectors.table} and paired with it by ${fixed.vectors.key}, so it works whether ` +
+            "or not you know the words, and a row with no vector yet is still found by its words; this " +
+            "server's embedder embeds a query for them"
+          : fixed.local
+            ? `${table} has no vector column, so there is no semantic half and the search is refused: rank ` +
+              `by exact keyword matching over ${text} with infino_keyword_search, in the words the rows use`
+            : `${table} has no vector column, so it is ranked by exact keyword matching (BM25) over ${text} when ` +
+              "the call carries `question`, and refused without one: use the words the rows use";
   return (
     `Ranked search over the rows of ${table}, the table this server is set to: ${ranking}. Use it for which ` +
     "rows are about X, rows like this one, the best matches for a description. Each hit carries the columns you " +
-    `project ('columns'; ${text || "the text column"} by default), _id and a score (higher is better). ` +
+    `project ('columns'; ${(fixed.vectors && text ? texts : text) || "the text column"} by default), _id and a score (higher is better). ` +
     `${rowCitation(shape)} The whole of a row is one infino_sql statement away (SELECT * FROM ${table} WHERE ` +
     `${shape.keyColumn} = '...'). When one search is not enough, refine the query and search again. For every ` +
     "row holding an exact phrase use infino_find; for counts, rankings and filters use infino_sql. " +
@@ -653,6 +687,9 @@ const READING_HABITS =
 export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSurface): string {
   const { shape } = fixed;
   const { table, keyColumn: key, primaryText: text, vectorColumn: vec } = shape;
+  const texts = listed(shape.textColumns, fixed.local);
+  // A local table's vectors, when a table beside it holds them.
+  const beside = fixed.vectors;
   const rowIs = shape.chunking
     ? `one row per passage of a record's ${shape.chunking.column}`
     : "one row per record";
@@ -668,12 +705,19 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
   const lines = [
     ...(text
       ? [
-          `- infino_find - every row whose ${text} holds every word of an exact phrase, where you would grep: ` +
-            "complete and unranked, with the table-wide count.",
+          // A local table is matched in every full-text column it has.
+          `- infino_find - every row ${
+            fixed.local && shape.textColumns.length > 1
+              ? `holding every word of an exact phrase in one of ${texts}`
+              : `whose ${text} holds every word of an exact phrase`
+          }, where you would grep: ` + "complete and unranked, with the table-wide count.",
           vec
             ? `- infino_hybrid_search - which rows are about X: exact terms and meaning in one ranked pass over ${text}.`
-            : `- infino_keyword_search - which rows are about X, ranked by exact keyword matching over ${text} ` +
-              `(pass table "${table}"): use the words the rows use.`,
+            : beside
+              ? `- infino_hybrid_search - which rows are about X: exact terms over ${texts} and meaning over ` +
+                `its vectors (${beside.table}) in one ranked pass.`
+              : `- infino_keyword_search - which rows are about X, ranked by exact keyword matching over ${text} ` +
+                `(pass table "${table}"): use the words the rows use.`,
         ]
       : []),
     `- infino_sql - one statement you already know: a count, a filter, a lookup by ${key}, a ranking in one SELECT. ` +
@@ -682,7 +726,11 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
         : text
           ? "Ranking rows by how much they are about a topic goes through bm25_search in the statement; a total " +
             "over a search relation counts the top k, never the table - a complete count comes from token_match, " +
-            `a WHERE, or the ${table} table with no search function.`
+            `a WHERE, or the ${table} table with no search function.` +
+            (beside
+              ? ` A ranking by meaning in a statement is a vector_search over ${beside.table} joined to ${table}, ` +
+                "as the infino_sql description spells it."
+              : "")
           : `No column of ${table} is full-text indexed, so there is no find or search over it` +
             (vec
               ? `; vector_search('${table}','${vec}', {{q}}, k) in a statement ranks its rows by meaning alone, ` +

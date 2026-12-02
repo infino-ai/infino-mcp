@@ -151,6 +151,12 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
             "use infino_sql. Where the table holds documents (a path column), read the ones a find names whole with " +
             "infino_read, never page one through infino_sql.") +
         " Several finds at once: pass `queries`." +
+        // A local table is matched in every full-text column it has.
+        (local
+          ? " In a table with several full-text columns the words are looked for in each, and a row matches " +
+            "when one of them holds every word: `column` is then the main one, `columns` names them all, and " +
+            "each match says which held the words (`matched_in`)."
+          : "") +
         (described ? fixedTableLacks(described, "full text") : "") +
         databaseNote,
       inputSchema: {
@@ -200,7 +206,11 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
               "infino_sql filters its columns",
           );
         }
-        const found = await findRows(rowsOf(database), shape, query, { limit, question });
+        // A local table is matched in every full-text column (local.ts); the
+        // service's find reads the main one.
+        const found = data
+          ? await findRows(rowsOf(database), shape, query, { limit, question })
+          : await local!.find(shape, query, limit);
         return ok({ ...from(database), ...found });
       } catch (err) {
         return failed("find", table, err, database);

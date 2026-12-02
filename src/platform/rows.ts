@@ -46,6 +46,11 @@ export interface RowFindResult {
   table: string;
   /** The text column every token of the query was matched in. */
   column: string;
+  /** Every full-text column the find matched in, where it matched in more
+   * than one (a local catalog's table with several): `column` is then the
+   * main one, and each match names the columns that held the words
+   * (`matched_in`). */
+  columns?: string[];
   /** The column that names a row in `matches`. */
   key: string;
   /** Rows holding every token, as hits, cut at the limit. */
@@ -106,7 +111,7 @@ const HAS_ALPHANUMERIC = /[\p{Alphabetic}\p{N}]/u;
  * malformed limit (rejected rather than clamped: NaN would slice to nothing
  * and report nothing, which reads as "no matches"). Returns the limit to
  * apply. */
-function checkFindQuery(query: string, column: string, limit: number | undefined): number {
+export function checkFindQuery(query: string, column: string, limit: number | undefined): number {
   if (query.length === 0) throw new Error("find needs a non-empty string to look for");
   if (/[\r\n]/.test(query)) {
     throw new Error("find matches a single string: the query must not contain a newline");

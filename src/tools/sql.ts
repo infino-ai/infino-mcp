@@ -227,7 +227,7 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope, table, described, apiTools, tables }: ToolContext,
+  { db, hosted, data, readOnly, scope, table, described, apiTools, tables, local }: ToolContext,
   agent: AgentContext | null,
 ): void {
   // Where infino_table_card and infino_validate are offered
@@ -532,7 +532,10 @@ export function registerSqlTool(
         (alone === undefined
           ? ""
           : ` This server is held to the ${alone} table: a statement that names another table of its ` +
-            "database is refused.") +
+            "database is refused." +
+            (described?.vectors
+              ? ` ${described.vectors.table} holds its vectors and is its own: a statement may name it.`
+              : "")) +
         (cardsApart
           ? " The result is the rows alone: read a table's measured shape with infino_table_card before " +
             "your first statement over it, and check a result against the question with infino_validate."
@@ -662,9 +665,13 @@ export function registerSqlTool(
           // its name is refused with it, which errs the safe way. Listed afresh
           // for every statement: a table made a moment ago must not pass.
           if (alone !== undefined) {
+            // On a local catalog the table beside the fixed one that holds
+            // its vectors is the fixed table's own, and a statement may name
+            // it: a search by meaning in SQL is a vector_search over it.
+            const own = local?.vectors(alone)?.table;
             const outside = tablesReached(
               withoutComments(query),
-              db.listTables().filter((name) => name !== alone),
+              db.listTables().filter((name) => name !== alone && name !== own),
             );
             if (outside.length > 0) {
               return fail(
