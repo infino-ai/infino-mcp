@@ -663,9 +663,10 @@ test("a batch of searches over a table the service embedded sends each query's t
   assert.equal(hybrid.sent.filter((r) => r.route === "hybrid_search").length, 2);
 });
 
-test("an account without the features is not offered queries on any search", async () => {
+test("an account without the features is offered queries on the searches and SQL too, and on nothing else", async () => {
   const { client } = await serve(OFF);
+  const batched = ["infino_semantic_search", "infino_keyword_search", "infino_hybrid_search", "infino_sql"];
   for (const tool of (await client.listTools()).tools) {
-    assert.ok(!("queries" in (tool.inputSchema.properties ?? {})), tool.name);
+    assert.equal("queries" in (tool.inputSchema.properties ?? {}), batched.includes(tool.name), tool.name);
   }
 });

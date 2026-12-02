@@ -16,7 +16,7 @@ import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.
  * named, and a call naming one lists its tables. */
 export const LISTED_DATABASES_MAX = 50;
 
-export function registerDatabaseTools(server: McpServer, { hosted, data }: ToolContext): void {
+export function registerDatabaseTools(server: McpServer, { hosted, data, apiTools }: ToolContext): void {
   if (!data) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
@@ -98,7 +98,10 @@ export function registerDatabaseTools(server: McpServer, { hosted, data }: ToolC
             (shape.primaryText !== ""
               ? `; infino_find with database "${name}" and table "${table}" matches its ${shape.primaryText}`
               : "; no column is full-text indexed, so there is no find over it") +
-            "; infino_table_card with the same database gives its statistics and sample rows.",
+            // Named only where it is offered (INFINO_MCP_API_TOOLS).
+            (apiTools
+              ? "; infino_table_card with the same database gives its statistics and sample rows."
+              : "."),
         });
       } catch (err) {
         return fail(`list_databases failed: ${agentErr(err)}`);

@@ -123,11 +123,11 @@ test("an account with the features on is offered the three tools, each annotated
   assert.equal(byName.infino_hydrate_cancel.annotations.readOnlyHint, false);
   assert.equal(byName.infino_hydrate_cancel.annotations.destructiveHint, true);
 
-  // The connected database is the scope, and a source is a bucket or a prefix.
+  // A source is a bucket or a prefix; `database` is optional, for a load into another database.
   const hydrate = byName.infino_hydrate.inputSchema;
   assert.deepEqual(hydrate.required, ["kind"]);
   assert.deepEqual(hydrate.properties.kind.enum, ["bucket", "prefix"]);
-  for (const absent of ["database", "path", "host"]) {
+  for (const absent of ["path", "host"]) {
     assert.ok(!(absent in hydrate.properties), `infino_hydrate takes no ${absent}`);
   }
   assert.deepEqual(byName.infino_hydrate_status.inputSchema.required, ["table"]);

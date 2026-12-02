@@ -69,6 +69,8 @@ const LONG_DOCUMENT = Array.from({ length: 450 }, (_, i) => `line ${i + 1}`).joi
  * table listing, refused. */
 async function standIn(features) {
   const seen = [];
+  /** The databases registered since the stand-in started. */
+  const created = new Set();
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
@@ -87,12 +89,35 @@ async function standIn(features) {
         res.end(JSON.stringify(value));
       };
       if (route === "account/features") return send(200, features);
+      if (route === "databases" && req.method === "POST") {
+        // Registering a database: one the account holds answers 409, and
+        // `forbidden` is a name this key may not register.
+        if (body.name === "forbidden") return send(403, { error: "this key may not create databases" });
+        if (LISTED.some((d) => d.name === body.name) || created.has(body.name)) {
+          return send(409, { error: `database ${body.name} already exists` });
+        }
+        created.add(body.name);
+        return send(201, { name: body.name });
+      }
       if (route === "databases") return send(200, { databases: LISTED });
       if (database === "cold") return send(503, { error: "the database is starting" });
-      const held = ACCOUNT[database];
+      const held = ACCOUNT[database] ?? (created.has(database) ? { tables: {} } : undefined);
       if (!held) return send(404, { error: `database ${database} is not registered for this account` });
       if (route === "list_tables") return send(200, Object.keys(held.tables));
       if (binding) return send(400, { error: "the stand-in does not speak Arrow" });
+      if (route === "hydrate") {
+        // A load, its record and its cancel, answered from the database named.
+        if (req.method === "POST") {
+          return body.dry_run
+            ? send(200, { admissible: true, checked_in: database })
+            : send(202, { job: `${body.table}-1`, state: "pending", loads_into: database });
+        }
+        // No load made the tables the database already holds.
+        if (held.tables[query.table]) return send(404, { error: "no hydrate job for the table" });
+        return req.method === "DELETE"
+          ? send(202, { job: `${query.table}-1`, state: "cancelling", in: database })
+          : send(200, { job: `${query.table}-1`, state: "running", in: database });
+      }
       if (route === "schema") {
         const fields = held.tables[body.table_name];
         return fields ? send(200, fields) : send(404, { error: `table ${body.table_name} not found` });
@@ -133,14 +158,17 @@ async function standIn(features) {
   return { seen, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
 
-async function serve(features) {
+/** The setting that offers infino_table_card and infino_validate. */
+const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
+
+async function serve(features, env = {}) {
   const svc = await standIn(features);
   const client = new Client({ name: "account-databases", version: "0.0.0" });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [SERVER],
-      env: { ...process.env, INFINO_MCP_URI: svc.uri, INFINO_API_KEY: "inf_test" },
+      env: { ...process.env, INFINO_MCP_URI: svc.uri, INFINO_API_KEY: "inf_test", ...env },
       stderr: "ignore",
     }),
   );
@@ -268,7 +296,7 @@ const asked = (sent) =>
   sent.map(({ route, database, binding, body }) => ({ route, database, binding, body }));
 
 test("the read tools take an optional database on an account with the features on, and only there", async () => {
-  const on = await serve(ON);
+  const on = await serve(ON, API_TOOLS);
   const tools = (await on.client.listTools()).tools;
   for (const name of DATABASE_TOOLS) {
     const tool = tools.find((t) => t.name === name);
@@ -277,9 +305,13 @@ test("the read tools take an optional database on an account with the features o
     assert.ok(!(tool.inputSchema.required ?? []).includes("database"), name);
     assert.match(tool.description, /`database`/, name);
   }
-  // No other tool takes one: the writes, the loads and the binding's reads act on the connected database.
+  // A load may go into another database of the account, so the three load tools take one too.
+  // No other tool does: the writes and the binding's reads act on the connected database.
   for (const tool of tools.filter(
-    (t) => !DATABASE_TOOLS.includes(t.name) && t.name !== "infino_list_databases",
+    (t) =>
+      !DATABASE_TOOLS.includes(t.name) &&
+      t.name !== "infino_list_databases" &&
+      !t.name.startsWith("infino_hydrate"),
   )) {
     assert.ok(!("database" in (tool.inputSchema.properties ?? {})), tool.name);
   }
@@ -353,7 +385,7 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
 });
 
 test("find, read, table_card and validate with a database read that database, by its own table shapes", async () => {
-  const { call } = await serve(ON);
+  const { call } = await serve(ON, API_TOOLS);
   const found = await call("infino_find", {
     table: "docs",
     query: "indemnity",
@@ -421,6 +453,18 @@ test("find, read, table_card and validate with a database read that database, by
   assert.deepEqual(verdict.routes, ["validate/archive"]);
   assert.equal(verdict.sent[0].body.field_name, "body");
   assert.deepEqual(verdict.body, { valid: true, served_by: "archive" });
+});
+
+test("with no fixed table, describe_columns names its table even beside a question", async () => {
+  const { client, call, svc } = await serve(ON);
+  const tool = (await client.listTools()).tools.find((t) => t.name === "infino_describe_columns");
+  assert.deepEqual(tool.inputSchema.required, ["table"]);
+  assert.doesNotMatch(tool.inputSchema.properties.table.description, /across the database/);
+  const asked = svc.seen.length;
+  const refused = await call("infino_describe_columns", { question: "who visited last week?" });
+  assert.ok(!refused.ok);
+  assert.match(refused.text, /Input validation error.* at table/);
+  assert.equal(svc.seen.length, asked, "a call the schema refused reached the service");
 });
 
 test("describe_columns and join_keys with a database ask that database", async () => {
@@ -611,7 +655,7 @@ test("hybrid search with a question and a database is run by the service on that
 });
 
 test("a database the account does not have is refused in the service's words, on every tool", async () => {
-  const { call } = await serve(ON);
+  const { call } = await serve(ON, API_TOOLS);
   const words = /database nowhere is not registered for this account/;
   for (const [name, args] of [
     ["infino_find", { table: "docs", query: "x" }],
@@ -634,4 +678,249 @@ test("a database the account does not have is refused in the service's words, on
   const keys = await call("infino_join_keys", { tables: ["events", "visitors"], database: "nowhere" });
   assert.match(keys.text, words);
   assert.equal(keys.body.card, false);
+});
+
+// --- a load into another database ------------------------------------------------------
+
+const LOAD_TOOLS = ["infino_hydrate", "infino_hydrate_status", "infino_hydrate_cancel"];
+const LOAD = { table: "exports", kind: "bucket", bucket: "acme-exports" };
+const REQUEST = {
+  table: "exports",
+  source: { kind: "bucket", bucket: "acme-exports", prefix: "" },
+  format: "auto",
+};
+
+test("the load tools take an optional database in the account scope, and in no narrower one", async () => {
+  const offered = async (env) => {
+    const { client } = await serve(ON, env);
+    return new Map((await client.listTools()).tools.map((t) => [t.name, t]));
+  };
+  const wide = await offered({});
+  for (const name of LOAD_TOOLS) {
+    const { properties, required } = wide.get(name).inputSchema;
+    assert.equal(properties.database?.type, "string", name);
+    assert.equal(properties.database.minLength, 1, name);
+    assert.ok(!required.includes("database"), name);
+  }
+  assert.match(wide.get("infino_hydrate").description, /With `database`, the load goes into that database/);
+
+  // Held to the connected database, or to one table of it: no `database`, in the schema or the text.
+  for (const env of [
+    { INFINO_MCP_SCOPE: "database" },
+    { INFINO_MCP_SCOPE: "table", INFINO_MCP_TABLE: "docs" },
+  ]) {
+    const held = await offered(env);
+    for (const name of LOAD_TOOLS) {
+      assert.ok(!("database" in held.get(name).inputSchema.properties), `${name} in ${env.INFINO_MCP_SCOPE}`);
+      assert.doesNotMatch(held.get(name).description, /`database`/, name);
+    }
+  }
+  // Read-only mode removes the load and its cancel (and the status asked beside them), whatever the scope.
+  const reader = await offered({ INFINO_MCP_READ_ONLY: "1" });
+  for (const name of LOAD_TOOLS) assert.ok(!reader.has(name), `${name} offered read-only`);
+  // And an account without the features is offered none of it.
+  const { client } = await serve(OFF);
+  const plain = (await client.listTools()).tools.map((t) => t.name);
+  for (const name of LOAD_TOOLS) assert.ok(!plain.includes(name), name);
+});
+
+test("a database sent to a load in the database scope is dropped, and the connected database loaded", async () => {
+  const { call } = await serve(ON, { INFINO_MCP_SCOPE: "database" });
+  const loaded = await call("infino_hydrate", { ...LOAD, database: "archive" });
+  assert.ok(loaded.ok, loaded.text);
+  assert.deepEqual(loaded.routes, ["hydrate/catalog"]);
+  assert.ok(!("database" in loaded.body));
+});
+
+test("a load into a database the account holds goes to that database, and status and cancel follow it there", async () => {
+  const { call } = await serve(ON);
+  const loaded = await call("infino_hydrate", { ...LOAD, database: "archive" });
+  assert.ok(loaded.ok, loaded.text);
+  // The database is registered if new (it is not: 409), then the load is posted to it.
+  assert.deepEqual(loaded.routes, ["databases", "hydrate/archive"]);
+  assert.equal(loaded.sent[0].method, "POST");
+  assert.deepEqual(loaded.sent[0].body, { name: "archive" });
+  assert.deepEqual(loaded.sent[1].body, REQUEST, "`database` is not part of the service's request");
+  const { took_ms, follow, ...answer } = loaded.body;
+  assert.deepEqual(answer, {
+    database: "archive",
+    registered: false,
+    request: REQUEST,
+    job: "exports-1",
+    state: "pending",
+    loads_into: "archive",
+  });
+  assert.equal(typeof took_ms, "number");
+  assert.match(follow, /infino_hydrate_status with the table and the database follows it/);
+
+  const status = await call("infino_hydrate_status", { table: "exports", database: "archive" });
+  assert.deepEqual(status.routes, ["hydrate/archive"]);
+  assert.equal(status.sent[0].method, "GET");
+  assert.deepEqual(status.body, { database: "archive", job: "exports-1", state: "running", in: "archive" });
+
+  const cancelled = await call("infino_hydrate_cancel", { table: "exports", database: "archive" });
+  assert.deepEqual(cancelled.routes, ["hydrate/archive"]);
+  assert.equal(cancelled.sent[0].method, "DELETE");
+  assert.deepEqual(cancelled.body, {
+    database: "archive",
+    table: "exports",
+    cancelling: { job: "exports-1", state: "cancelling", in: "archive" },
+  });
+
+  // Without `database`, and naming the connected one, each acts on the connected database as before.
+  for (const database of [undefined, "catalog"]) {
+    const here = await call("infino_hydrate", { ...LOAD, ...(database ? { database } : {}) });
+    assert.deepEqual(here.routes, ["hydrate/catalog"], "nothing is registered for the connected database");
+    assert.ok(!("database" in here.body) && !("registered" in here.body));
+    assert.match(here.body.follow, /infino_hydrate_status with the table follows it/);
+    const record = await call("infino_hydrate_status", {
+      table: "exports",
+      ...(database ? { database } : {}),
+    });
+    assert.deepEqual(record.routes, ["hydrate/catalog"]);
+    assert.deepEqual(record.body, { job: "exports-1", state: "running", in: "catalog" });
+  }
+});
+
+test("a load into a database the account does not hold registers it first, and a dry run registers nothing", async () => {
+  const { call } = await serve(ON);
+  // A dry run asks whether the account holds it, says it would be registered, and sends no load.
+  const dry = await call("infino_hydrate", { ...LOAD, database: "fresh", dry_run: true });
+  assert.ok(dry.ok, dry.text);
+  assert.deepEqual(dry.routes, ["databases"]);
+  assert.equal(dry.sent[0].method, "GET");
+  assert.deepEqual(dry.body, {
+    dry_run: true,
+    database: "fresh",
+    database_note:
+      "fresh is not a database of this account yet; a run that is not a dry run registers it first",
+    request: { ...REQUEST, dry_run: true },
+  });
+  // A dry run into one it holds is checked by the service there, with nothing registered.
+  const checked = await call("infino_hydrate", { ...LOAD, database: "archive", dry_run: true });
+  assert.deepEqual(checked.routes, ["databases", "hydrate/archive"]);
+  assert.equal(checked.sent[0].method, "GET");
+  assert.equal(checked.body.database, "archive");
+  assert.equal(checked.body.checked_in, "archive");
+  assert.ok(!("database_note" in checked.body) && !("registered" in checked.body));
+
+  // The load itself registers the database, then loads into it.
+  const loaded = await call("infino_hydrate", { ...LOAD, database: "fresh" });
+  assert.ok(loaded.ok, loaded.text);
+  assert.deepEqual(
+    loaded.sent.map((r) => [r.method, r.route, r.database]),
+    [
+      ["POST", "databases", undefined],
+      ["POST", "hydrate", "fresh"],
+    ],
+  );
+  assert.equal(loaded.body.registered, true);
+  assert.equal(loaded.body.loads_into, "fresh");
+  // Loaded again, it is there already.
+  const again = await call("infino_hydrate", { ...LOAD, database: "fresh", if_exists: "append" });
+  assert.equal(again.body.registered, false);
+});
+
+test("a database that cannot be registered fails the load, and nothing is loaded", async () => {
+  const { call } = await serve(ON);
+  const refused = await call("infino_hydrate", { ...LOAD, database: "forbidden" });
+  assert.ok(!refused.ok);
+  assert.match(refused.text, /^hydrate failed: .*this key may not create databases/);
+  assert.deepEqual(refused.routes, ["databases"], "a load was sent after the registration failed");
+  // A bad source is refused before anything is registered.
+  const sourceless = await call("infino_hydrate", { table: "exports", kind: "bucket", database: "fresh" });
+  assert.equal(sourceless.text, "hydrate failed: a bucket source names the bucket");
+  assert.deepEqual(sourceless.routes, []);
+  // Status and cancel of a database the account does not hold keep the service's words.
+  for (const name of ["infino_hydrate_status", "infino_hydrate_cancel"]) {
+    const missing = await call(name, { table: "exports", database: "nowhere" });
+    assert.ok(!missing.ok, name);
+    assert.match(missing.text, /database nowhere is not registered for this account/, name);
+  }
+});
+
+// --- infino_sql: the table a statement is about ------------------------------------------
+
+/** A statement with no text search: nothing in it says what to check its rows against. */
+const PLAIN = "SELECT note_id FROM docs LIMIT 5";
+
+test("infino_sql takes `table` beside `database`: the table its rows are checked against", async () => {
+  const { call, client } = await serve(ON);
+  const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");
+  assert.equal(sql.inputSchema.properties.table.type, "string");
+  assert.ok(!(sql.inputSchema.required ?? []).includes("table"));
+  assert.match(sql.inputSchema.properties.table.description, /^Only with `database`: /);
+  const checks = (made) => made.sent.filter((r) => r.route === "query_sql").map((r) => r.body.validate);
+
+  // Absent, a statement with no text search is run with no check, as before.
+  const unchecked = await call("infino_sql", { query: PLAIN, database: "archive" });
+  assert.ok(unchecked.ok, unchecked.text);
+  assert.deepEqual(checks(unchecked), [undefined]);
+  assert.ok(!("validation" in unchecked.body));
+
+  // With it, the rows are checked against that table's main full-text column, in that database.
+  const question = "which notes cap the indemnity?";
+  const checked = await call("infino_sql", { query: PLAIN, database: "archive", table: "docs", question });
+  assert.ok(checked.ok, checked.text);
+  assert.ok(
+    checked.sent.every((r) => r.database === "archive"),
+    "the connected database was asked",
+  );
+  assert.deepEqual(checks(checked), [{ table_name: "docs", field_name: "body", question }]);
+  assert.equal(checked.body.database, "archive");
+  assert.deepEqual(checked.body.validation, { valid: true });
+
+  // Absent, the statement's own text search names the table and column; named, the table's main column.
+  const pathSearch = "SELECT path FROM bm25_search('docs', 'path', 'indemnity', 10)";
+  const own = await call("infino_sql", { query: pathSearch, database: "archive" });
+  assert.deepEqual(checks(own), [{ table_name: "docs", field_name: "path" }]);
+  const named = await call("infino_sql", { query: pathSearch, database: "archive", table: "docs" });
+  assert.deepEqual(checks(named), [{ table_name: "docs", field_name: "body" }]);
+
+  // A table with no full-text column leaves the check to the statement's own search.
+  const flat = await call("infino_sql", { query: pathSearch, database: "archive", table: "events" });
+  assert.ok(flat.ok, flat.text);
+  assert.deepEqual(checks(flat), [{ table_name: "docs", field_name: "path" }]);
+});
+
+test("infino_sql refuses `table` without `database`, and a table the database does not hold", async () => {
+  const { call } = await serve(ON);
+  const alone = await call("infino_sql", { query: "SELECT * FROM docs", table: "docs" });
+  assert.ok(!alone.ok);
+  assert.match(alone.text, /^sql refused: `table` goes with `database`, .*Nothing was sent or run\./);
+  assert.deepEqual(alone.routes, []);
+  // Every statement of a batch is refused the same way.
+  const batch = await call("infino_sql", { queries: ["SELECT 1", "SELECT 2"], table: "docs" });
+  for (const one of batch.body.results) assert.match(one.error, /^sql refused: `table` goes with `database`/);
+  assert.deepEqual(batch.routes, []);
+
+  // The database's tables are listed afresh before a table is said not to be there.
+  const missing = await call("infino_sql", { query: PLAIN, database: "archive", table: "nope" });
+  assert.ok(!missing.ok);
+  assert.equal(
+    missing.text,
+    "sql: archive has no table nope; its tables are docs, events, visitors. Nothing was run.",
+  );
+  assert.deepEqual([...new Set(missing.routes)], ["list_tables/archive"]);
+  const nowhere = await call("infino_sql", { query: PLAIN, database: "nowhere", table: "docs" });
+  assert.match(nowhere.text, /database nowhere is not registered for this account/);
+});
+
+test("`table` is offered on infino_sql only where `database` is, and where a statement's rows are checked", async () => {
+  for (const [why, env] of [
+    ["the database scope", { INFINO_MCP_SCOPE: "database" }],
+    ["the table scope", { INFINO_MCP_SCOPE: "table", INFINO_MCP_TABLE: "docs" }],
+    ["the card and the check offered as tools", API_TOOLS],
+  ]) {
+    const { client } = await serve(ON, env);
+    const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");
+    assert.ok(!("table" in sql.inputSchema.properties), why);
+  }
+  const { client, call } = await serve(OFF);
+  const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");
+  assert.ok(!("table" in sql.inputSchema.properties), "an account without the features");
+  // One sent anyway there is dropped with the rest the schema does not name.
+  const sent = await call("infino_sql", { query: SEARCH, table: "docs" });
+  assert.ok(sent.ok, sent.text);
+  assert.deepEqual(sent.routes, ["query_sql/catalog"]);
 });

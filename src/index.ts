@@ -34,8 +34,12 @@
 // INFINO_MCP_SCOPE is the other: `database` holds an Infino Cloud connection
 // to the database it was pointed at, whatever else the key could see.
 // INFINO_MCP_TABLE names the one table such a connection is for: the Infino
-// Cloud tools read it when a call names none, and their descriptions are
-// written from its columns. The `table` scope holds the session to it.
+// Cloud tools read it when a call names none, and their descriptions and the
+// server's instructions are written from its columns. It applies to a local
+// catalog too, where infino_find and infino_read then run over the binding
+// (local.ts). The `table` scope holds the session to it.
+// INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
+// are otherwise not registered.
 //
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
@@ -49,6 +53,7 @@ import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
 import { embedderInfo } from "./embedding.js";
 import { errText as translate } from "./guards.js";
+import { LocalTables } from "./local.js";
 import { DataPlane } from "./platform/data.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
@@ -67,7 +72,12 @@ import { registerPageTools } from "./tools/pages.js";
 import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
-import { describeFixedTable, fixedTableInstruction } from "./tools/table-text.js";
+import {
+  describeFixedTable,
+  fixedTableInstructions,
+  localDatabaseTables,
+  readDatabaseTables,
+} from "./tools/table-text.js";
 
 /** The budgets of one request by the tools that read rows over the service's
  * REST routes. An MCP client commonly gives a tool call a minute, so a
@@ -78,7 +88,8 @@ import { describeFixedTable, fixedTableInstruction } from "./tools/table-text.js
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, table, connectOptions } = readConfig();
+const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, apiTools, scope, table, connectOptions } =
+  readConfig();
 
 let db: Db;
 try {
@@ -146,29 +157,81 @@ if (endpoint && apiKey && agentTools) {
   });
 }
 
-// The fixed table (INFINO_MCP_TABLE) is read by the tools those accounts
-// get, so it means something only there. Its shape and card are read here,
-// once and within a budget, for the tool descriptions (tools/table-text.ts);
-// a table not described in time is still the default, under the general text.
-if (table !== undefined && !ctx.data) {
+// infino_table_card and infino_validate (INFINO_MCP_API_TOOLS) are routes of
+// the same accounts, so the setting means something only there.
+if (apiTools && !ctx.data) {
+  console.error(
+    "INFINO_MCP_API_TOOLS is ignored: infino_table_card and infino_validate take an Infino Cloud " +
+      "connection whose account has the agent tools on.",
+  );
+} else if (apiTools) ctx.apiTools = true;
+
+// A local catalog (a path or a bucket) set to a table (INFINO_MCP_TABLE) has
+// its tables read by their shape too, from the engine's own schema
+// (local.ts): infino_find and infino_read then run over them. With no table
+// named, a local catalog is served as it always was. The in-process catalog
+// (memory://) is not one of them: it starts empty on every run, so there is
+// no table of it to set the server to.
+if (!isHosted && !/^memory:/i.test(uri) && table !== undefined) ctx.local = new LocalTables(db);
+
+// The fixed table (INFINO_MCP_TABLE) is read by the tools that read a table
+// by its shape, so it means something where those are: an Infino Cloud
+// account with the features on, or a local catalog. Its shape and card are
+// read here, once and within a budget, for the tool descriptions
+// (tools/table-text.ts); a table not described in time is still the default,
+// under the general text. In the same window the connected database's other
+// tables are asked about: whether any has pages decides whether infino_page
+// is offered, in every scope, and with a fixed table outside the `table`
+// scope their columns go into the infino_sql description.
+if (table !== undefined && !ctx.data && !ctx.local) {
   // The `table` scope cannot be kept on a connection with no fixed table,
   // and serving without it would offer every table to someone meant to have
   // one: the server stops, as it does for a scope it does not know.
   if (scope === "table") {
     console.error(
       `INFINO_MCP_SCOPE=table holds the server to ${table}, which takes an Infino Cloud connection whose ` +
-        "account has the agent tools on, and this is not one (or the service could not be asked). " +
-        "The server did not start.",
+        "account has the agent tools on, or a local catalog on a path or in a bucket, and this is neither " +
+        "(or the service could not be asked). The server did not start.",
     );
     process.exit(1);
   }
   console.error(
-    `INFINO_MCP_TABLE=${table} is ignored: a fixed table applies only to an Infino Cloud connection ` +
-      "whose account has the agent tools on.",
+    `INFINO_MCP_TABLE=${table} is ignored: a fixed table applies to an Infino Cloud connection whose ` +
+      "account has the agent tools on, or to a local catalog on a path or in a bucket.",
   );
-} else if (table !== undefined && ctx.data) {
+} else if (ctx.local && table !== undefined) {
   ctx.table = table;
-  ctx.described = await describeFixedTable(ctx.data, table, agentErrFor(isHosted));
+  try {
+    // No card and no service: the schema describes the table, and this
+    // server's embedder embeds a query for its vector column.
+    ctx.described = { shape: ctx.local.shape(table), serviceEmbeds: false, local: true };
+    if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table);
+  } catch (err) {
+    console.error(
+      `INFINO_MCP_TABLE: ${table} could not be described (${translate(err, { hosted: false })}); the tool ` +
+        `descriptions stay the general ones, and the tools still read ${table} by default.`,
+    );
+  }
+} else if (ctx.data) {
+  const why = agentErrFor(isHosted);
+  if (table !== undefined) ctx.table = table;
+  const describing = table === undefined ? undefined : describeFixedTable(ctx.data, table, why);
+  const [described, beside] = await Promise.all([
+    describing,
+    // The tables beside the fixed one are listed outside the `table` scope.
+    readDatabaseTables(
+      ctx.data,
+      table,
+      scope === "table" ? Promise.resolve(false) : (describing ?? Promise.resolve(false)),
+      why,
+    ),
+  ]);
+  ctx.described = described;
+  ctx.tables = {
+    pages: described?.shape.pages === true || (beside?.pages ?? false),
+    others: beside?.others ?? [],
+    otherCount: beside?.otherCount ?? 0,
+  };
 }
 
 // The table the session is held to (INFINO_MCP_SCOPE=table), if it is. The
@@ -182,18 +245,31 @@ const server = new McpServer(
   { name: "infino", version },
   {
     instructions:
-      "Infino is an embedded retrieval engine for data on object storage: full-text (BM25), vector, " +
-      "hybrid, and SQL search over one copy of the data, in-process, with no separate server or managed " +
-      "service. Tables are stored as valid Parquet; DuckDB or pyarrow can read the same files. These tools " +
-      "retrieve from a connected catalog of tables.\n\n" +
-      "Pick a tool by the question shape:\n" +
-      "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n" +
-      "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
-      "'filter' restricts the ranking to rows matching a keyword predicate first.\n" +
-      "- infino_hybrid_search — a query carrying both specific terms and an intent (fuses keyword + semantic in one pass).\n" +
-      "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
-      "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
-      "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n" +
+      // With a fixed table that startup described, the opening and the
+      // routing are that table's own (tools/table-text.ts), each line for a
+      // tool registered below; without one, the general text.
+      (ctx.described
+        ? fixedTableInstructions(ctx.described, {
+            held: held !== undefined,
+            otherTables: ctx.tables?.otherCount ?? 0,
+            describeColumns: agentApi !== null && agentTools,
+            joinKeys: agentApi !== null && agentTools && held === undefined,
+            apiTools: ctx.apiTools === true,
+            account: reachesAccount(ctx),
+            hydrate: ctx.data !== undefined && !readOnly,
+          }) + "\n\n"
+        : "Infino is an embedded retrieval engine for data on object storage: full-text (BM25), vector, " +
+          "hybrid, and SQL search over one copy of the data, in-process, with no separate server or managed " +
+          "service. Tables are stored as valid Parquet; DuckDB or pyarrow can read the same files. These tools " +
+          "retrieve from a connected catalog of tables.\n\n" +
+          "Pick a tool by the question shape:\n" +
+          "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n" +
+          "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
+          "'filter' restricts the ranking to rows matching a keyword predicate first.\n" +
+          "- infino_hybrid_search — a query carrying both specific terms and an intent (fuses keyword + semantic in one pass).\n" +
+          "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
+          "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
+          "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly
         ? "This server is read-only: it offers no tool that creates, changes, loads or deletes data, and " +
@@ -206,8 +282,7 @@ const server = new McpServer(
           "by key predicate then add again; before any delete, check the predicate with infino_count or infino_sql. " +
           "Every write is one commit and is durable when the tool returns. For a whole corpus use the infino CLI " +
           "(infino ingest) or an SDK, not this server. There is no server-side write gate: the API key's " +
-          "capabilities decide what a hosted connection may do, and you are responsible for what you change.") +
-      (ctx.described ? fixedTableInstruction(ctx.described, held !== undefined) : ""),
+          "capabilities decide what a hosted connection may do, and you are responsible for what you change."),
   },
 );
 
@@ -240,8 +315,10 @@ if (ctx.data) {
   if (reachesAccount(ctx)) registerDatabaseTools(server, ctx);
   if (!readOnly) registerHydrateTools(server, ctx);
   registerPageTools(server, ctx, webFetchTool);
-  registerPlatformTools(server, ctx);
 }
+// infino_find and infino_read, over the service or a local catalog, and
+// beside them, when asked for, infino_table_card and infino_validate.
+registerPlatformTools(server, ctx);
 
 // --- transport -------------------------------------------------------------
 // stdio for desktop/CLI clients (Claude Desktop/Code, Cursor). Logs go to

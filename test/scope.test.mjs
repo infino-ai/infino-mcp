@@ -113,6 +113,8 @@ test("with the database scope no tool takes `database` and the account's databas
   for (const tool of heldTools) {
     const rest = { ...wideTools.find((t) => t.name === tool.name).inputSchema.properties };
     delete rest.database;
+    // infino_sql's `table` names the table of another database, so it goes with `database`.
+    if (tool.name === "infino_sql") delete rest.table;
     assert.deepEqual(tool.inputSchema.properties ?? {}, rest, tool.name);
   }
   assert.equal(held.client.getInstructions(), wide.client.getInstructions());
@@ -149,8 +151,11 @@ test("a database sent anyway reaches only the connected database", async () => {
   assert.ok(keys.ok, keys.text);
   assert.deepEqual(keys.databases, ["catalog"]);
 
-  const card = await call("infino_table_card", { table: "docs", ...other });
+  // infino_table_card is offered only when asked for (INFINO_MCP_API_TOOLS).
+  const cards = await serve({ INFINO_MCP_SCOPE: "database", INFINO_MCP_API_TOOLS: "1" });
+  const card = await cards.call("infino_table_card", { table: "docs", ...other });
   assert.deepEqual(card.databases, ["catalog"]);
+  assert.ok(!cards.svc.seen.some((r) => r.route === "databases" || r.database === "archive"));
 
   // The tool that lists the account is not there to call.
   const listed = svc.seen.length;

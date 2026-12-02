@@ -58,7 +58,7 @@ const SERVICE_EMBEDS_NOTE =
   "model that filled the table, not by this server.";
 
 /** What the three ranked searches say of `queries`, in their descriptions
- * and on the argument. */
+ * and on the argument, on every kind of connection. */
 const SEVERAL_SEARCHES = " Several searches at once: pass `queries`.";
 const SEARCH_QUERIES_PARAM =
   "Several queries in one call, run at the same time over the one table and sharing the other arguments; " +
@@ -87,10 +87,6 @@ export function registerSearchTools(
   const { READ_ONLY } = annotations(hosted);
   const errText = errTextFor(hosted);
   const agentErr = agentErrFor(hosted);
-  // The three ranked searches take several queries in one call (`queries`)
-  // on an account with the agent tools on.
-  const several = agent !== null;
-
   // Each table's shape as the service describes it (its full-text column,
   // the vector column the service fills), read on the first search that
   // needs it. The read asks the service, once, whether it embeds a query
@@ -223,11 +219,11 @@ export function registerSearchTools(
         "whose keyword column matches a predicate first (a pushdown pre-filter, e.g. semantic search only within rows " +
         "tagged 'billing'). For exact terms use infino_keyword_search; when the query has both literal terms and an " +
         "intent use infino_hybrid_search." +
-        (several ? SEVERAL_SEARCHES : "") +
+        SEVERAL_SEARCHES +
         (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
         table: z.string().describe("Table to search."),
-        ...queryArgs(several, "Query text; embedded and matched by vector similarity.", SEARCH_QUERIES_PARAM),
+        ...queryArgs("Query text; embedded and matched by vector similarity.", SEARCH_QUERIES_PARAM),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results."),
         column: z.string().optional().describe("Text column to return with each hit; inferred if omitted."),
         vectorColumn: z.string().optional().describe("Vector column to search; inferred if omitted."),
@@ -300,10 +296,10 @@ export function registerSearchTools(
         "('columns'; the full text column by default). Matches exact tokens, not synonyms or paraphrases. " +
         "Prefer this over SQL LIKE for known literal terms. For meaning-based search use infino_semantic_search; for " +
         "both at once use infino_hybrid_search." +
-        (several ? SEVERAL_SEARCHES : ""),
+        SEVERAL_SEARCHES,
       inputSchema: {
         table: z.string().describe("Table to search."),
-        ...queryArgs(several, "Query terms, matched as literal tokens.", SEARCH_QUERIES_PARAM),
+        ...queryArgs("Query terms, matched as literal tokens.", SEARCH_QUERIES_PARAM),
         k: z.number().int().positive().max(100).default(10).describe("Maximum results to return."),
         column: z
           .string()
@@ -359,7 +355,7 @@ export function registerSearchTools(
             "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
             "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
             "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only).") +
-        (several ? SEVERAL_SEARCHES : "") +
+        SEVERAL_SEARCHES +
         (agent
           ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
             "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
@@ -380,7 +376,6 @@ export function registerSearchTools(
       inputSchema: {
         ...tableArg(ctx, z.string().describe("Table to search.")),
         ...queryArgs(
-          several,
           "Query text; matched as keyword terms AND embedded for vector similarity.",
           SEARCH_QUERIES_PARAM,
         ),

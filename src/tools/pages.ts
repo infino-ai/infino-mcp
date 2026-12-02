@@ -3,8 +3,9 @@
 //
 // Two reads Infino Cloud makes on the caller's behalf, for accounts with the
 // agent tools on: a row's page as its scanned image (page), for the tables
-// whose card says they have pages, and a web page's text (web_fetch), which
-// is offered only when asked for.
+// whose card says they have pages and offered only where some table has
+// them, and a web page's text (web_fetch), which is offered only when asked
+// for.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -35,50 +36,54 @@ export function registerPageTools(server: McpServer, ctx: ToolContext, webFetch:
 
   // The text a row holds is a parse of its page; what the parse loses (a
   // chart's shading, a misread figure) is still on the page, and the service
-  // hands back its scanned image.
-  server.registerTool(
-    "infino_page",
-    {
-      title: "A row's page as it was printed",
-      annotations: READ_ONLY,
-      _meta: { "anthropic/maxResultSizeChars": PAGE_RESULT_MAX_CHARS },
-      description:
-        "The page a row came from, as its scanned image: pass the row's table, `document` and `page`. Use it " +
-        "when the row's text cannot settle the question - a chart or a shading the text only describes " +
-        "('[figure: ...]'), a figure that looks misread (digits that do not add up to the printed total), " +
-        "columns the text has run together. The image is the page as printed: read the figures off it. Only " +
-        "a table whose rows were parsed from scanned documents has pages; for any other table the call says so." +
-        (described ? fixedTableLacks(described, "pages") : ""),
-      inputSchema: {
-        ...tableArg(ctx, z.string().min(1).describe("The table the row is in.")),
-        document: z.string().min(1).describe("The row's `document`, as the table holds it."),
-        page: z.number().int().min(1).describe("The row's `page`, counted from 1."),
+  // hands back its scanned image. Offered only where startup heard the
+  // service say some table of the connected database has pages
+  // (`ctx.tables`): everywhere else the tool could only answer that there
+  // are none.
+  if (ctx.tables?.pages)
+    server.registerTool(
+      "infino_page",
+      {
+        title: "A row's page as it was printed",
+        annotations: READ_ONLY,
+        _meta: { "anthropic/maxResultSizeChars": PAGE_RESULT_MAX_CHARS },
+        description:
+          "The page a row came from, as its scanned image: pass the row's table, `document` and `page`. Use it " +
+          "when the row's text cannot settle the question - a chart or a shading the text only describes " +
+          "('[figure: ...]'), a figure that looks misread (digits that do not add up to the printed total), " +
+          "columns the text has run together. The image is the page as printed: read the figures off it. Only " +
+          "a table whose rows were parsed from scanned documents has pages; for any other table the call says so." +
+          (described ? fixedTableLacks(described, "pages") : ""),
+        inputSchema: {
+          ...tableArg(ctx, z.string().min(1).describe("The table the row is in.")),
+          document: z.string().min(1).describe("The row's `document`, as the table holds it."),
+          page: z.number().int().min(1).describe("The row's `page`, counted from 1."),
+        },
       },
-    },
-    async ({ table: named, document, page }) => {
-      const table = pick(named);
-      try {
-        if (!(await shapeOf(table)).pages) {
-          return fail(
-            `page failed: ${table} has no pages: Infino Cloud holds no scanned documents for it, so a row ` +
-              "of it has no page image; read the row's text with infino_sql",
-          );
+      async ({ table: named, document, page }) => {
+        const table = pick(named);
+        try {
+          if (!(await shapeOf(table)).pages) {
+            return fail(
+              `page failed: ${table} has no pages: Infino Cloud holds no scanned documents for it, so a row ` +
+                "of it has no page image; read the row's text with infino_sql",
+            );
+          }
+          const image = await platform.page(table, document, page);
+          return {
+            content: [
+              { type: "image" as const, data: String(image.data), mimeType: String(image.media_type) },
+              {
+                type: "text" as const,
+                text: `${document}, page ${page} (${image.width} x ${image.height} px)`,
+              },
+            ],
+          };
+        } catch (err) {
+          return fail(`page failed: ${agentErr(err)}`);
         }
-        const image = await platform.page(table, document, page);
-        return {
-          content: [
-            { type: "image" as const, data: String(image.data), mimeType: String(image.media_type) },
-            {
-              type: "text" as const,
-              text: `${document}, page ${page} (${image.width} x ${image.height} px)`,
-            },
-          ],
-        };
-      } catch (err) {
-        return fail(`page failed: ${agentErr(err)}`);
-      }
-    },
-  );
+      },
+    );
 
   // A web page, read by the service: nothing is fetched from this machine,
   // and the service refuses any address not on the public internet. It lets

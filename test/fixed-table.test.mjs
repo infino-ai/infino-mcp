@@ -17,7 +17,16 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { TABLE_STARTUP_BUDGET_MS } from "../dist/tools/table-text.js";
+import { tableShapeFrom } from "../dist/platform/table-shape.js";
+import {
+  OTHER_COLUMNS_LISTED,
+  OTHER_TABLES_LISTED,
+  TABLES_READ_MAX,
+  TABLE_STARTUP_BUDGET_MS,
+  fixedTableInstructions,
+  otherTablesNote,
+  readDatabaseTables,
+} from "../dist/tools/table-text.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -26,12 +35,13 @@ const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "inde
 const CLOUD_TOOLS = [
   "infino_find",
   "infino_read",
-  "infino_table_card",
-  "infino_validate",
   "infino_describe_columns",
   "infino_page",
   "infino_hybrid_search",
 ];
+/** The two more of them offered when asked for (INFINO_MCP_API_TOOLS). */
+const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
+const CARD_TOOLS = ["infino_table_card", "infino_validate"];
 /** The tools the binding runs: their `table` stays required. */
 const BINDING_TOOLS = [
   "infino_describe_table",
@@ -89,7 +99,19 @@ const ACCOUNTS = [
   { name: "account_id", type: "i64" },
   { name: "kind", type: "utf8" },
 ];
-const SCHEMAS = { conversations: CONVERSATIONS, tickets: TICKETS, accounts: ACCOUNTS };
+/** Rows parsed from scanned documents: the one table whose card says `pages`,
+ * so infino_page is offered on this database. */
+const SCANS = [
+  { name: "document", type: "utf8" },
+  { name: "page", type: "i32" },
+  { name: "text", type: "large_utf8" },
+];
+const SCANS_CARD = { table: "scans", rows: 2, schema: [{ name: "text", index: "fts", count: 2 }] };
+const SCHEMAS = { conversations: CONVERSATIONS, tickets: TICKETS, accounts: ACCOUNTS, scans: SCANS };
+
+/** What a statement selecting `AS wide` is answered with: three rows whose
+ * text passes the size budget of a read. */
+const WIDE_ROWS = ["a", "b", "c"].map((id) => ({ id, wide: id.repeat(13_000) }));
 
 /** The table a statement's search function names, else its first FROM. */
 const tableIn = (query) =>
@@ -127,6 +149,18 @@ async function standIn({ features = { agent_apis: true }, schemaDelayMs = 0, sch
               : send(404, { error: `table ${table} not found` });
         return schemaDelayMs > 0 ? setTimeout(answer, schemaDelayMs) : answer();
       }
+      if (route === "table_card" && table === "scans") {
+        return send(200, { card: SCANS_CARD, pages: true });
+      }
+      if (route === "table_card" && url.searchParams.get("tables") !== null) {
+        // Several tables' cards, rendered for a question.
+        return send(200, {
+          cards: JSON.stringify([{ table: "tickets" }]),
+          shown: ["tickets"],
+          listed: url.searchParams.get("tables").split(","),
+          note: `ranked for the question: ${url.searchParams.get("question")}`,
+        });
+      }
       if (route === "table_card") {
         return table === "conversations"
           ? send(200, { card: CONVERSATIONS_CARD })
@@ -146,7 +180,9 @@ async function standIn({ features = { agent_apis: true }, schemaDelayMs = 0, sch
       if (route === "query_sql") {
         const rows = body.query.includes("token_match(")
           ? [{ __infino_total: 1, _id: 7, body: `held in ${table}` }]
-          : [{ served: table }];
+          : / AS wide /.test(body.query)
+            ? WIDE_ROWS
+            : [{ served: table }];
         return send(200, body.validate || body.rerank ? { rows, validation: { valid: true } } : rows);
       }
       send(404, { error: `no route ${req.url}` });
@@ -211,14 +247,6 @@ test("with a fixed table the Infino Cloud tools take no `table` and read the fix
     found.asked.map((r) => r.route),
     ["query_sql"],
   );
-
-  const card = await call("infino_table_card", {});
-  assert.ok(card.ok, card.text);
-  assert.equal(JSON.parse(card.text).table, "conversations");
-
-  const checked = await call("infino_validate", { question: "any refunds?", statement: "s", rows: [] });
-  assert.ok(checked.ok, checked.text);
-  assert.equal(checked.asked.at(-1).body.table_name, "conversations");
 
   const columns = await call("infino_describe_columns", { pattern: "*" });
   assert.ok(columns.ok, columns.text);
@@ -312,12 +340,39 @@ test("the descriptions of sql, find and hybrid search are written from the fixed
       assert.match(tool.description, / conversations, the table this server is set to, /, name);
     } else assert.equal(tool.description, description(plain, name), name);
   }
-  assert.equal(
-    fixed.instructions,
-    plain.instructions +
-      " This server is set to the conversations table: the Infino Cloud tools read it when a call names " +
-      "no table, and the infino_sql description gives its columns.",
+  // The instructions are the table's own routing guide, in place of the
+  // general opening and routing; the paragraph on writing follows unchanged.
+  const guide = fixed.instructions;
+  assert.match(
+    guide,
+    /^Infino is serving the conversations table, one row per record, and the 3 other tables of its database, named in the infino_sql description\./,
   );
+  assert.match(
+    guide,
+    / Which tool for which question:\n- infino_find - every row whose body holds every word/,
+  );
+  assert.match(guide, /\n- infino_hybrid_search - which rows are about X: .* over body\.\n/);
+  assert.match(guide, /\n- infino_sql - one statement you already know: .* a lookup by conversation_id, /);
+  assert.match(guide, /\n- infino_describe_columns - .*the cards of the tables the question needs\.\n/);
+  assert.match(
+    guide,
+    /\n- infino_join_keys - .*Call it before any infino_sql statement that involves more than one table/,
+  );
+  assert.match(guide, /\n- infino_list_databases - /);
+  assert.match(guide, /\n- infino_hydrate - .*Only when asked\.\n/);
+  assert.match(guide, /Cite a row as a markdown link to its url, with its title as the text/);
+  assert.match(guide, /SELECT \* FROM conversations WHERE conversation_id = '\.\.\.'/);
+  assert.match(
+    guide,
+    /A question that asks how many .* Reading figures from documents: .* Compute every figure/,
+  );
+  // conversations holds no documents, so no line sends a reader to infino_read.
+  assert.doesNotMatch(guide, /infino_read|infino_table_card|infino_validate|held to/);
+  const writing = plain.instructions.slice(plain.instructions.indexOf("Writing data, in order"));
+  assert.ok(guide.endsWith(`\n\n${writing}`), "the paragraph on writing does not close the instructions");
+  assert.doesNotMatch(guide, /Pick a tool by the question shape/);
+  // Every tool the instructions name is one the client is offered.
+  for (const [name] of guide.matchAll(/\binfino_[a-z_]+\b/g)) assert.ok(fixed.tools.has(name), name);
   // The card was asked for once, laid out within the card budget.
   const cards = fixed.svc.seen.filter((r) => r.route === "table_card" && r.query.whole !== undefined);
   assert.deepEqual(
@@ -373,8 +428,8 @@ async function assertGeneral(served, plain) {
 }
 
 test("a table that cannot be read leaves the general descriptions, and the server still serves", async () => {
-  const plain = await serve();
-  const served = await serve(FIXED, { schemaStatus: 500 });
+  const plain = await serve(API_TOOLS);
+  const served = await serve({ ...FIXED, ...API_TOOLS }, { schemaStatus: 500 });
   await assertGeneral(served, plain);
   const said = served.log.stderr.split("\n").filter((line) => line.startsWith("INFINO_MCP_TABLE"));
   assert.equal(said.length, 1, served.log.stderr);
@@ -462,7 +517,7 @@ test("in the table scope no tool takes `table`, and the tools that span tables a
 });
 
 test("in the table scope a `table` sent anyway is ignored by the Infino Cloud tools", async () => {
-  const { call } = await serve(HELD);
+  const { call } = await serve({ ...HELD, ...API_TOOLS });
   const other = { table: "tickets" };
 
   const found = await call("infino_find", { query: "refund", ...other });
@@ -608,7 +663,11 @@ test("the table scope without a fixed table, or where one cannot apply, stops th
 });
 
 test("read-only, the table scope and a fixed table together: one table, reads only", async () => {
-  const { call, tools, instructions, log } = await serve({ ...HELD, INFINO_MCP_READ_ONLY: "1" });
+  const { call, tools, instructions, log } = await serve({
+    ...HELD,
+    ...API_TOOLS,
+    INFINO_MCP_READ_ONLY: "1",
+  });
   assert.deepEqual(
     [...tools.keys()],
     [
@@ -652,4 +711,379 @@ test("read-only, the table scope and a fixed table together: one table, reads on
   const found = await call("infino_find", { query: "refund" });
   assert.ok(found.ok, found.text);
   assert.deepEqual(found.tables, ["conversations"]);
+});
+
+// --- the size budget, on by default -------------------------------------------------
+
+const WIDE = "SELECT conversation_id, body AS wide FROM bm25_search('conversations', 'body', 'refund', 300)";
+
+test("with a fixed table a read is held to the size budget unless the call says budget: false", async () => {
+  const plain = await serve();
+  const fixed = await serve(FIXED);
+  // Without the setting nothing is cut unless the call asks.
+  const whole = JSON.parse((await plain.call("infino_sql", { query: WIDE })).text);
+  assert.ok(!("hint" in whole));
+  assert.deepEqual(
+    whole.rows.map((r) => r.wide.length),
+    [13_000, 13_000, 13_000],
+  );
+  assert.match(
+    plain.tools.get("infino_sql").inputSchema.properties.budget.description,
+    /Absent or false, rows and `validation` come back whole, as the service sent them\.$/,
+  );
+
+  // With it, the same statement is cut as `budget: true` cuts it.
+  const held = JSON.parse((await fixed.call("infino_sql", { query: WIDE })).text);
+  assert.match(held.hint, /./);
+  assert.equal(held.rows.length, 3, "every row is kept");
+  assert.ok(held.rows[0].wide.length < 13_000, "a long cell is cut");
+  assert.deepEqual(held, {
+    ...JSON.parse((await plain.call("infino_sql", { query: WIDE, budget: true })).text),
+    took_ms: held.took_ms,
+  });
+  assert.deepEqual(
+    JSON.parse((await fixed.call("infino_sql", { query: WIDE, budget: true })).text).rows,
+    held.rows,
+  );
+  // And `budget: false` returns the rows as the service sent them.
+  const asked = JSON.parse((await fixed.call("infino_sql", { query: WIDE, budget: false })).text);
+  assert.ok(!("hint" in asked));
+  assert.deepEqual(asked.rows, whole.rows);
+
+  const sql = fixed.tools.get("infino_sql");
+  assert.match(
+    sql.inputSchema.properties.budget.description,
+    /This server is set to the conversations table, so a read is held to the budget when this is absent too; false returns rows and `validation` whole/,
+  );
+  assert.match(
+    sql.description,
+    /`budget`, which is on here unless a call passes `budget: false`, keeps every row/,
+  );
+  assert.doesNotMatch(sql.description, /without them nothing changes/);
+  assert.match(
+    plain.tools.get("infino_sql").description,
+    /and without them nothing changes: `budget: true` keeps/,
+  );
+
+  // A table startup could not describe leaves the budget off, as the descriptions are left general.
+  const undescribed = await serve(FIXED, { schemaStatus: 500 });
+  const untouched = JSON.parse((await undescribed.call("infino_sql", { query: WIDE })).text);
+  assert.ok(!("hint" in untouched));
+});
+
+// --- the card and the check as tools -------------------------------------------------
+
+test("with INFINO_MCP_API_TOOLS the card and the check are tools, and infino_sql carries neither", async () => {
+  const off = await serve(FIXED);
+  const on = await serve({ ...FIXED, ...API_TOOLS });
+  for (const name of CARD_TOOLS) {
+    assert.ok(!off.tools.has(name), `${name} offered without the setting`);
+    const { properties, required = [] } = on.tools.get(name).inputSchema;
+    assert.ok(!required.includes("table"), `${name} requires table`);
+    assert.match(properties.table.description, /Absent, conversations, the table this server is set to\./);
+  }
+  assert.deepEqual([...on.tools.keys()].slice(-4), ["infino_find", "infino_read", ...CARD_TOOLS]);
+  assert.deepEqual(
+    [...off.tools.keys()],
+    [...on.tools.keys()].filter((name) => !CARD_TOOLS.includes(name)),
+  );
+
+  const card = await on.call("infino_table_card", {});
+  assert.ok(card.ok, card.text);
+  assert.equal(JSON.parse(card.text).table, "conversations");
+  const checked = await on.call("infino_validate", { question: "any refunds?", statement: "s", rows: [] });
+  assert.ok(checked.ok, checked.text);
+  assert.equal(checked.asked.at(-1).body.table_name, "conversations");
+
+  // The description folds in no card and says where the card and the check are.
+  const [was, is] = [description(off, "infino_sql"), description(on, "infino_sql")];
+  assert.ok(was.endsWith(JSON.stringify(CONVERSATIONS_CARD)));
+  assert.ok(!is.includes(JSON.stringify(CONVERSATIONS_CARD)));
+  assert.match(
+    is,
+    /The result is the rows alone: read a table's measured shape with infino_table_card before your first statement over it, and check a result against the question with infino_validate\.$/,
+  );
+  assert.match(was, /has its rows checked against `question`/);
+  assert.doesNotMatch(is, /has its rows checked against `question`|measured shape, computed from it/);
+  assert.match(
+    on.tools.get("infino_sql").inputSchema.properties.question.description,
+    /Used only by the service's grader/,
+  );
+  assert.match(
+    off.tools.get("infino_sql").inputSchema.properties.question.description,
+    /Used only to check the rows against it/,
+  );
+  // The card was not read for the description either way but once, by startup.
+  assert.match(on.instructions, /\n- infino_table_card - .*\n- infino_validate - /);
+  assert.doesNotMatch(off.instructions, /infino_table_card|infino_validate/);
+
+  // A statement that searches text is sent with no check, only the order for its question.
+  const query = "SELECT conversation_id FROM bm25_search('conversations', 'body', 'refund', 10)";
+  const question = "who asked for a refund?";
+  const [checkedRows, rowsAlone] = [
+    await off.call("infino_sql", { query, question }),
+    await on.call("infino_sql", { query, question }),
+  ];
+  assert.ok(rowsAlone.ok, rowsAlone.text);
+  assert.deepEqual(checkedRows.asked.at(-1).body.validate, {
+    table_name: "conversations",
+    field_name: "body",
+    question,
+  });
+  assert.ok("validation" in JSON.parse(checkedRows.text));
+  assert.deepEqual(rowsAlone.asked.at(-1).body, { query, rerank: { question } });
+  assert.ok(!("validation" in JSON.parse(rowsAlone.text)));
+});
+
+// --- the tables beside the fixed one -------------------------------------------------
+
+test("the infino_sql description lists the columns of the other tables, without their cards", async () => {
+  const fixed = await serve(FIXED);
+  const sql = description(fixed, "infino_sql");
+  assert.match(
+    sql,
+    /Also in this database, and joinable with conversations in one statement: tickets\(ticket_id utf8, body large_utf8\); accounts\(account_id i64, kind utf8\); scans\(document utf8, page i32, text large_utf8\)\. Their columns are listed without statistics: infino_describe_columns with your question and no table returns the cards/,
+  );
+  assert.match(
+    sql,
+    /one that touches two is one JOIN on the predicate infino_join_keys returns, never one query per table\./,
+  );
+  // No card but the fixed table's own: the others' were asked for at the measured tier, for their pages alone.
+  assert.ok(!sql.includes(JSON.stringify(SCANS_CARD)));
+  const startup = fixed.svc.seen.filter((r) => r.table !== "conversations");
+  assert.deepEqual(startup.map((r) => `${r.route} ${r.table ?? ""}`.trim()).sort(), [
+    "account/features",
+    "list_tables",
+    "schema accounts",
+    "schema scans",
+    "schema tickets",
+    "table_card accounts",
+    "table_card scans",
+    "table_card tickets",
+  ]);
+  // The tools still read each table themselves: nothing startup read is kept for them.
+  const found = await fixed.call("infino_find", { table: "tickets", query: "refund" });
+  assert.deepEqual(
+    found.asked.map((r) => r.route),
+    ["schema", "table_card", "hydrate", "query_sql"],
+  );
+
+  // Not without the setting, and not in the table scope, which reaches one table.
+  assert.doesNotMatch(description(await serve(), "infino_sql"), /Also in this database/);
+  const held = await serve(HELD);
+  assert.doesNotMatch(description(held, "infino_sql"), /Also in this database|tickets|scans/);
+  assert.ok(!held.svc.seen.some((r) => r.route === "schema" && r.table !== "conversations"));
+});
+
+test("the other tables are capped, and a slow or failed read of them leaves them out with one line", async () => {
+  const shape = tableShapeFrom("events", [
+    { name: "id", type: "utf8" },
+    { name: "body", type: "large_utf8" },
+  ]);
+  const fixed = { shape, serviceEmbeds: false };
+  // Nothing read, nothing said.
+  assert.equal(otherTablesNote(fixed, undefined), "");
+  assert.equal(otherTablesNote(fixed, { pages: false, others: [], otherCount: 0 }), "");
+  // The tables past the cap are counted, and one whose schema could not be read is named alone.
+  const note = otherTablesNote(fixed, {
+    pages: false,
+    others: [
+      { table: "a", columns: "x utf8" },
+      { table: "b", columns: "" },
+    ],
+    otherCount: 5,
+  });
+  assert.match(note, /in one statement: a\(x utf8\); b; and 3 other tables infino_list_tables names\. /);
+
+  const many = Array.from({ length: TABLES_READ_MAX + 10 }, (_, i) => `t${i}`);
+  const wide = Array.from({ length: OTHER_COLUMNS_LISTED + 5 }, (_, i) => ({ name: `c${i}`, type: "utf8" }));
+  const asked = { cards: 0, schemas: 0 };
+  const service = (over = {}) => ({
+    database: "catalog",
+    quick: () => ({
+      listTables: async () => ["events", ...many],
+      tableCard: async (table) => {
+        asked.cards += 1;
+        return { card: {}, pages: table === "t3" };
+      },
+      schema: async () => {
+        asked.schemas += 1;
+        return wide;
+      },
+      ...over,
+    }),
+  });
+  const said = [];
+  const error = console.error;
+  console.error = (line) => said.push(line);
+  try {
+    const read = await readDatabaseTables(service(), "events", Promise.resolve(fixed), String);
+    assert.deepEqual(asked, { cards: TABLES_READ_MAX, schemas: OTHER_TABLES_LISTED });
+    assert.equal(read.pages, true);
+    assert.equal(read.otherCount, many.length);
+    assert.equal(read.others.length, OTHER_TABLES_LISTED);
+    assert.match(read.others[0].columns, /^c0 utf8, .*c39 utf8, and 5 more columns$/);
+    // With no fixed table described there is nothing to list them in: pages alone.
+    asked.schemas = 0;
+    const pagesOnly = await readDatabaseTables(service(), undefined, Promise.resolve(false), String);
+    assert.deepEqual(pagesOnly, { pages: true, others: [], otherCount: 0 });
+    assert.equal(asked.schemas, 0);
+    assert.deepEqual(said, []);
+
+    // Schemas that do not answer within the budget: the pages heard in time stand, no table is listed.
+    const slow = await readDatabaseTables(
+      service({ schema: () => new Promise(() => {}) }),
+      "events",
+      Promise.resolve(fixed),
+      String,
+      50,
+    );
+    assert.deepEqual(slow, { pages: true, others: [], otherCount: 0 });
+    // A listing that does not answer, or fails: nothing is known.
+    const stuck = await readDatabaseTables(
+      service({ listTables: () => new Promise(() => {}) }),
+      "events",
+      Promise.resolve(fixed),
+      String,
+      50,
+    );
+    assert.equal(stuck, undefined);
+    const failed = await readDatabaseTables(
+      service({ listTables: () => Promise.reject(new Error("the database is starting")) }),
+      "events",
+      Promise.resolve(fixed),
+      String,
+    );
+    assert.equal(failed, undefined);
+    assert.equal(said.length, 3, said.join("\n"));
+    assert.match(
+      said[0],
+      /were not read within 0\.05 s of startup; the infino_sql description lists no other table\./,
+    );
+    assert.match(said[1], /were not read within 0\.05 s of startup; none of them is known to have pages/);
+    assert.match(
+      said[2],
+      /could not be read \(Error: the database is starting\); none of them is known to have pages/,
+    );
+  } finally {
+    console.error = error;
+  }
+});
+
+// --- a question asked across the database --------------------------------------------
+
+test("with a fixed table, describe_columns with a question and no table asks across the database", async () => {
+  const { call, tools } = await serve(FIXED);
+  assert.match(
+    tools.get("infino_describe_columns").inputSchema.properties.table.description,
+    /With a `question` and no table, the question is asked across the database instead/,
+  );
+  const question = "which tickets were refunded?";
+  const across = await call("infino_describe_columns", { question });
+  assert.ok(across.ok, across.text);
+  // The database's tables are listed, then their cards asked for in one call.
+  assert.deepEqual(
+    across.asked.map((r) => [r.route, r.query]),
+    [
+      ["list_tables", {}],
+      ["table_card", { tables: "conversations,tickets,accounts,scans", question }],
+    ],
+  );
+  assert.deepEqual(JSON.parse(across.text), {
+    question,
+    cards: [{ table: "tickets" }],
+    note: `ranked for the question: ${question}`,
+  });
+
+  // A pattern with no table and no question reads the fixed table; a
+  // question beside it still goes across the database.
+  const own = await call("infino_describe_columns", { pattern: "*" });
+  assert.equal(JSON.parse(own.text).table, "conversations");
+  assert.equal(own.asked.at(-1).query.table, "conversations");
+  const both = await call("infino_describe_columns", { pattern: "b*", question });
+  assert.ok("cards" in JSON.parse(both.text));
+  // A table named beside the question is that table's columns.
+  const one = await call("infino_describe_columns", { table: "scans", question });
+  assert.equal(JSON.parse(one.text).table, "scans");
+  assert.deepEqual(one.asked.at(-1).query, { table: "scans", pattern: "*", question });
+
+  // In the table scope the question is about the one table.
+  const held = await serve(HELD);
+  const alone = await held.call("infino_describe_columns", { question });
+  assert.equal(JSON.parse(alone.text).table, "conversations");
+  assert.deepEqual(
+    alone.asked.map((r) => r.route),
+    ["table_card"],
+  );
+  assert.equal(alone.asked[0].query.tables, undefined);
+});
+
+// --- the instructions, by what is offered --------------------------------------------
+
+test("the instructions name the fixed table's own tools, and only tools the client is offered", async () => {
+  const named = (served) => [...served.instructions.matchAll(/\binfino_[a-z_]+\b/g)].map(([name]) => name);
+  const every = async (env) => {
+    const served = await serve(env);
+    for (const name of named(served)) assert.ok(served.tools.has(name), `${name} named and not offered`);
+    // The guide is plain prose: no long dash (U+2014) in it.
+    assert.ok(!served.instructions.split("\n\n")[0].includes(String.fromCharCode(0x2014)));
+    return served.instructions;
+  };
+
+  const held = await every(HELD);
+  assert.match(held, /^Infino is serving the conversations table, one row per record\. Which tool/);
+  assert.match(
+    held,
+    / This server is held to the conversations table: every tool reads it alone, and a call or statement that names another table is refused\.\n\n/,
+  );
+  assert.doesNotMatch(held, /infino_join_keys|infino_list_databases|other tables|the cards of the tables/);
+
+  const readOnly = await every({ ...FIXED, INFINO_MCP_READ_ONLY: "1" });
+  assert.doesNotMatch(readOnly, /infino_hydrate|Writing data/);
+  assert.match(readOnly, /\n\nThis server is read-only: /);
+
+  const database = await every({ ...FIXED, INFINO_MCP_SCOPE: "database" });
+  assert.doesNotMatch(database, /infino_list_databases|`database`/);
+  assert.match(database, /\n- infino_join_keys - /);
+
+  // No vector column: the ranked search is the keyword one. No full text: neither find nor a search.
+  const tickets = await every({ INFINO_MCP_TABLE: "tickets" });
+  assert.match(tickets, /\n- infino_keyword_search - .*over body \(pass table "tickets"\)/);
+  assert.doesNotMatch(tickets, /infino_hybrid_search/);
+  assert.match(tickets, /Cite no row by an id: its ticket_id or _id looks a row up/);
+  const accounts = await every({ INFINO_MCP_TABLE: "accounts" });
+  assert.match(
+    accounts,
+    /No column of accounts is full-text indexed, so there is no find or search over it and no search function/,
+  );
+  assert.doesNotMatch(accounts, /infino_find|infino_keyword_search|infino_hybrid_search/);
+  assert.match(accounts, /Rows come back with the columns their statement selected\./);
+
+  // A table of documents is told where a whole one is read; a table of passages what a row is.
+  const documents = tableShapeFrom(
+    "docs",
+    [
+      { name: "path", type: "utf8" },
+      { name: "chunk", type: "i32" },
+      { name: "content", type: "large_utf8" },
+    ],
+    null,
+    { state: "succeeded", request: { table: "docs", chunk: { column: "content" } } },
+  );
+  const guide = fixedTableInstructions(
+    { shape: documents, serviceEmbeds: false },
+    {
+      held: false,
+      otherTables: 0,
+      describeColumns: false,
+      joinKeys: true,
+      apiTools: false,
+      account: false,
+      hydrate: false,
+    },
+  );
+  assert.match(guide, /^Infino is serving the docs table, one row per passage of a record's content\. /);
+  assert.match(guide, /\n- infino_read - A whole document - every row sharing a path/);
+  // With no other table there is nothing to join, whatever is offered.
+  assert.doesNotMatch(guide, /infino_join_keys|infino_describe_columns|infino_hydrate|infino_list_databases/);
 });
