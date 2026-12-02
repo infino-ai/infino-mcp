@@ -149,8 +149,11 @@ test("a database sent anyway reaches only the connected database", async () => {
   assert.ok(keys.ok, keys.text);
   assert.deepEqual(keys.databases, ["catalog"]);
 
-  const card = await call("infino_table_card", { table: "docs", ...other });
+  // infino_table_card is offered only when asked for (INFINO_MCP_API_TOOLS).
+  const cards = await serve({ INFINO_MCP_SCOPE: "database", INFINO_MCP_API_TOOLS: "1" });
+  const card = await cards.call("infino_table_card", { table: "docs", ...other });
   assert.deepEqual(card.databases, ["catalog"]);
+  assert.ok(!cards.svc.seen.some((r) => r.route === "databases" || r.database === "archive"));
 
   // The tool that lists the account is not there to call.
   const listed = svc.seen.length;

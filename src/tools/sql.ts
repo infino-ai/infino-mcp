@@ -47,7 +47,7 @@ import {
   type AgentContext,
   type ToolContext,
 } from "./context.js";
-import { fixedSqlLead, foldedCard } from "./table-text.js";
+import { fixedSqlLead, foldedCard, otherTablesNote } from "./table-text.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
@@ -226,9 +226,13 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope, table, described }: ToolContext,
+  { db, hosted, data, readOnly, scope, table, described, apiTools, tables }: ToolContext,
   agent: AgentContext | null,
 ): void {
+  // Where infino_table_card and infino_validate are offered
+  // (INFINO_MCP_API_TOOLS), the card and the check are theirs to give: this
+  // tool folds in no card and asks for no check of its rows.
+  const cardsApart = data !== undefined && apiTools === true;
   // The table the session is held to in the `table` scope, if it is.
   const alone = heldTable({ table, scope });
   // `database` is offered, and said, only where the scope is the account.
@@ -238,8 +242,11 @@ export function registerSqlTool(
   const agentErr = agentErrFor(hosted);
   const agentApi = agent?.api ?? null;
   const agentTools = agent?.tools ?? false;
-  // Several statements in one call (`queries`), on an account with the agent tools on.
-  const several = agentApi !== null && agentTools;
+  // With a fixed table that startup described, a read is held to the size
+  // budget unless the call says `budget: false`: the session is over one
+  // table's rows, and a wide result of them is cut the same way every time.
+  // Only where `budget` is offered, an account with the agent tools on.
+  const budgetByDefault = agentApi !== null && agentTools && described !== undefined;
 
   let tablesListed: { at: number; names: string[] } | null = null;
   function knownTables(): string[] {
@@ -383,7 +390,7 @@ export function registerSqlTool(
     }
     const verdict = await joinGate(asked.code, names, (tables) => keysAmong(tables, other));
     if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
-    const searched = searchedTextColumn(asked.code);
+    const searched = cardsApart ? null : searchedTextColumn(asked.code);
     const order = question?.trim() || undefined;
     if (searched || order) {
       const t0 = performance.now();
@@ -430,7 +437,7 @@ export function registerSqlTool(
         // Opened with the fixed table's own columns and search functions
         // where startup read them, and closed with its card.
         (described
-          ? fixedSqlLead(described, alone !== undefined)
+          ? fixedSqlLead(described, alone !== undefined) + otherTablesNote(described, tables)
           : "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
             "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
             "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
@@ -442,8 +449,8 @@ export function registerSqlTool(
         (readOnly
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
-        (several ? " Several read statements at once: pass `queries`." : "") +
-        (agentApi
+        " Several read statements at once: pass `queries`." +
+        (agentApi && !cardsApart
           ? " On Infino Cloud a query that searches a text column has its rows checked against `question`: the " +
             "result's `validation` says whether they answer it, and what the column holds nowhere if not. A GROUP BY " +
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
@@ -459,10 +466,15 @@ export function registerSqlTool(
             " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
             "`over_pool` then says when rows past the grader's pool were left out. " +
-            (alone === undefined
-              ? "Two optional arguments change a read's result, and without them nothing changes: "
-              : "One optional argument changes a read's result, and without it nothing changes: ") +
-            "`budget: true` keeps every row but " +
+            (budgetByDefault
+              ? (alone === undefined
+                  ? "Two optional arguments change a read's result: "
+                  : "One optional argument changes a read's result: ") +
+                `\`budget\`, which is on here unless a call passes \`budget: false\`, keeps every row but `
+              : (alone === undefined
+                  ? "Two optional arguments change a read's result, and without them nothing changes: "
+                  : "One optional argument changes a read's result, and without it nothing changes: ") +
+                "`budget: true` keeps every row but ") +
             "cuts long text cells and, past a size budget, leaves rows their short cells only (`hint` says " +
             "so), and puts `file_lines` and `term_lines` on the rows of a ranking grouped by a column where " +
             "the service measured them" +
@@ -485,15 +497,21 @@ export function registerSqlTool(
           ? ""
           : ` This server is held to the ${alone} table: a statement that names another table of its ` +
             "database is refused.") +
-        (described ? foldedCard(described) : ""),
+        (cardsApart
+          ? " The result is the rows alone: read a table's measured shape with infino_table_card before " +
+            "your first statement over it, and check a result against the question with infino_validate."
+          : described
+            ? foldedCard(described)
+            : ""),
       inputSchema: {
         ...queryArgs(
-          several,
           "A single SQL statement. May use search TVFs and {{name}} vector placeholders.",
           "Several read statements in one call (each a SELECT, or a WITH that only selects), run at the same " +
             "time and sharing the other arguments; the result is then `results`, one statement's result per " +
             "statement in the same order, each under its `query`, a failed or refused one as its `error`. " +
-            "With `budget`, the statements share the one size budget. A statement that writes is refused " +
+            // `budget` is an argument only on an account with the agent tools on.
+            (agentApi && agentTools ? "With `budget`, the statements share the one size budget. " : "") +
+            "A statement that writes is refused " +
             "here: send it alone, as `query`. Use it in place of one call per statement. With it, `query` " +
             "is not read.",
         ),
@@ -511,11 +529,14 @@ export function registerSqlTool(
                 .string()
                 .optional()
                 .describe(
-                  "The question these rows are meant to answer, in the words it was asked. Used only to check the " +
-                    "rows against it; put nothing else here." +
-                    (agentTools
-                      ? " On this account the service's grader also orders a read's rows for it."
-                      : ""),
+                  cardsApart
+                    ? "The question these rows are meant to answer, in the words it was asked. Used only by the " +
+                        "service's grader, which orders a read's rows for it; put nothing else here."
+                    : "The question these rows are meant to answer, in the words it was asked. Used only to check the " +
+                        "rows against it; put nothing else here." +
+                        (agentTools
+                          ? " On this account the service's grader also orders a read's rows for it."
+                          : ""),
                 ),
             }
           : {}),
@@ -529,8 +550,12 @@ export function registerSqlTool(
                     "12,000 characters is cut, and once the result passes 24,000 characters the remaining rows " +
                     "carry their short cells only, with `hint` saying what was cut. It also moves the facts the " +
                     "check reports about a ranked aggregate's groups from `validation.groups` onto the rows, as " +
-                    "`file_lines` and `term_lines`. Absent or false, rows and `validation` come back whole, as " +
-                    "the service sent them.",
+                    "`file_lines` and `term_lines`. " +
+                    (budgetByDefault
+                      ? `This server is set to the ${described!.shape.table} table, so a read is held to the ` +
+                        "budget when this is absent too; false returns rows and `validation` whole, as the " +
+                        "service sent them."
+                      : "Absent or false, rows and `validation` come back whole, as the service sent them."),
                 ),
             }
           : {}),
@@ -612,13 +637,20 @@ export function registerSqlTool(
         const code = withoutComments(sql);
         // What an account with the agent tools on adds applies to reads alone.
         const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
-        const extras = { statement: query, code, embeds: texts, budget, expand, share };
+        const extras = {
+          statement: query,
+          code,
+          embeds: texts,
+          budget: budget ?? budgetByDefault,
+          expand,
+          share,
+        };
         if (other !== undefined) return await readOnDatabase(other, extras, sent, question);
         if (agentApi && agentTools) {
           const verdict = await joinGate(code, knownTables(), keysAmong);
           if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
         }
-        const searched = agentApi ? searchedTextColumn(code) : null;
+        const searched = agentApi && !cardsApart ? searchedTextColumn(code) : null;
         // The grader orders a read for its question, in the call that runs it.
         const asked = reads ? question?.trim() || undefined : undefined;
         if (agentApi && (searched || asked)) {

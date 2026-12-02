@@ -8,8 +8,9 @@
 // first call. A table that could not be described in time leaves every
 // description as it is without the setting.
 
+import type { LocalTables } from "../local.js";
 import type { RowRecord } from "../platform/client.js";
-import type { DataPlane } from "../platform/data.js";
+import { SHAPE_CARD_TIER, type DataPlane } from "../platform/data.js";
 import { jsonify } from "../platform/json.js";
 import {
   ENGINE_ID_COLUMN,
@@ -19,9 +20,11 @@ import {
   chunkingNote,
   fetchCard,
   isMapEntry,
+  tableShapeFrom,
+  type SchemaField,
   type TableShape,
 } from "../platform/table-shape.js";
-import type { FixedTable } from "./context.js";
+import type { DatabaseTables, FixedTable } from "./context.js";
 
 /** How long startup waits for the fixed table's shape and card. An MCP
  * client waits for `initialize` and commonly gives a server 30 s to start
@@ -101,6 +104,133 @@ export async function describeFixedTable(
   return undefined;
 }
 
+/** Tables of the connected database startup asks about at most, a request
+ * or two each, all made at once.
+ * ponytail: a table past this is not asked whether it has pages, so a
+ * database whose only paged table is listed after it gets no infino_page;
+ * ask in batches within the budget if such a database turns up. */
+export const TABLES_READ_MAX = 50;
+
+/** Tables beside the fixed one whose columns the infino_sql description
+ * lists; the rest are counted. */
+export const OTHER_TABLES_LISTED = 20;
+
+/** Columns listed of each table beside the fixed one. */
+export const OTHER_COLUMNS_LISTED = 40;
+
+/** A table's columns as a description lists them, `name type`, the first
+ * `limit` and how many more. */
+function columnPairs(shape: TableShape, limit: number, more: string): string {
+  const shown = shape.columns
+    .slice(0, limit)
+    .map((c) => `${c.name} ${c.type}`)
+    .join(", ");
+  const left = shape.columns.length - limit;
+  return left > 0 ? `${shown}, and ${left} more ${more}` : shown;
+}
+
+/** The connected database's tables as read at startup, within `budgetMs`:
+ * whether the service says any has pages (the `pages` beside a table's
+ * card), which decides whether infino_page is offered, and, once the fixed
+ * table has been described (`fixedDescribed`; resolve it false for none, or
+ * where the tables beside it are not to be listed), the columns of the
+ * tables beside it for the infino_sql description, without their cards.
+ * The fixed table itself is not asked about here: its own read says whether
+ * it has pages. Read through the client that waits no cold start out and
+ * kept nowhere else, so the tools read each table themselves as ever. A
+ * read that failed or ran past the budget is undefined, with one line on
+ * stderr: no other table is then listed, and none is known to have pages. */
+export async function readDatabaseTables(
+  data: DataPlane,
+  fixed: string | undefined,
+  fixedDescribed: Promise<unknown>,
+  why: (err: unknown) => string,
+  budgetMs: number = TABLE_STARTUP_BUDGET_MS,
+): Promise<DatabaseTables | undefined> {
+  const without =
+    "none of them is known to have pages, so infino_page is offered only for a fixed table that has them";
+  const quick = data.quick();
+  // The tables beside the fixed one, and whether any says it has pages.
+  const probing = (async () => {
+    const names = (await quick.listTables()).filter((name) => name !== fixed);
+    const paged = await Promise.all(
+      names.slice(0, TABLES_READ_MAX).map((table) =>
+        quick.tableCard(table, SHAPE_CARD_TIER).then(
+          (record) => record?.pages === true,
+          () => false,
+        ),
+      ),
+    );
+    return { names, pages: paged.includes(true) };
+  })();
+  // Their columns, once the fixed table is known to have been described:
+  // without its description there is no text to list them in.
+  const listing = (async () => {
+    const [{ names }, described] = await Promise.all([probing, fixedDescribed]);
+    if (!described) return null;
+    return Promise.all(
+      names.slice(0, OTHER_TABLES_LISTED).map(async (table) => ({
+        table,
+        columns: await quick.schema(table).then(
+          (fields) =>
+            columnPairs(
+              tableShapeFrom(table, fields as unknown as SchemaField[]),
+              OTHER_COLUMNS_LISTED,
+              "columns",
+            ),
+          // Named without its columns.
+          () => "",
+        ),
+      })),
+    );
+  })();
+  listing.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  const cut = new Promise<null>((resolve) => {
+    timer = setTimeout(resolve, budgetMs, null);
+  });
+  try {
+    const read = await Promise.race([Promise.all([probing, listing]), cut]);
+    if (read) {
+      const [{ names, pages }, others] = read;
+      return { pages, others: others ?? [], otherCount: others ? names.length : 0 };
+    }
+    // Past the budget: what was heard of pages stands when it was heard in
+    // time, and no other table is listed.
+    const probed = await Promise.race([probing, null]);
+    console.error(
+      `The tables of ${data.database} were not read within ${budgetMs / 1000} s of startup; ` +
+        (probed ? "the infino_sql description lists no other table." : `${without}.`),
+    );
+    if (probed) return { pages: probed.pages, others: [], otherCount: 0 };
+  } catch (err) {
+    console.error(`The tables of ${data.database} could not be read (${why(err)}); ${without}.`);
+  } finally {
+    clearTimeout(timer);
+  }
+  return undefined;
+}
+
+/** A local catalog's tables beside the fixed one, read from their schemas:
+ * no service says anything of pages there. A table whose schema cannot be
+ * read is named without its columns. */
+export function localDatabaseTables(local: LocalTables, fixed: string): DatabaseTables {
+  const names = local.names().filter((name) => name !== fixed);
+  return {
+    pages: false,
+    others: names.slice(0, OTHER_TABLES_LISTED).map((table) => {
+      let columns = "";
+      try {
+        columns = columnPairs(local.shape(table), OTHER_COLUMNS_LISTED, "columns");
+      } catch {
+        // named without its columns
+      }
+      return { table, columns };
+    }),
+    otherCount: names.length,
+  };
+}
+
 // --- the sentences ---------------------------------------------------------------
 //
 // What a model writing statements over a table of rows is told, whatever the
@@ -164,23 +294,25 @@ const NARROW_CARD_PREAMBLE =
 
 // --- the table in words ----------------------------------------------------------
 
-/** `names`, the first `NAMES_LISTED` of them and how many more. */
-function listed(names: readonly string[]): string {
+/** `names`, the first `NAMES_LISTED` of them and how many more. `local` is
+ * a local catalog's table, whose columns infino_describe_table lists. */
+function listed(names: readonly string[], local = false): string {
   if (names.length === 0) return "none";
   const more = names.length - NAMES_LISTED;
   const shown = names.slice(0, NAMES_LISTED).join(", ");
-  return more > 0 ? `${shown} and ${more} more (infino_describe_columns with pattern "*" lists them)` : shown;
+  if (more <= 0) return shown;
+  return local
+    ? `${shown} and ${more} more (infino_describe_table lists them)`
+    : `${shown} and ${more} more (infino_describe_columns with pattern "*" lists them)`;
 }
 
 /** The table's columns as `name type` pairs, the first `COLUMNS_LISTED`. */
-function columnList(shape: TableShape): string {
-  const shown = shape.columns
-    .slice(0, COLUMNS_LISTED)
-    .map((c) => `${c.name} ${c.type}`)
-    .join(", ");
-  const more = shape.columns.length - COLUMNS_LISTED;
-  return more > 0 ? `${shown}, and ${more} more columns infino_describe_columns lists` : shown;
-}
+const columnList = ({ shape, local }: FixedTable): string =>
+  columnPairs(
+    shape,
+    COLUMNS_LISTED,
+    local ? "columns infino_describe_table lists" : "columns infino_describe_columns lists",
+  );
 
 /** A scalar column to write the examples with: not the key, unless the
  * table has nothing else. */
@@ -234,7 +366,7 @@ export function fixedSqlLead(fixed: FixedTable, held = false): string {
   const { shape } = fixed;
   const { table, keyColumn: key, primaryText: text, vectorColumn: vec, vectorSource } = shape;
   const scalar = exampleScalar(shape);
-  const texts = listed(shape.textColumns);
+  const texts = listed(shape.textColumns, fixed.local);
   const ranked = vec
     ? `hybrid_search('${table}','${text}','terms','${vec}', {{q}}, 300)`
     : `bm25_search('${table}','${text}','terms', 300)`;
@@ -280,7 +412,9 @@ export function fixedSqlLead(fixed: FixedTable, held = false): string {
       (held
         ? ". "
         : "; another table of the database joins into the same statement (JOIN <other> ON <the predicate " +
-          "infino_join_keys returned>) - one call, not a search, then a filter, then a count. ") +
+          // A local catalog has no keys found for it: the join is written from the columns.
+          `${fixed.local ? "over the columns the two share" : "infino_join_keys returned"}>) - one call, not a ` +
+          "search, then a filter, then a count. ") +
       "When you COUNT over a search: the relation holds the top k rows, so the count is the rows that " +
       "ranked within the top k - report it as 'rows ranked in the top 300 for <topic>', never the table's " +
       "count. That limits counting only; finding the rows that hold a figure or are about a topic is still the " +
@@ -304,7 +438,7 @@ export function fixedSqlLead(fixed: FixedTable, held = false): string {
         : `${key} beside it so the row can be looked up. `)
     : "";
   return (
-    `SQL over ${table}(${columnList(shape)}), the table this server is set to - for counts, rankings, filters ` +
+    `SQL over ${table}(${columnList(fixed)}), the table this server is set to - for counts, rankings, filters ` +
     `and GROUP BY across the whole table. Full-text indexed: ${texts}` +
     (shape.textColumnsInferred && shape.textColumns.length > 0
       ? " (inferred from the schema - the table has no card naming its indexes yet, so its long-text columns " +
@@ -324,7 +458,7 @@ export function fixedSqlLead(fixed: FixedTable, held = false): string {
     ROW_ID_SENTENCE +
     ARITHMETIC_SENTENCE +
     (lists.length > 0
-      ? `A list column (${listed(lists)}) holds several values per row: filter it with ` +
+      ? `A list column (${listed(lists, fixed.local)}) holds several values per row: filter it with ` +
         `array_has(${lists[0]}, '...') or unnest it, not with equality. `
       : "") +
     readDocumentsSentence(shape) +
@@ -345,7 +479,7 @@ export function foldedCard({ card }: FixedTable): string {
 /** The infino_find description for the fixed table, or null where the table
  * has no full-text column and the general description stands, with
  * `fixedTableLacks` after it. */
-export function fixedFindDescription({ shape }: FixedTable): string | null {
+export function fixedFindDescription({ shape, local }: FixedTable): string | null {
   const { table, keyColumn: key, primaryText: text } = shape;
   if (text === "") return null;
   return (
@@ -353,8 +487,11 @@ export function fixedFindDescription({ shape }: FixedTable): string | null {
     "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole words, " +
     "punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the literal is " +
     "not checked character by character. Use it where you would grep: a name, a product, an error code, a " +
-    `phrase that must appear. Each match is a row: its ${key}, the scalar columns (${listed(shape.scalarColumns.filter((name) => name !== key))}), ` +
-    `and the text columns (${listed(shape.textColumns)}) as snippets of at most ${SNIPPET_CHARS} characters; the ` +
+    `phrase that must appear. Each match is a row: its ${key}, the scalar columns (${listed(
+      shape.scalarColumns.filter((name) => name !== key),
+      local,
+    )}), ` +
+    `and the text columns (${listed(shape.textColumns, local)}) as snippets of at most ${SNIPPET_CHARS} characters; the ` +
     `whole row is one infino_sql statement away (SELECT * FROM ${table} WHERE ${key} = '...'). \`total\` counts ` +
     "every matching row; a result cut at `limit` says `truncated`. For meaning or 'which rows are about X' use " +
     "infino_hybrid_search; for counts and rankings use infino_sql. " +
@@ -375,8 +512,11 @@ export function fixedSearchLead(fixed: FixedTable): string {
         ? `fusing exact keyword matching over ${text} with semantic similarity over ${vec}` +
           (fixed.serviceEmbeds ? ` (Infino Cloud's embedding of ${vectorSource.join(", ") || text})` : "") +
           `, so it works whether or not you know the words; ${embedder(fixed)}`
-        : `${table} has no vector column, so it is ranked by exact keyword matching (BM25) over ${text} when ` +
-          "the call carries `question`, and refused without one: use the words the rows use";
+        : fixed.local
+          ? `${table} has no vector column, so there is no semantic half and the search is refused: rank ` +
+            `by exact keyword matching over ${text} with infino_keyword_search, in the words the rows use`
+          : `${table} has no vector column, so it is ranked by exact keyword matching (BM25) over ${text} when ` +
+            "the call carries `question`, and refused without one: use the words the rows use";
   return (
     `Ranked search over the rows of ${table}, the table this server is set to: ${ranking}. Use it for which ` +
     "rows are about X, rows like this one, the best matches for a description. Each hit carries the columns you " +
@@ -409,11 +549,180 @@ export function fixedTableLacks({ shape }: FixedTable, what: "documents" | "page
   return ` ${shape.table}, the table this server is set to, ${lacks}.`;
 }
 
-/** The sentence the server's instructions gain for a fixed table that was
- * described; `held` is the `table` scope. */
-export const fixedTableInstruction = ({ shape }: FixedTable, held = false): string =>
-  held
-    ? ` This server is held to the ${shape.table} table: every tool reads it alone, a call or statement that ` +
-      "names another table is refused, and the infino_sql description gives its columns."
-    : ` This server is set to the ${shape.table} table: the Infino Cloud tools read it when a call names no ` +
-      "table, and the infino_sql description gives its columns.";
+/** "1 other table", "3 other tables". */
+const otherTables = (count: number): string => `${count} other ${count === 1 ? "table" : "tables"}`;
+
+/** What the infino_sql description says, after the fixed table's own text,
+ * of the tables beside it in the database: each one's columns, without its
+ * card, the tables past `OTHER_TABLES_LISTED` counted. Nothing where startup
+ * read no other table. */
+export function otherTablesNote(fixed: FixedTable, tables: DatabaseTables | undefined): string {
+  if (!tables || tables.otherCount === 0) return "";
+  const { table } = fixed.shape;
+  const shown = tables.others
+    .map((other) => (other.columns ? `${other.table}(${other.columns})` : other.table))
+    .join("; ");
+  const more = tables.otherCount - tables.others.length;
+  return (
+    `Also in this database, and joinable with ${table} in one statement: ${shown}` +
+    (more > 0 ? `; and ${otherTables(more)} infino_list_tables names` : "") +
+    ". Their columns are listed without statistics" +
+    (fixed.local
+      ? ". "
+      : ": infino_describe_columns with your question and no table returns the cards of the tables the " +
+        "question needs, and with a table, that table's columns. ") +
+    "A column whose type is a list holds several values in each row: test it with array_has(column, 'value') " +
+    "or unnest it, never compare it with = or LIKE. A question about one of these tables alone is answered " +
+    "over that table alone; one that touches two is one JOIN" +
+    (fixed.local ? "" : " on the predicate infino_join_keys returns") +
+    ", never one query per table. "
+  );
+}
+
+/** What the routing guide below is told beyond the table: which of the
+ * tools it may name are registered, so it names no tool a client cannot call. */
+export interface FixedTableSurface {
+  /** The `table` scope: the session is held to the fixed table. */
+  held: boolean;
+  /** How many tables the database holds beside the fixed one, as startup read them. */
+  otherTables: number;
+  /** infino_describe_columns (an Infino Cloud account with the agent tools on). */
+  describeColumns: boolean;
+  /** infino_join_keys. */
+  joinKeys: boolean;
+  /** infino_table_card and infino_validate (INFINO_MCP_API_TOOLS). */
+  apiTools: boolean;
+  /** infino_list_databases, and `database` on the read tools. */
+  account: boolean;
+  /** infino_hydrate and the tools beside it. */
+  hydrate: boolean;
+}
+
+const COUNTS_IN_THE_ANSWER =
+  "A question that asks how many (a count, a total, which have the most) is answered with the aggregated values " +
+  "themselves: a statement that returns each count beside the column naming its group, and an answer that states them.";
+
+const READING_HABITS =
+  "Reading figures from documents: build one series first, each period's value from the latest document that " +
+  "revises it - a later printing of the same measure, for the same period and coverage, that the documents present " +
+  "as a correction or whose own totals support it; a later figure its own totals contradict, or one reflecting a " +
+  "reclassification or a different period, is not a revision, and the earlier printing stands - then compute over " +
+  "that series - never two editions' values for one period; use exactly the period the " +
+  "question states, every observation dated inside it through its last and none outside, so n periods give n-1 " +
+  "changes; the question's exclusions are complete, so keep every row and component it does not exclude, add back " +
+  "any a later report splits out, and when a table splits the named entity into parts - sub-lines, or sub-columns " +
+  "printed under its heading - use their sum, but lines that split it by period, one per appropriation or fiscal " +
+  "year, are periods, and the period the question names picks one; a source, series or table the question names by " +
+  "its title is the one used, never another standing in for it, and figures are taken at the grain the question " +
+  "names - its locations, payees or accounts as printed - never merged into a coarser group; a value keeps the sign " +
+  "it is printed with, never one inferred from balances or totals; a figure " +
+  "asked for as printed is taken as printed, but a statistic over records is built from the rows with one rule and " +
+  "printed subtotals only check it; a printed nil marker (-, ----) is zero, and a statistic uses every observation, " +
+  "ties kept; and never answer with a reading you name but did not compute - compute each reading you name, then " +
+  "choose.";
+
+/** The server's instructions for a fixed table that was described, in place
+ * of the general opening and routing: what the server serves, which tool
+ * answers which kind of question with the table's own column names, how a
+ * row is cited, and the habits of counting and reading figures. Each line
+ * is for a tool that is registered (`surface`). The paragraph on writing,
+ * or on read-only mode, follows it as it follows the general text. */
+export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSurface): string {
+  const { shape } = fixed;
+  const { table, keyColumn: key, primaryText: text, vectorColumn: vec } = shape;
+  const rowIs = shape.chunking
+    ? `one row per passage of a record's ${shape.chunking.column}`
+    : "one row per record";
+  const others = surface.held ? 0 : surface.otherTables;
+  const frame =
+    `Infino is serving the ${table} table, ${rowIs}` +
+    (others > 0
+      ? `, and the ${otherTables(others)} of its database, named in the infino_sql description. The question ` +
+        "may be about any of them: take the table whose columns hold what the question asks about by what " +
+        "their names, types and values say, never by a column named like the question's words; a column " +
+        "whose rows come back empty is not the one, so go to the other table."
+      : ".");
+  const lines = [
+    ...(text
+      ? [
+          `- infino_find - every row whose ${text} holds every word of an exact phrase, where you would grep: ` +
+            "complete and unranked, with the table-wide count.",
+          vec
+            ? `- infino_hybrid_search - which rows are about X: exact terms and meaning in one ranked pass over ${text}.`
+            : `- infino_keyword_search - which rows are about X, ranked by exact keyword matching over ${text} ` +
+              `(pass table "${table}"): use the words the rows use.`,
+        ]
+      : []),
+    `- infino_sql - one statement you already know: a count, a filter, a lookup by ${key}, a ranking in one SELECT. ` +
+      (text && vec
+        ? SEARCH_RULE_SENTENCE.trimEnd()
+        : text
+          ? "Ranking rows by how much they are about a topic goes through bm25_search in the statement; a total " +
+            "over a search relation counts the top k, never the table - a complete count comes from token_match, " +
+            `a WHERE, or the ${table} table with no search function.`
+          : `No column of ${table} is full-text indexed, so there is no find or search over it` +
+            (vec
+              ? `; vector_search('${table}','${vec}', {{q}}, k) in a statement ranks its rows by meaning alone, ` +
+                "and the rest is filtering, grouping and joining its columns."
+              : " and no search function in a statement: filter, group and join its columns.")),
+    ...(shape.document ? [`- infino_read - ${readDocumentsSentence(shape).trimEnd()}`] : []),
+    ...(surface.describeColumns
+      ? [
+          "- infino_describe_columns - the entries of a table's columns, whole: by a family's prefix " +
+            "(`property_*`), a column's name, or `*`; call it before a statement names a column the infino_sql " +
+            "description counts or maps rather than lists" +
+            (others > 0
+              ? ", and with your question and no table for the cards of the tables the question needs."
+              : "."),
+        ]
+      : []),
+    ...(surface.apiTools
+      ? [
+          "- infino_table_card - what to know about a table before its first query: its columns with their " +
+            "index roles, per-column statistics and sample rows, as the service measured them. Call it once, first.",
+          "- infino_validate - did this result answer this question? Pass the question, the statement that ran " +
+            "and the rows it returned; a refusal names the question's terms the table does not hold (do not " +
+            "search for those again) and a statement to run instead.",
+        ]
+      : []),
+    ...(surface.joinKeys && others > 0
+      ? [
+          "- infino_join_keys - the keys two or more tables join on, found on their values: name the tables, " +
+            "get each join's ON clause ready to paste. Call it before any infino_sql statement that involves " +
+            "more than one table, and never guess a key from a column name; a question that touches two tables " +
+            "is one JOIN, not one query per table.",
+        ]
+      : []),
+    ...(surface.account
+      ? [
+          "- infino_list_databases - the databases of this Infino Cloud account and their tables; with database " +
+            "and table, a table's columns, indexes and key. Call it before the first query over another " +
+            "database: the read tools take `database` to run over one.",
+        ]
+      : []),
+    ...(surface.hydrate
+      ? [
+          "- infino_hydrate - load a dataset into a table from a bucket; infino_hydrate_status follows the " +
+            "load, infino_hydrate_cancel stops it. Only when asked.",
+        ]
+      : []),
+  ];
+  const ids = `(SELECT * FROM ${table} WHERE ${key} = '...')`;
+  const hits = text
+    ? `A find's matches are rows: the row's ${key}, its scalar columns, and its text columns cut to a snippet ` +
+      `of ${SNIPPET_CHARS} characters; a search's hits carry the columns you project, _id and a score. Answer ` +
+      `from them. ${rowCitation(shape)} The whole of a row is one infino_sql statement away ${ids}.`
+    : `Rows come back with the columns their statement selected. Answer from the rows. ${rowCitation(shape)} ` +
+      `The whole of a row is one infino_sql statement away ${ids}.`;
+  return (
+    `${frame} Which tool for which question:\n` +
+    lines.join("\n") +
+    "\nBe efficient: prefer few, well-chosen tool calls, and send several finds, searches or statements as " +
+    "one call with `queries` rather than one call each.\n" +
+    [hits, COUNTS_IN_THE_ANSWER, READING_HABITS, ARITHMETIC_SENTENCE.trimEnd()].join(" ") +
+    (surface.held
+      ? ` This server is held to the ${table} table: every tool reads it alone, and a call or statement ` +
+        "that names another table is refused."
+      : "")
+  );
+}

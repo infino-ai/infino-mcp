@@ -2,11 +2,13 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // Read tools over the tables of an Infino Cloud database, for accounts with
-// the auto context layer on: find, read, table_card and validate. Each names
-// its table; a table's shape (its text column, its key, whether it holds
-// documents) is read from the service on the first call that needs it and
-// kept for the process. Each reads the connected database, or another of the
-// account's when the call names it in `database`.
+// the auto context layer on: find and read, and, when asked for
+// (INFINO_MCP_API_TOOLS), table_card and validate. Each names its table; a
+// table's shape (its text column, its key, whether it holds documents) is
+// read from the service on the first call that needs it and kept for the
+// process. Each reads the connected database, or another of the account's
+// when the call names it in `database`. Find and read also run over a local
+// catalog set to a table (INFINO_MCP_TABLE), by the shape its schema gives.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -94,8 +96,11 @@ function tableGone(err: unknown): boolean {
 }
 
 export function registerPlatformTools(server: McpServer, ctx: ToolContext): void {
-  const { hosted, data, scope, described } = ctx;
-  if (!data) return;
+  const { hosted, data, local, scope, described, apiTools } = ctx;
+  // Find and read run wherever a table's shape can be read: over the service
+  // on an Infino Cloud account with the features on, over the binding on a
+  // local catalog.
+  if (!data && !local) return;
   // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
   const pick = tableOf(ctx);
   const { READ_ONLY } = annotations(hosted);
@@ -111,9 +116,12 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
   // service is not asked whether it embeds queries for the table's vector
   // column. A shape that could not be read is not remembered: the next call
   // asks again.
-  const shapeOf = (table: string, database?: string): Promise<TableShape> => data.shape(database, table);
+  // A local catalog's shape is read from its schema on every call.
+  const shapeOf = async (table: string, database?: string): Promise<TableShape> =>
+    data ? data.shape(database, table) : local!.shape(table);
+  const rowsOf = (database?: string) => (data ? data.client(database) : local!);
   const failed = (tool: string, table: string, err: unknown, database?: string) => {
-    if (tableGone(err)) data.forget(database, table);
+    if (tableGone(err)) data?.forget(database, table);
     return fail(`${tool} failed: ${agentErr(err)}`);
   };
   // Said beside a result read from another database, so it is not taken for
@@ -167,13 +175,18 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
           .max(MAX_FIND_LIMIT)
           .default(DEFAULT_FIND_LIMIT)
           .describe("Rows one result carries at most; the result reports the total either way."),
-        question: z
-          .string()
-          .optional()
-          .describe(
-            "The question you are answering, in the words it was asked. With it, the service's grader orders " +
-              "the matches for that question before they come back, and the first `limit` of that order are returned.",
-          ),
+        // The grader is the service's: a local catalog has none to order by.
+        ...(data
+          ? {
+              question: z
+                .string()
+                .optional()
+                .describe(
+                  "The question you are answering, in the words it was asked. With it, the service's grader orders " +
+                    "the matches for that question before they come back, and the first `limit` of that order are returned.",
+                ),
+            }
+          : {}),
         ...(account ? { database: databaseArg() } : {}),
       },
     },
@@ -187,7 +200,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
               "infino_sql filters its columns",
           );
         }
-        const found = await findRows(data.client(database), shape, query, { limit, question });
+        const found = await findRows(rowsOf(database), shape, query, { limit, question });
         return ok({ ...from(database), ...found });
       } catch (err) {
         return failed("find", table, err, database);
@@ -257,7 +270,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         const there = from(database);
         const named =
           there.database === undefined ? 0 : paths.length * Buffer.byteLength(JSON.stringify(there));
-        const files = await readRows(data.client(database), shape, paths, {
+        const files = await readRows(rowsOf(database), shape, paths, {
           ranges,
           budget: readBudget(table, paths) - named,
         });
@@ -268,6 +281,11 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
       }
     },
   );
+
+  // The card and the check as tools of their own, for a caller driving its
+  // own retrieval: only when asked for (INFINO_MCP_API_TOOLS), on an Infino
+  // Cloud account with the features on. Off, infino_sql carries both.
+  if (!data || !apiTools) return;
 
   server.registerTool(
     "infino_table_card",

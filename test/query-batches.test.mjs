@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // `queries`, several queries in one call, end to end: the built server
-// spawned over stdio, on a local catalog (where no tool takes it) and against
-// a local stand-in for an Infino Cloud account with the agent tools on (where
-// the ranked searches, infino_sql and infino_find do), so the argument and
+// spawned over stdio, on a local catalog (where the ranked searches and
+// infino_sql take it) and against a local stand-in for an Infino Cloud account
+// with the agent tools on (where infino_find does too), so the argument and
 // the result are checked as a client sees them. A call with `query` alone
 // must return what it always has. Requires `npm run build` first (the
 // pretest script handles that).
@@ -50,20 +50,28 @@ async function spawn(env) {
 
 const untimed = (body) => ({ ...body, took_ms: undefined });
 
-// --- a local catalog: nothing changes ---------------------------------------------
+// --- a local catalog: the searches and SQL take queries there too -------------------
 
-test("on a local catalog no tool takes queries, and one sent anyway changes nothing", async () => {
+test("on a local catalog the searches and SQL take queries, and a call with query alone is as it was", async () => {
   const dir = mkdtempSync(join(tmpdir(), "infino-mcp-batches-"));
   after(() => rmSync(dir, { recursive: true, force: true }));
   const { client, call } = await spawn({ INFINO_MCP_URI: dir });
   const { tools } = await client.listTools();
+  const batching = [...SEARCHES, "infino_sql"];
   for (const tool of tools) {
-    assert.ok(!("queries" in (tool.inputSchema.properties ?? {})), tool.name);
-    assert.doesNotMatch(tool.description, /`queries`/, tool.name);
+    const offered = batching.includes(tool.name);
+    assert.equal("queries" in (tool.inputSchema.properties ?? {}), offered, tool.name);
+    assert.equal(/`queries`/.test(tool.description), offered, tool.name);
   }
-  for (const name of [...SEARCHES, "infino_sql"]) {
-    assert.ok(tools.find((t) => t.name === name).inputSchema.required.includes("query"), name);
+  // Either argument may carry the call, so the schema requires neither.
+  for (const name of batching) {
+    const { required = [], properties } = tools.find((t) => t.name === name).inputSchema;
+    assert.ok(!required.includes("query") && !required.includes("queries"), name);
+    assert.equal(properties.queries.maxItems, 16, name);
   }
+  // No size budget is offered here, so the argument says nothing of one.
+  const sqlTool = tools.find((t) => t.name === "infino_sql");
+  assert.doesNotMatch(sqlTool.inputSchema.properties.queries.description, /budget/);
 
   const made = await call("infino_create_table", {
     table: "notes",
@@ -83,20 +91,44 @@ test("on a local catalog no tool takes queries, and one sent anyway changes noth
   assert.ok(alone.ok, alone.text);
   const keys = ["table", "column", "query", "score_kind", "results", "took_ms"];
   assert.deepEqual(Object.keys(alone.body), keys);
-  // The argument is not in the schema, so it is dropped and `query` runs alone.
-  const sent = await call("infino_keyword_search", { table: "notes", query: "indemnity", queries: ["fees"] });
-  assert.deepEqual(untimed(sent.body), untimed(alone.body));
-  const counted = await call("infino_sql", {
-    query: "SELECT COUNT(*) AS n FROM notes",
-    queries: ["SELECT 1"],
+  // With `queries`, each runs as it would alone and comes back under its
+  // query, in order; `query` is then not read.
+  const sent = await call("infino_keyword_search", {
+    table: "notes",
+    query: "ignored",
+    queries: ["indemnity", "fees"],
   });
-  assert.deepEqual(Object.keys(counted.body), ["rows", "took_ms"]);
-  assert.equal(Number(counted.body.rows[0].n), 2);
-  // And without `query` the call is the schema's to refuse, as it always was.
-  for (const args of [{ table: "notes" }, { table: "notes", queries: ["fees"] }]) {
+  assert.ok(sent.ok, sent.text);
+  assert.deepEqual(Object.keys(sent.body), ["results", "took_ms"]);
+  assert.deepEqual(
+    sent.body.results.map((r) => r.query),
+    ["indemnity", "fees"],
+  );
+  assert.deepEqual(untimed(sent.body.results[0]), untimed(alone.body));
+  assert.match(sent.body.results[1].results[0].body, /second note about fees/);
+
+  const one = await call("infino_sql", { query: "SELECT COUNT(*) AS n FROM notes" });
+  assert.deepEqual(Object.keys(one.body), ["rows", "took_ms"]);
+  assert.equal(Number(one.body.rows[0].n), 2);
+  // Several statements: reads only, a write among them refused beside the others.
+  const counted = await call("infino_sql", {
+    queries: ["SELECT COUNT(*) AS n FROM notes", "DELETE FROM notes", "SELECT nope FROM notes"],
+  });
+  assert.ok(counted.ok, counted.text);
+  const [read, write, broken] = counted.body.results;
+  assert.equal(Number(read.rows[0].n), 2);
+  assert.match(write.error, /^sql refused: `queries` runs reads only/);
+  assert.match(broken.error, /^sql failed: /);
+  assert.equal(
+    Number((await call("infino_sql", { query: "SELECT COUNT(*) AS n FROM notes" })).body.rows[0].n),
+    2,
+  );
+
+  // Neither argument, or an empty list and no query: refused, saying so.
+  for (const args of [{ table: "notes" }, { table: "notes", queries: [] }]) {
     const refused = await call("infino_keyword_search", args);
     assert.ok(!refused.ok);
-    assert.ok(!refused.text.includes(NEITHER), refused.text);
+    assert.equal(refused.text, `keyword_search: ${NEITHER}`);
   }
 });
 

@@ -10,6 +10,7 @@ import { AgentApiError, type AgentApi } from "../agent-api.js";
 import type { Scope } from "../config.js";
 import { errText as translate } from "../guards.js";
 import type { RowRecord } from "../platform/client.js";
+import type { LocalTables } from "../local.js";
 import type { DataPlane } from "../platform/data.js";
 import type { TableShape } from "../platform/table-shape.js";
 
@@ -35,12 +36,28 @@ export interface ToolContext {
    * reads as `account`. */
   scope?: Scope;
   /** The fixed table (INFINO_MCP_TABLE): the table of the connected database
-   * the Infino Cloud tools read when a call names none. Set only where there
-   * is a `DataPlane`; absent, every tool names its table as ever. */
+   * the tools that read a table by its shape read when a call names none.
+   * Set only where there is a `DataPlane`, or `local`; absent, every tool
+   * names its table as ever. */
   table?: string;
   /** What startup read of the fixed table, for the tool descriptions. Absent
    * with no fixed table, or when it could not be described in time. */
   described?: FixedTable;
+  /** Whether infino_table_card and infino_validate are offered
+   * (INFINO_MCP_API_TOOLS), on an Infino Cloud account with the features on:
+   * infino_sql then folds in no card and asks for no check of its rows.
+   * Absent reads as off. */
+  apiTools?: boolean;
+  /** What startup read of the connected database's tables (tools/table-text.ts):
+   * whether any has pages, and, with a fixed table outside the `table`
+   * scope, the columns of the tables beside it. Absent where the tables are
+   * not read: a hosted connection with no `DataPlane`, a local catalog with
+   * no fixed table or held to it. */
+  tables?: DatabaseTables;
+  /** A local catalog's tables read as the Infino Cloud tools read theirs
+   * (local.ts), for infino_find and infino_read over a path or a bucket.
+   * Absent on a hosted connection. */
+  local?: LocalTables;
 }
 
 /** The fixed table as startup read it. */
@@ -50,6 +67,21 @@ export interface FixedTable {
   card?: RowRecord;
   /** Whether the service embeds a query for its vector column. */
   serviceEmbeds: boolean;
+  /** Whether the table is a local catalog's: the tools that read cards and
+   * join keys are then not offered, so its descriptions name neither. */
+  local?: boolean;
+}
+
+/** The connected database's tables as startup read them. */
+export interface DatabaseTables {
+  /** Whether the service says any table read has pages. */
+  pages: boolean;
+  /** The tables beside the fixed one whose columns were read, each with its
+   * columns as `name type` pairs in one string (empty when its schema could
+   * not be read); empty with no fixed table. */
+  others: { table: string; columns: string }[];
+  /** How many tables beside the fixed one the database holds, read or not. */
+  otherCount: number;
 }
 
 /** The table the session is held to: the fixed table in the `table` scope
@@ -191,20 +223,16 @@ export const BATCH_MAX = 16;
 export const queriesArg = (description: string) =>
   z.array(z.string().min(1)).max(BATCH_MAX).optional().describe(description);
 
-/** A tool's `query` argument and, where it takes several in one call
- * (`several`: an Infino Cloud account with the agent tools on), `queries`
- * beside it, with `query` then optional. Everywhere else `query` alone, as
- * it always was. */
+/** The `query` argument of a tool that takes several queries in one call,
+ * and `queries` beside it, on every kind of connection: either one is given,
+ * so neither is required by the schema (`batched` refuses a call with neither). */
 export const queryArgs = (
-  several: boolean,
   query: string,
   queries: string,
-): { query: z.ZodOptional<z.ZodString>; queries?: ReturnType<typeof queriesArg> } =>
-  several
-    ? { query: z.string().optional().describe(query), queries: queriesArg(queries) }
-    : // Typed as the optional one, so one handler reads either; the schema
-      // a client is shown, and held to, is the required string.
-      { query: z.string().describe(query) as unknown as z.ZodOptional<z.ZodString> };
+): { query: z.ZodOptional<z.ZodString>; queries: ReturnType<typeof queriesArg> } => ({
+  query: z.string().optional().describe(query),
+  queries: queriesArg(queries),
+});
 
 /** One call, several queries. With `queries`, each runs through `single` at
  * the same time, exactly as it would alone, and the results come back in the

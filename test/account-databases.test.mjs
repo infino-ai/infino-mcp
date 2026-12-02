@@ -133,14 +133,17 @@ async function standIn(features) {
   return { seen, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
 
-async function serve(features) {
+/** The setting that offers infino_table_card and infino_validate. */
+const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
+
+async function serve(features, env = {}) {
   const svc = await standIn(features);
   const client = new Client({ name: "account-databases", version: "0.0.0" });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [SERVER],
-      env: { ...process.env, INFINO_MCP_URI: svc.uri, INFINO_API_KEY: "inf_test" },
+      env: { ...process.env, INFINO_MCP_URI: svc.uri, INFINO_API_KEY: "inf_test", ...env },
       stderr: "ignore",
     }),
   );
@@ -268,7 +271,7 @@ const asked = (sent) =>
   sent.map(({ route, database, binding, body }) => ({ route, database, binding, body }));
 
 test("the read tools take an optional database on an account with the features on, and only there", async () => {
-  const on = await serve(ON);
+  const on = await serve(ON, API_TOOLS);
   const tools = (await on.client.listTools()).tools;
   for (const name of DATABASE_TOOLS) {
     const tool = tools.find((t) => t.name === name);
@@ -353,7 +356,7 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
 });
 
 test("find, read, table_card and validate with a database read that database, by its own table shapes", async () => {
-  const { call } = await serve(ON);
+  const { call } = await serve(ON, API_TOOLS);
   const found = await call("infino_find", {
     table: "docs",
     query: "indemnity",
@@ -421,6 +424,18 @@ test("find, read, table_card and validate with a database read that database, by
   assert.deepEqual(verdict.routes, ["validate/archive"]);
   assert.equal(verdict.sent[0].body.field_name, "body");
   assert.deepEqual(verdict.body, { valid: true, served_by: "archive" });
+});
+
+test("with no fixed table, describe_columns names its table even beside a question", async () => {
+  const { client, call, svc } = await serve(ON);
+  const tool = (await client.listTools()).tools.find((t) => t.name === "infino_describe_columns");
+  assert.deepEqual(tool.inputSchema.required, ["table"]);
+  assert.doesNotMatch(tool.inputSchema.properties.table.description, /across the database/);
+  const asked = svc.seen.length;
+  const refused = await call("infino_describe_columns", { question: "who visited last week?" });
+  assert.ok(!refused.ok);
+  assert.match(refused.text, /Input validation error.* at table/);
+  assert.equal(svc.seen.length, asked, "a call the schema refused reached the service");
 });
 
 test("describe_columns and join_keys with a database ask that database", async () => {
@@ -611,7 +626,7 @@ test("hybrid search with a question and a database is run by the service on that
 });
 
 test("a database the account does not have is refused in the service's words, on every tool", async () => {
-  const { call } = await serve(ON);
+  const { call } = await serve(ON, API_TOOLS);
   const words = /database nowhere is not registered for this account/;
   for (const [name, args] of [
     ["infino_find", { table: "docs", query: "x" }],

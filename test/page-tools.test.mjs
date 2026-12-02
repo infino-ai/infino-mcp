@@ -45,7 +45,7 @@ const PNG = Buffer.from("not really a png").toString("base64");
 /** A stand-in for the service: answers the features route with `features`,
  * the routes a table's shape is read through, and the page and fetch
  * routes, and records what it was asked. */
-async function standIn(features) {
+async function standIn(features, tables = Object.keys(SCHEMAS)) {
   const seen = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -60,6 +60,9 @@ async function standIn(features) {
         res.end(JSON.stringify(value));
       };
       if (route === "account/features") return send(200, features);
+      if (route === "list_tables") {
+        return tables ? send(200, tables) : send(500, { error: "the tables cannot be listed" });
+      }
       if (route === "schema") {
         const schema = SCHEMAS[sent.table_name];
         return schema ? send(200, schema) : send(404, { error: `table ${sent.table_name} not found` });
@@ -95,8 +98,10 @@ async function standIn(features) {
   return { seen, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
 
-async function serve(features, env = {}) {
-  const svc = await standIn(features);
+/** `tables` is what the service lists (every table of `SCHEMAS` when
+ * undefined); null fails the listing. */
+async function serve(features, env = {}, tables = undefined) {
+  const svc = await standIn(features, tables);
   const client = new Client({ name: "page-tools", version: "0.0.0" });
   // The web fetch variable is the test's to set, whatever the shell has:
   // blank reads as unset.
@@ -145,6 +150,23 @@ test("page is offered with the features on, and web_fetch only with its variable
   assert.equal(byName.infino_web_fetch.annotations.openWorldHint, true);
   assert.deepEqual(byName.infino_page.inputSchema.required, ["table", "document", "page"]);
   assert.deepEqual(byName.infino_web_fetch.inputSchema.required, ["url"]);
+});
+
+test("page is not offered where no table has pages, or where the tables cannot be asked about", async () => {
+  // One table, whose card says nothing of pages.
+  const none = await serve({ agent_apis: true }, { INFINO_MCP_WEB_FETCH: "true" }, ["tickets"]);
+  const offered = await none.names();
+  assert.ok(!offered.includes("infino_page"), "page offered with no paged table");
+  assert.ok(offered.includes("infino_web_fetch"), "web_fetch goes with its own variable alone");
+  // Startup asked for each table's card once, through the route the shape is read by.
+  assert.deepEqual(
+    none.svc.seen.map((r) => r.route),
+    ["account/features", "list_tables", "table_card"],
+  );
+
+  const unlisted = await serve({ agent_apis: true }, {}, null);
+  assert.ok(!(await unlisted.names()).includes("infino_page"), "page offered with the tables unlisted");
+  assert.ok((await unlisted.names()).includes("infino_find"), "the server still serves");
 });
 
 // --- page ---------------------------------------------------------------------------

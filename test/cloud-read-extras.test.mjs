@@ -432,7 +432,8 @@ test("an account without the agent tools gets none of it: the check alone, the r
   const sql = tools.find((t) => t.name === "infino_sql");
   assert.doesNotMatch(sql.description, /grader|over_pool|connected|file_lines/);
   assert.doesNotMatch(sql.inputSchema.properties.question.description, /grader/);
-  assert.deepEqual(Object.keys(sql.inputSchema.properties), ["query", "embed", "question"]);
+  // `queries` is offered on every connection; the rest is the plain account's.
+  assert.deepEqual(Object.keys(sql.inputSchema.properties), ["query", "queries", "embed", "question"]);
   // Arguments the account is not offered change nothing when sent anyway.
   const extras = await call("infino_sql", { query: SEARCH, budget: true, expand: true });
   assert.deepEqual(

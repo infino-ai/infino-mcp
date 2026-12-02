@@ -10,6 +10,7 @@
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawn as spawnProcess } from "node:child_process";
 import { createServer } from "node:http";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -149,14 +150,24 @@ async function standIn(features) {
   return { seen, state, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
 
-async function serve(features) {
+/** The setting that offers infino_table_card and infino_validate. */
+const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
+
+async function serve(features, env = {}) {
   const svc = await standIn(features);
   const client = new Client({ name: "platform-tools", version: "0.0.0" });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [SERVER],
-      env: { ...process.env, INFINO_MCP_URI: svc.uri, INFINO_API_KEY: "inf_test" },
+      // INFINO_MCP_API_TOOLS is the test's to set, whatever the shell has.
+      env: {
+        ...process.env,
+        INFINO_MCP_API_TOOLS: "",
+        INFINO_MCP_URI: svc.uri,
+        INFINO_API_KEY: "inf_test",
+        ...env,
+      },
       stderr: "ignore",
     }),
   );
@@ -176,8 +187,37 @@ async function serve(features) {
 
 // --- when the tools are offered ---------------------------------------------------------
 
-test("an account with the features on is offered the four tools, read-only, after the others", async () => {
+test("find and read are offered by default, and table_card and validate only when asked for", async () => {
   const { client } = await serve({ agent_apis: true });
+  const names = (await client.listTools()).tools.map((t) => t.name);
+  assert.deepEqual(names.slice(-2), ["infino_find", "infino_read"]);
+  assert.ok(!names.includes("infino_table_card") && !names.includes("infino_validate"));
+  // An off value is off; the setting means nothing without the features.
+  for (const [features, value] of [
+    [{ agent_apis: true }, "off"],
+    [{ agent_apis: false }, "1"],
+  ]) {
+    const served = await serve(features, { INFINO_MCP_API_TOOLS: value });
+    const offered = (await served.client.listTools()).tools.map((t) => t.name);
+    assert.ok(!offered.includes("infino_table_card") && !offered.includes("infino_validate"), value);
+  }
+});
+
+test("a value INFINO_MCP_API_TOOLS does not understand stops the server and says why", async () => {
+  const child = spawnProcess(process.execPath, [SERVER], {
+    env: { ...process.env, INFINO_MCP_URI: "memory://", INFINO_MCP_API_TOOLS: "maybe" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(code, 1, stderr);
+  assert.match(stderr, /INFINO_MCP_API_TOOLS=maybe is not understood: .*The server did not start\./);
+  assert.doesNotMatch(stderr, /ready on stdio/);
+});
+
+test("an account with the features on is offered the four tools, read-only, after the others", async () => {
+  const { client } = await serve({ agent_apis: true }, API_TOOLS);
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
   assert.deepEqual(names.slice(-PLATFORM_TOOLS.length), PLATFORM_TOOLS);
@@ -310,7 +350,7 @@ test("read over a table with no document column says so clearly, and sends no st
 });
 
 test("table_card asks for the card at the tier named, laid out within the default budget or the one given", async () => {
-  const { svc, call } = await serve({ agent_apis: true });
+  const { svc, call } = await serve({ agent_apis: true }, API_TOOLS);
   const card = await call("infino_table_card", { table: "docs", tier: "enriched" });
   assert.ok(card.ok, card.text);
   assert.deepEqual(card.routes, ["table_card"]);
@@ -330,7 +370,7 @@ test("table_card asks for the card at the tier named, laid out within the defaul
 });
 
 test("validate sends the statement and rows against the table's text column and returns the verdict", async () => {
-  const { svc, call } = await serve({ agent_apis: true });
+  const { svc, call } = await serve({ agent_apis: true }, API_TOOLS);
   const args = {
     table: "docs",
     question: "which contracts mention a zebra?",
@@ -357,7 +397,7 @@ test("validate sends the statement and rows against the table's text column and 
 });
 
 test("a refusal keeps the service's words, on every tool", async () => {
-  const { call } = await serve({ agent_apis: true });
+  const { call } = await serve({ agent_apis: true }, API_TOOLS);
   const refused = await call("infino_validate", {
     table: "tickets",
     question: "q",
