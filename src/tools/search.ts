@@ -10,6 +10,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AgentApi } from "../agent-api.js";
 import { embed } from "../embedding.js";
+import { LocalTables } from "../local.js";
 import type { PlatformDb, RowRecord } from "../platform/client.js";
 import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
 import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } from "./columns.js";
@@ -188,6 +189,35 @@ export function registerSearchTools(
     return found[0];
   }
 
+  // The text column a full-text search reads when the call names none: the
+  // table's main full-text indexed column, the one infino_find reads. A pick
+  // by type alone can land on a text column no index covers, which the
+  // engine refuses. On an Infino Cloud account with the features on it is
+  // the shape's, as the service describes the table; everywhere else, and
+  // where that names none, it is read from the engine's schema document,
+  // which says which columns are indexed. null when that document indexes
+  // no text column; where it cannot be read, the pick by type stands in.
+  async function textColumnOf(handle: SchemaHandle, table: string): Promise<string | null | undefined> {
+    if (data) {
+      const described = await data.shape(undefined, table).then(
+        (shape) => shape.primaryText,
+        () => "",
+      );
+      if (described) return described;
+    }
+    try {
+      return (ctx.local ?? new LocalTables(db)).shape(table).primaryText || null;
+    } catch {
+      return inferTextColumn(handle);
+    }
+  }
+  /** What a full-text search answers for a table that indexes no text column. */
+  const noIndexedText = (op: string, table: string) =>
+    fail(
+      `${op}: no column of '${table}' is full-text indexed, so there is no column to search by default. ` +
+        "Pass 'column' to name one, or query the table with infino_sql.",
+    );
+
   // A search the service runs because it embeds the query: the result the
   // tool returns when the binding runs it, from the service's rows. A table
   // the service refuses is asked about afresh on the next search.
@@ -253,6 +283,7 @@ export function registerSearchTools(
         const handle = db.openTable(table);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         if (!vecCol) return fail(`semantic_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+        // The text shown beside a hit needs no index, so the pick by type serves.
         const textCol = column ?? inferTextColumn(handle);
         const projection = searchProjection(columns, textCol);
         if (await serviceEmbeds(table, vecCol)) {
@@ -320,7 +351,8 @@ export function registerSearchTools(
     batched("keyword_search", async ({ table, query, k, column, mode, columns }) => {
       try {
         const handle = db.openTable(table);
-        const col = column ?? inferTextColumn(handle);
+        const col = column ?? (await textColumnOf(handle, table));
+        if (col === null) return noIndexedText("keyword_search", table);
         if (!col) {
           return fail(`keyword_search: no text column found in '${table}' — pass 'column' explicitly.`);
         }
@@ -486,7 +518,8 @@ export function registerSearchTools(
       }
       try {
         const handle = db.openTable(table);
-        const textCol = column ?? inferTextColumn(handle);
+        const textCol = column ?? (await textColumnOf(handle, table));
+        if (textCol === null) return noIndexedText("hybrid_search", table);
         if (!textCol) return fail(`hybrid_search: no text column in '${table}' — pass 'column'.`);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         if (!vecCol) return fail(`hybrid_search: no vector column in '${table}' — pass 'vectorColumn'.`);
@@ -557,7 +590,8 @@ export function registerSearchTools(
     async ({ table, query, column, mode, limit }) => {
       try {
         const handle = db.openTable(table);
-        const col = column ?? inferTextColumn(handle);
+        const col = column ?? (await textColumnOf(handle, table));
+        if (col === null) return noIndexedText("token_match", table);
         if (!col) return fail(`token_match: no text column in '${table}' — pass 'column'.`);
         const { value: rows, tookMs } = timed(() =>
           handle.tokenMatch(col, query, { mode, projection: [col, "_id"] }),
@@ -645,7 +679,8 @@ export function registerSearchTools(
     async ({ table, query, column, mode }) => {
       try {
         const handle = db.openTable(table);
-        const col = column ?? inferTextColumn(handle);
+        const col = column ?? (await textColumnOf(handle, table));
+        if (col === null) return noIndexedText("count", table);
         if (!col) {
           return fail(`count: no text column found in '${table}' — pass 'column' explicitly.`);
         }

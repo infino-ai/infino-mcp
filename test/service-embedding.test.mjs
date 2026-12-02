@@ -196,6 +196,8 @@ const routes = (sent) => sent.map((r) => [r.route, r.binding]);
 const CHECK = (table, column) => ({ table_name: table, field_name: column, query_text: "check", k: 1 });
 
 const OPENED = (table) => ({ route: "schema", binding: true, body: { encoding: "ipc", table_name: table } });
+/** The read of a table's shape, which this stand-in does not serve. */
+const SHAPE = (table) => ({ route: "schema", binding: false, body: { table_name: table } });
 const SEARCH_KEYS = ["table", "query", "score_kind", "results", "took_ms"];
 const NOTE = /embedded by the service, with the model that filled the table, not by this server\.$/;
 
@@ -400,6 +402,10 @@ test("hybrid search of a table the service embedded runs on the service, with th
   assert.ok(result.ok, result.text);
   assert.deepEqual(result.sent, [
     OPENED("docs"),
+    // No column named: which one is full-text indexed is asked of the
+    // table's shape, and of the schema document where that is not served.
+    SHAPE("docs"),
+    { route: "schema", binding: true, body: { encoding: "document", table_name: "docs" } },
     { route: "vector_search", binding: false, body: CHECK("docs", "embedding") },
     {
       route: "hybrid_search",
@@ -468,13 +474,17 @@ test("a table this server embedded is searched as it always was, on either kind 
     const first = await on.call(tool, args);
     const second = await on.call(tool, args);
     const check = { route: "vector_search", binding: false, body: CHECK("notes", "vec") };
+    // A hybrid search that names no column also asks the table's shape which
+    // column is full-text indexed, on each call while it is not served.
+    const shape = tool === "infino_hybrid_search" ? [SHAPE("notes")] : [];
     assert.deepEqual(
       first.sent.filter((r) => !r.binding),
-      tool === LOCAL_CALLS[0].tool ? [check] : [],
+      tool === LOCAL_CALLS[0].tool ? [check] : shape,
       `${tool}: asked once, on the first call that needs it`,
     );
-    assert.ok(
-      second.sent.every((r) => r.binding),
+    assert.deepEqual(
+      second.sent.filter((r) => !r.binding),
+      shape,
       tool,
     );
     // The binding is sent the same request, with the same vector, and the
