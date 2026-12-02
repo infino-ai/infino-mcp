@@ -113,6 +113,8 @@ test("with the database scope no tool takes `database` and the account's databas
   for (const tool of heldTools) {
     const rest = { ...wideTools.find((t) => t.name === tool.name).inputSchema.properties };
     delete rest.database;
+    // infino_sql's `table` names the table of another database, so it goes with `database`.
+    if (tool.name === "infino_sql") delete rest.table;
     assert.deepEqual(tool.inputSchema.properties ?? {}, rest, tool.name);
   }
   assert.equal(held.client.getInstructions(), wide.client.getInstructions());

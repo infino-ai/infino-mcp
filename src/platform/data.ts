@@ -11,7 +11,13 @@
 // names another database costs nothing here beyond the connected one's own
 // reads.
 
-import { listDatabases, type AccountDatabase, type AccountTarget } from "./account.js";
+import {
+  createDatabase,
+  listDatabases,
+  type AccountDatabase,
+  type AccountTarget,
+  type CreateOutcome,
+} from "./account.js";
 import { PlatformDb, type PlatformOptions } from "./client.js";
 import { resolveTableShape, serviceEmbedsQueries, type TableShape } from "./table-shape.js";
 
@@ -118,6 +124,16 @@ export class DataPlane {
    * a database made since the last call must show. */
   databases(): Promise<AccountDatabase[]> {
     return listDatabases(this.account, this.clientOptions.fetch ? { fetch: this.clientOptions.fetch } : {});
+  }
+
+  /** Register `name` on the account when it does not hold it yet, for a
+   * load into a database named on the call: whether it had to be made. */
+  ensureDatabase(name: string): Promise<CreateOutcome> {
+    return createDatabase(
+      this.account,
+      name,
+      this.clientOptions.fetch ? { fetch: this.clientOptions.fetch } : {},
+    );
   }
 
   /** The names of `database`'s tables, kept for a minute, or until `forget`;

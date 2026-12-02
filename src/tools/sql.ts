@@ -368,6 +368,8 @@ export function registerSqlTool(
     asked: Parameters<typeof readResult>[0],
     sql: string,
     question: string | undefined,
+    // The table the call says the statement is about (`table`).
+    about?: string,
   ) {
     const write = writeWord(asked.code);
     if (write !== null) {
@@ -388,9 +390,38 @@ export function registerSqlTool(
     } catch (err) {
       return fail(`sql failed: the tables of ${other} could not be listed: ${agentErr(err)}`);
     }
+    // A table the kept list lacks may have been made since it was read, so
+    // the list is read once more before the table is refused.
+    if (about !== undefined && !names.includes(about)) {
+      try {
+        names = await data!.tableNames(other, true);
+      } catch (err) {
+        return fail(`sql failed: the tables of ${other} could not be listed: ${agentErr(err)}`);
+      }
+      if (!names.includes(about)) {
+        return fail(
+          `sql: ${other} has no table ${about}; its tables are ${names.join(", ")}. Nothing was run.`,
+        );
+      }
+    }
     const verdict = await joinGate(asked.code, names, (tables) => keysAmong(tables, other));
     if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
-    const searched = cardsApart ? null : searchedTextColumn(asked.code);
+    // What the rows are checked against: the main full-text column of the
+    // table the call named, else the column the statement's own text search
+    // names. A named table that cannot be described, or has no full-text
+    // column, leaves it to the statement.
+    let searched = cardsApart ? null : searchedTextColumn(asked.code);
+    if (about !== undefined && !cardsApart) {
+      try {
+        const column = (await data!.shape(other, about)).primaryText;
+        if (column !== "") searched = { table: about, column };
+      } catch (err) {
+        console.error(
+          `${other}.${about} could not be described; the rows are checked as the statement names ` +
+            `its search: ${agentErr(err)}`,
+        );
+      }
+    }
     const order = question?.trim() || undefined;
     if (searched || order) {
       const t0 = performance.now();
@@ -581,113 +612,136 @@ export function registerSqlTool(
               ),
             }
           : {}),
+        // Beside `database`, where a statement's rows are checked at all.
+        ...(account && !cardsApart
+          ? {
+              table: z
+                .string()
+                .min(1)
+                .optional()
+                .describe(
+                  "Only with `database`: the table of that database the statement is about, whose main " +
+                    "full-text column the rows are checked against. Absent, the table the statement's own " +
+                    "text search names.",
+                ),
+            }
+          : {}),
       },
     },
-    batched("sql", async ({ query, embed: embeds, question, budget, expand, database, share }) => {
-      // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
-      // here, before a placeholder is embedded or a request made. So is a
-      // write among `queries` in any mode: the statements of a batch run at
-      // the same time, so none may depend on what another changed.
-      const refused = readOnly || share !== undefined ? writeWord(withoutComments(query)) : null;
-      if (refused !== null && readOnly) {
-        return fail(
-          `sql refused: this server is read-only, so only a read runs (a SELECT, or a WITH that only selects), ` +
-            `and this statement names ${refused}. Nothing was sent or run.`,
-        );
-      }
-      if (refused !== null) {
-        return fail(
-          "sql refused: `queries` runs reads only (a SELECT, or a WITH that only selects), and this " +
-            `statement names ${refused}. Send a statement that writes alone, as \`query\`. Nothing was sent or run.`,
-        );
-      }
-      try {
-        // The `table` scope (INFINO_MCP_SCOPE): a statement that reaches
-        // another table of the database is refused here, before a placeholder
-        // is embedded or a request made. Another table is one the database
-        // lists now, by any spelling of its name (bare, quoted, qualified, or
-        // as a search function's argument); a column or a string that shares
-        // its name is refused with it, which errs the safe way. Listed afresh
-        // for every statement: a table made a moment ago must not pass.
-        if (alone !== undefined) {
-          const outside = tablesReached(
-            withoutComments(query),
-            db.listTables().filter((name) => name !== alone),
+    batched(
+      "sql",
+      async ({ query, embed: embeds, question, budget, expand, database, table: about, share }) => {
+        // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
+        // here, before a placeholder is embedded or a request made. So is a
+        // write among `queries` in any mode: the statements of a batch run at
+        // the same time, so none may depend on what another changed.
+        const refused = readOnly || share !== undefined ? writeWord(withoutComments(query)) : null;
+        if (refused !== null && readOnly) {
+          return fail(
+            `sql refused: this server is read-only, so only a read runs (a SELECT, or a WITH that only selects), ` +
+              `and this statement names ${refused}. Nothing was sent or run.`,
           );
-          if (outside.length > 0) {
+        }
+        if (refused !== null) {
+          return fail(
+            "sql refused: `queries` runs reads only (a SELECT, or a WITH that only selects), and this " +
+              `statement names ${refused}. Send a statement that writes alone, as \`query\`. Nothing was sent or run.`,
+          );
+        }
+        try {
+          // The `table` scope (INFINO_MCP_SCOPE): a statement that reaches
+          // another table of the database is refused here, before a placeholder
+          // is embedded or a request made. Another table is one the database
+          // lists now, by any spelling of its name (bare, quoted, qualified, or
+          // as a search function's argument); a column or a string that shares
+          // its name is refused with it, which errs the safe way. Listed afresh
+          // for every statement: a table made a moment ago must not pass.
+          if (alone !== undefined) {
+            const outside = tablesReached(
+              withoutComments(query),
+              db.listTables().filter((name) => name !== alone),
+            );
+            if (outside.length > 0) {
+              return fail(
+                `sql refused: this server is held to the ${alone} table (INFINO_MCP_SCOPE=table), and the ` +
+                  `statement names ${outside.join(", ")}, another table of its database. Nothing was sent or run.`,
+              );
+            }
+          }
+          const texts = embeds as Record<string, string> | undefined;
+          const other = otherDatabase(data, database);
+          if (about !== undefined && database === undefined) {
             return fail(
-              `sql refused: this server is held to the ${alone} table (INFINO_MCP_SCOPE=table), and the ` +
-                `statement names ${outside.join(", ")}, another table of its database. Nothing was sent or run.`,
+              "sql refused: `table` goes with `database`, naming the table of that database the statement is " +
+                "about; pass the database, or drop `table`. Nothing was sent or run.",
             );
           }
-        }
-        const texts = embeds as Record<string, string> | undefined;
-        const other = otherDatabase(data, database);
-        const filled = await applyEmbeds(
-          query,
-          texts,
-          data ? (table, column) => data.serviceEmbeds(other, table, column) : undefined,
-        );
-        const sql = guardSql(filled.sql);
-        // The statement as the service is sent it, when it holds a query the
-        // service embeds: such a statement runs over the service's REST
-        // routes, never through the binding, which would send the marker.
-        const sent = filled.folded.length > 0 ? foldedForService(sql, filled.folded) : sql;
-        const overRest = sent !== sql;
-        const code = withoutComments(sql);
-        // What an account with the agent tools on adds applies to reads alone.
-        const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
-        const extras = {
-          statement: query,
-          code,
-          embeds: texts,
-          budget: budget ?? budgetByDefault,
-          expand,
-          share,
-        };
-        if (other !== undefined) return await readOnDatabase(other, extras, sent, question);
-        if (agentApi && agentTools) {
-          const verdict = await joinGate(code, knownTables(), keysAmong);
-          if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
-        }
-        const searched = agentApi && !cardsApart ? searchedTextColumn(code) : null;
-        // The grader orders a read for its question, in the call that runs it.
-        const asked = reads ? question?.trim() || undefined : undefined;
-        if (agentApi && (searched || asked)) {
+          const filled = await applyEmbeds(
+            query,
+            texts,
+            data ? (table, column) => data.serviceEmbeds(other, table, column) : undefined,
+          );
+          const sql = guardSql(filled.sql);
+          // The statement as the service is sent it, when it holds a query the
+          // service embeds: such a statement runs over the service's REST
+          // routes, never through the binding, which would send the marker.
+          const sent = filled.folded.length > 0 ? foldedForService(sql, filled.folded) : sql;
+          const overRest = sent !== sql;
+          const code = withoutComments(sql);
+          // What an account with the agent tools on adds applies to reads alone.
+          const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
+          const extras = {
+            statement: query,
+            code,
+            embeds: texts,
+            budget: budget ?? budgetByDefault,
+            expand,
+            share,
+          };
+          if (other !== undefined) return await readOnDatabase(other, extras, sent, question, about);
+          if (agentApi && agentTools) {
+            const verdict = await joinGate(code, knownTables(), keysAmong);
+            if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
+          }
+          const searched = agentApi && !cardsApart ? searchedTextColumn(code) : null;
+          // The grader orders a read for its question, in the call that runs it.
+          const asked = reads ? question?.trim() || undefined : undefined;
+          if (agentApi && (searched || asked)) {
+            const t0 = performance.now();
+            try {
+              const checked = await agentApi.querySqlChecked(
+                sent,
+                searched ? { ...searched, ...(question ? { question } : {}) } : null,
+                asked ? { question: asked } : undefined,
+              );
+              const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
+              if (reads) {
+                return await readResult(extras, checked.rows, tookMs, {
+                  ...(searched ? { validation: checked.validation ?? {} } : {}),
+                  rerank: checked.rerank,
+                });
+              }
+              return ok({ rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs });
+            } catch (err) {
+              // A statement with no text search was sent for its order alone:
+              // whatever kept that from answering, it runs below as it always has.
+              if (searched && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
+              // A deployment that cannot check results runs the query unchecked.
+            }
+          }
           const t0 = performance.now();
-          try {
-            const checked = await agentApi.querySqlChecked(
-              sent,
-              searched ? { ...searched, ...(question ? { question } : {}) } : null,
-              asked ? { question: asked } : undefined,
-            );
-            const tookMs = Math.round((performance.now() - t0) * 1000) / 1000;
-            if (reads) {
-              return await readResult(extras, checked.rows, tookMs, {
-                ...(searched ? { validation: checked.validation ?? {} } : {}),
-                rerank: checked.rerank,
-              });
-            }
-            return ok({ rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs });
-          } catch (err) {
-            // A statement with no text search was sent for its order alone:
-            // whatever kept that from answering, it runs below as it always has.
-            if (searched && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
-            // A deployment that cannot check results runs the query unchecked.
-          }
+          const { value: rows, tookMs } = overRest
+            ? {
+                value: await data!.client().querySql(sent),
+                tookMs: Math.round((performance.now() - t0) * 1000) / 1000,
+              }
+            : timed(() => db.querySql(sql));
+          if (reads) return await readResult(extras, rows as RowRecord[], tookMs);
+          return ok({ rows, took_ms: tookMs });
+        } catch (err) {
+          return fail(`sql failed: ${errText(err)}`);
         }
-        const t0 = performance.now();
-        const { value: rows, tookMs } = overRest
-          ? {
-              value: await data!.client().querySql(sent),
-              tookMs: Math.round((performance.now() - t0) * 1000) / 1000,
-            }
-          : timed(() => db.querySql(sql));
-        if (reads) return await readResult(extras, rows as RowRecord[], tookMs);
-        return ok({ rows, took_ms: tookMs });
-      } catch (err) {
-        return fail(`sql failed: ${errText(err)}`);
-      }
-    }),
+      },
+    ),
   );
 }
