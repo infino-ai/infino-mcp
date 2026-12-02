@@ -119,8 +119,15 @@ const tableIn = (query) =>
 
 /** A stand-in for the service, recording every request with the table it
  * names. `features` answers the features route; `schemaDelayMs` holds every
- * schema answer back that long; `schemaStatus` fails the schema route. */
-async function standIn({ features = { agent_apis: true }, schemaDelayMs = 0, schemaStatus = 200 } = {}) {
+ * schema answer back that long; `schemaStatus` fails the schema route;
+ * `embedStatus` fails every search by meaning, as a service whose embedding
+ * server is down does. */
+async function standIn({
+  features = { agent_apis: true },
+  schemaDelayMs = 0,
+  schemaStatus = 200,
+  embedStatus = 200,
+} = {}) {
   const seen = [];
   const server = createServer((req, res) => {
     let raw = "";
@@ -172,6 +179,9 @@ async function standIn({ features = { agent_apis: true }, schemaDelayMs = 0, sch
           : send(404, { error: "no hydrate job for the table" });
       }
       if (route === "join_keys") return send(200, { joins: [] });
+      if (route === "vector_search" && embedStatus !== 200) {
+        return send(embedStatus, { error: "embedding endpoint unavailable: retry once it is back" });
+      }
       if (route === "vector_search") return send(200, [{ _id: 7, score: 0.12 }]);
       if (route === "hybrid_search" || route === "bm25_search") {
         return send(200, [{ _id: 7, body: `a hit in ${table}`, score: 0.03 }]);
@@ -441,6 +451,41 @@ test("a table that cannot be read leaves the general descriptions, and the serve
   assert.ok(listed.ok, listed.text);
 });
 
+test("an embedding server that is down at startup leaves who embeds unsaid, and a search fails as temporary", async () => {
+  const served = await serve(FIXED, { embedStatus: 503 });
+  // The table is described all the same, with no embedder named either way.
+  for (const name of ["infino_sql", "infino_hybrid_search"]) {
+    const text = description(served, name);
+    assert.match(text, /\bconversations\b/, name);
+    assert.doesNotMatch(
+      text,
+      /this server's embedder|Infino Cloud embeds a query|Infino Cloud's embedding/,
+      name,
+    );
+  }
+  assert.match(
+    description(served, "infino_sql"),
+    /Vector column: embedding; a query for it is embedded for you\. /,
+  );
+  assert.match(description(served, "infino_sql"), /its text embedded for you, so it costs you nothing/);
+  const said = served.log.stderr.split("\n").filter((line) => line.startsWith("INFINO_MCP_TABLE"));
+  assert.equal(said.length, 1, served.log.stderr);
+  assert.match(
+    said[0],
+    /^INFINO_MCP_TABLE: who embeds a query for conversations\.embedding is not known yet, so the descriptions do not say: .*the service answered 503: embedding endpoint unavailable/,
+  );
+
+  // With a question the service runs the search: it is not ranked by
+  // keywords alone as if the table had no vector column.
+  const asked = await served.call("infino_hybrid_search", { query: "refund", question: "who asked?" });
+  assert.ok(!asked.ok);
+  assert.match(
+    asked.text,
+    /^hybrid_search failed: the service cannot embed a query for conversations\.embedding right now \(.*503.*\)\. This is temporary\. .* Retry in a few seconds\.$/,
+  );
+  assert.ok(!asked.asked.some((r) => r.route === "hybrid_search" || r.route === "bm25_search"));
+});
+
 test("a read slower than the startup budget leaves the general descriptions, and the tools then use it", async () => {
   const plain = await serve();
   // Had startup waited the read out, the descriptions would be the table's.
@@ -583,6 +628,29 @@ test("in the table scope the tools the binding runs refuse another table, and th
   assert.ok(svc.seen.length > asked);
 });
 
+test("read-only in the table scope keeps the status of a load, held to the fixed table", async () => {
+  const { call, svc, tools, instructions } = await serve({ ...HELD, INFINO_MCP_READ_ONLY: "1" });
+  assert.ok(!tools.has("infino_hydrate") && !tools.has("infino_hydrate_cancel"));
+  const status = tools.get("infino_hydrate_status");
+  assert.ok(status, "the status of a load is not offered");
+  assert.ok(!("database" in status.inputSchema.properties));
+  assert.match(instructions, /\n- infino_hydrate_status - /);
+
+  const asked = svc.seen.length;
+  const refused = await call("infino_hydrate_status", { table: "tickets" });
+  assert.ok(!refused.ok);
+  assert.match(refused.text, REFUSED);
+  assert.equal(svc.seen.length, asked, "a refused call reached the service");
+
+  const own = await call("infino_hydrate_status", { table: "conversations" });
+  assert.ok(own.ok, own.text);
+  assert.deepEqual(JSON.parse(own.text), CONVERSATIONS_LOAD);
+  assert.deepEqual(
+    own.asked.map((r) => [r.route, r.table]),
+    [["hydrate", "conversations"]],
+  );
+});
+
 test("in the table scope infino_sql refuses a statement that reaches another table", async () => {
   const { call } = await serve(HELD);
   for (const query of [
@@ -681,6 +749,7 @@ test("read-only, the table scope and a fixed table together: one table, reads on
       "infino_count",
       "infino_sql",
       "infino_describe_columns",
+      "infino_hydrate_status",
       "infino_page",
       "infino_find",
       "infino_read",
@@ -1039,7 +1108,8 @@ test("the instructions name the fixed table's own tools, and only tools the clie
   assert.doesNotMatch(held, /infino_join_keys|infino_list_databases|other tables|the cards of the tables/);
 
   const readOnly = await every({ ...FIXED, INFINO_MCP_READ_ONLY: "1" });
-  assert.doesNotMatch(readOnly, /infino_hydrate|Writing data/);
+  assert.doesNotMatch(readOnly, /infino_hydrate\b|infino_hydrate_cancel|Writing data/);
+  assert.match(readOnly, /\n- infino_hydrate_status - where a load of a table stands: /);
   assert.match(readOnly, /\n\nThis server is read-only: /);
 
   const database = await every({ ...FIXED, INFINO_MCP_SCOPE: "database" });

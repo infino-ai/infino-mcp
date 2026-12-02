@@ -196,6 +196,8 @@ const routes = (sent) => sent.map((r) => [r.route, r.binding]);
 const CHECK = (table, column) => ({ table_name: table, field_name: column, query_text: "check", k: 1 });
 
 const OPENED = (table) => ({ route: "schema", binding: true, body: { encoding: "ipc", table_name: table } });
+/** The read of a table's shape, which this stand-in does not serve. */
+const SHAPE = (table) => ({ route: "schema", binding: false, body: { table_name: table } });
 const SEARCH_KEYS = ["table", "query", "score_kind", "results", "took_ms"];
 const NOTE = /embedded by the service, with the model that filled the table, not by this server\.$/;
 
@@ -400,6 +402,10 @@ test("hybrid search of a table the service embedded runs on the service, with th
   assert.ok(result.ok, result.text);
   assert.deepEqual(result.sent, [
     OPENED("docs"),
+    // No column named: which one is full-text indexed is asked of the
+    // table's shape, and of the schema document where that is not served.
+    SHAPE("docs"),
+    { route: "schema", binding: true, body: { encoding: "document", table_name: "docs" } },
     { route: "vector_search", binding: false, body: CHECK("docs", "embedding") },
     {
       route: "hybrid_search",
@@ -468,13 +474,17 @@ test("a table this server embedded is searched as it always was, on either kind 
     const first = await on.call(tool, args);
     const second = await on.call(tool, args);
     const check = { route: "vector_search", binding: false, body: CHECK("notes", "vec") };
+    // A hybrid search that names no column also asks the table's shape which
+    // column is full-text indexed, on each call while it is not served.
+    const shape = tool === "infino_hybrid_search" ? [SHAPE("notes")] : [];
     assert.deepEqual(
       first.sent.filter((r) => !r.binding),
-      tool === LOCAL_CALLS[0].tool ? [check] : [],
+      tool === LOCAL_CALLS[0].tool ? [check] : shape,
       `${tool}: asked once, on the first call that needs it`,
     );
-    assert.ok(
-      second.sent.every((r) => r.binding),
+    assert.deepEqual(
+      second.sent.filter((r) => !r.binding),
+      shape,
       tool,
     );
     // The binding is sent the same request, with the same vector, and the
@@ -516,29 +526,57 @@ test("of two vector columns, a search that names none takes the one the service 
 
 // --- when the service cannot say -------------------------------------------------
 
-test("a check that fails falls back to this server's embedder, and is asked again", async () => {
-  const { call } = await serve(ON);
-  const args = { table: "flaky", query: "rust jobs", k: 3 };
-  // The embedding server is down for the check: nothing is established, so
-  // the search runs as it always has, through the binding.
-  const first = await call("infino_semantic_search", args);
-  assert.deepEqual(routes(first.sent), [
-    ["schema", true],
-    ["vector_search", false],
-    ["vector_search", true],
-  ]);
-  assert.deepEqual(first.sent[1].body, CHECK("flaky", "embedding"));
-  assert.ok(first.embedded.includes("rust jobs"));
-  // Not kept: the next search asks again, hears yes, and the service embeds.
-  const second = await call("infino_semantic_search", args);
-  assert.ok(second.ok, second.text);
-  assert.deepEqual(routes(second.sent), [
-    ["schema", true],
-    ["vector_search", false],
-    ["vector_search", false],
-  ]);
-  assert.equal(second.sent[2].body.query_text, "rust jobs");
-  assert.deepEqual(second.embedded, []);
+/** What a call reads when the service's embedding server is down for the
+ * check, after the tool's own `<op> failed: `. */
+const UNAVAILABLE =
+  "the service cannot embed a query for flaky.embedding right now (vector_search: the service answered " +
+  "503: the embedding server is starting). This is temporary. Nothing was searched, and this server's own " +
+  "embedder was not used in its place, since its vectors need not match the column. Retry in a few seconds.";
+
+test("a check the service cannot answer fails the call as temporary, embeds nothing here, and is asked again", async () => {
+  for (const [tool, op, args, route] of [
+    [
+      "infino_semantic_search",
+      "semantic_search",
+      { table: "flaky", query: "rust jobs", k: 3 },
+      "vector_search",
+    ],
+    [
+      "infino_hybrid_search",
+      "hybrid_search",
+      { table: "flaky", query: "rust jobs", k: 3, column: "content" },
+      "hybrid_search",
+    ],
+    [
+      "infino_sql",
+      "sql",
+      { query: "SELECT id FROM vector_search('flaky', 'embedding', {{q}}, 5)", embed: { q: "rust jobs" } },
+      "query_sql",
+    ],
+  ]) {
+    // A server of its own: the stand-in's embedding server is down once.
+    const { call } = await serve(ON);
+    // The embedding server is down for the check: who embeds is not known,
+    // so nothing is searched and this server's embedder is not tried.
+    const first = await call(tool, args);
+    assert.ok(!first.ok, tool);
+    assert.equal(first.text, `${op} failed: ${UNAVAILABLE}`);
+    const asked = first.sent.filter((r) => !r.binding);
+    assert.deepEqual(asked, [{ route: "vector_search", binding: false, body: CHECK("flaky", "embedding") }]);
+    assert.ok(!first.sent.some((r) => r.route === route && r !== asked[0]), `${tool} searched`);
+    assert.deepEqual(first.embedded, [], tool);
+    // Not kept: the next call asks again, hears yes, and the service embeds.
+    const second = await call(tool, args);
+    assert.ok(second.ok, second.text);
+    const again = second.sent.filter((r) => !r.binding);
+    assert.deepEqual(again[0].body, CHECK("flaky", "embedding"));
+    assert.equal(again.at(-1).route, route);
+    assert.ok(JSON.stringify(again.at(-1).body).includes("rust jobs"), tool);
+    assert.deepEqual(second.embedded, [], tool);
+    // Kept now: a third call does not ask.
+    const third = await call(tool, args);
+    assert.ok(!third.sent.some((r) => r.body?.query_text === "check"), tool);
+  }
 });
 
 test("the answer is kept by database, table and column until the table is forgotten", async () => {
@@ -567,17 +605,24 @@ test("the answer is kept by database, table and column until the table is forgot
     "vector_search/sales notes.vec",
     "vector_search/support docs.embedding",
   ]);
-  // No answer reads as no, and is asked for again each time.
-  assert.equal(await data.serviceEmbeds(undefined, "flaky", "embedding"), false);
+  // No answer is neither yes nor no: the caller hears so, and it is asked
+  // for again each time.
+  for (let ask = 0; ask < 2; ask++) {
+    await assert.rejects(
+      data.serviceEmbeds(undefined, "flaky", "embedding"),
+      /^EmbeddingUnavailableError: the service cannot embed a query for flaky\.embedding right now /,
+    );
+  }
   answers.flaky = 200;
   assert.equal(await data.serviceEmbeds(undefined, "flaky", "embedding"), true);
-  assert.equal(asked.filter((line) => line.includes("flaky")).length, 2);
+  assert.equal(await data.serviceEmbeds(undefined, "flaky", "embedding"), true);
+  assert.equal(asked.filter((line) => line.includes("flaky")).length, 3, "the yes is kept");
   // A table loaded again may have changed hands.
   data.forget(undefined, "notes");
   answers.notes = 200;
   assert.equal(await data.serviceEmbeds(undefined, "notes", "vec"), true);
   assert.equal(await data.serviceEmbeds(undefined, "docs", "embedding"), true);
-  assert.equal(asked.length, 6);
+  assert.equal(asked.length, 7);
 });
 
 // --- another database of the account ---------------------------------------------

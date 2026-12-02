@@ -23,6 +23,7 @@ import {
   type Join,
 } from "../join-gate.js";
 import type { RowRecord } from "../platform/client.js";
+import { NO_CONNECTED } from "../platform/graph-expand.js";
 import {
   SQL_RESULT_CHAR_BUDGET,
   budgetSqlRows,
@@ -309,6 +310,8 @@ export function registerSqlTool(
     other?: string,
   ) {
     let connected = null;
+    // Why `expand` added nothing, said in the result in place of `connected`.
+    let graph: string | undefined;
     if (asked.expand) {
       // An aggregate's rows seed nothing; the words the statement searched by
       // still find the facts holding them. A statement over several tables has
@@ -320,11 +323,13 @@ export function registerSqlTool(
         .join(" ")
         .trim();
       if (named.length === 1) {
-        connected = await agentApi!.connected(named[0], rows, {
-          statement: asked.statement,
-          ...(embedded ? { query: embedded } : {}),
-        });
-      }
+        connected = await agentApi!.connected(
+          named[0],
+          rows,
+          { statement: asked.statement, ...(embedded ? { query: embedded } : {}) },
+          (reason) => (graph = reason),
+        );
+      } else graph = NO_CONNECTED.notOneTable;
     }
     let out: Record<string, unknown>[] = rows;
     let validation = checked.validation;
@@ -349,7 +354,7 @@ export function registerSqlTool(
       rows: out,
       ...(hint ? { hint } : {}),
       ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
-      ...(connected ? { connected } : {}),
+      ...(connected ? { connected } : graph ? { graph } : {}),
       ...(validation ? { validation } : {}),
       took_ms: tookMs,
     });

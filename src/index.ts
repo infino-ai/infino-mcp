@@ -257,6 +257,7 @@ const server = new McpServer(
             apiTools: ctx.apiTools === true,
             account: reachesAccount(ctx),
             hydrate: ctx.data !== undefined && !readOnly,
+            hydrateStatus: ctx.data !== undefined && readOnly,
           }) + "\n\n"
         : "Infino is an embedded retrieval engine for data on object storage: full-text (BM25), vector, " +
           "hybrid, and SQL search over one copy of the data, in-process, with no separate server or managed " +
@@ -306,14 +307,14 @@ if (agentApi && agentTools) registerAgentTools(server, ctx, agentApi, ask);
 // (tools/databases.ts) and the tools that read a table's rows over the
 // service's REST routes (tools/platform.ts). The hydrate tools
 // (tools/hydrate.ts) share the table shapes the read tools keep, so a load
-// drops what is remembered of its table. A read-only server offers none of
-// the three: a load and its cancel write, and the status of a load is only
-// asked beside them.
+// drops what is remembered of its table. A read-only server offers the
+// status of a load alone: reading it changes nothing, and a load and its
+// cancel write.
 if (ctx.data) {
   // The listing of the account's databases goes with reaching them: a server
   // held to its own database (INFINO_MCP_SCOPE) does not offer it.
   if (reachesAccount(ctx)) registerDatabaseTools(server, ctx);
-  if (!readOnly) registerHydrateTools(server, ctx);
+  registerHydrateTools(server, ctx);
   registerPageTools(server, ctx, webFetchTool);
 }
 // infino_find and infino_read, over the service or a local catalog, and

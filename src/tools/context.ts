@@ -65,8 +65,10 @@ export interface FixedTable {
   shape: TableShape;
   /** Its card, laid out within the card budget, when the service has one. */
   card?: RowRecord;
-  /** Whether the service embeds a query for its vector column. */
-  serviceEmbeds: boolean;
+  /** Whether the service embeds a query for its vector column. Absent when
+   * startup could not learn it (the service's embedding server was down or
+   * starting): the descriptions then name no embedder. */
+  serviceEmbeds?: boolean;
   /** Whether the table is a local catalog's: the tools that read cards and
    * join keys are then not offered, so its descriptions name neither. */
   local?: boolean;

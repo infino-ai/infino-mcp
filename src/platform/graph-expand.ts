@@ -74,6 +74,25 @@ export function isUncovered(note: string | null): boolean {
   return note !== null && UNCOVERED_NOTES.some((prefix) => note.startsWith(prefix));
 }
 
+/** Why an expansion that was asked for added no `connected` section: one
+ * plain sentence the caller puts in its result as `graph`, so the model
+ * that asked reads the reason rather than guessing at an absence. In words
+ * of its own, never the service's note, which names the service's settings. */
+export const NO_CONNECTED = {
+  noGraph: "No `connected` section: the service builds no graph for this deployment.",
+  tableLeftOut: "No `connected` section: the service's graph does not cover this table.",
+  noRows: "No `connected` section: the result has no rows for the graph to start from.",
+  noSeeds: "No `connected` section: the graph holds nothing to start from for these rows.",
+  nothingLinked: "No `connected` section: the graph links no other rows or facts to this result.",
+  shownBefore:
+    "No `connected` section: what the graph links to this result was returned earlier in this session.",
+  failed: "No `connected` section: the graph request failed, so the result stands without it.",
+  unavailable: "No `connected` section: the service's graph is not available to this connection.",
+  notOneTable:
+    "No `connected` section: `expand` adds to a read over one table, and this statement names none or " +
+    "several, or calls a graph function itself.",
+} as const;
+
 /** The sentence beside the neighbours: what they are and that they cite
  * like any row. */
 export const CONNECTED_NOTE =
@@ -192,11 +211,12 @@ function readAnswer(answer: RowRecord): {
 /** The rows of the tables the service's graph links to `rows` of `source`,
  * a table, and the facts its graph holds for them and for what the
  * retrieval `searched` by: null when nothing is new to this session to walk
- * from or search by, or the service reaches nothing new. `onUncovered` is
- * told when the service says its graph covers nothing from `source`
- * (`UNCOVERED_NOTES`). A failure is the caller's to log; the expansion is
- * an addition to a result that already stands, so a caller treats a throw
- * as no expansion. */
+ * from or search by, or the service reaches nothing new, and `why` is then
+ * told the reason (a sentence of `NO_CONNECTED`). `onUncovered` is told,
+ * with that reason, when the service says its graph covers nothing from
+ * `source` (`UNCOVERED_NOTES`). A failure is the caller's to log; the
+ * expansion is an addition to a result that already stands, so a caller
+ * treats a throw as no expansion. */
 export async function expandAcrossGraph(
   db: GraphDb,
   source: string,
@@ -204,12 +224,17 @@ export async function expandAcrossGraph(
   opts: {
     trace?: (line: string) => void;
     memory?: ExpansionMemory;
-    onUncovered?: () => void;
+    onUncovered?: (why: string) => void;
     searched?: Searched;
+    why?: (reason: string) => void;
   } = {},
 ): Promise<GraphExpansion | null> {
   const searched = searchesBy(opts.searched) ? opts.searched : undefined;
-  if (rows.length === 0 && !searched) return null;
+  const none = (reason: string) => {
+    opts.why?.(reason);
+    return null;
+  };
+  if (rows.length === 0 && !searched) return none(NO_CONNECTED.noRows);
   // One line per attempt, so a log says whether the graph was reached at
   // all: how many rows seeded, what came back.
   const trace = opts.trace ?? (() => {});
@@ -219,10 +244,16 @@ export async function expandAcrossGraph(
   // With nothing new to walk from, the words searched still find facts.
   if (fresh.length === 0 && !searched) {
     trace(`graph expansion: ${source} ${rows.length} row(s), all walked from before this session`);
-    return null;
+    return none(NO_CONNECTED.shownBefore);
   }
   const answer = readAnswer(await db.graphExpand(source, fresh.map(withIdAsText), searched));
-  if (isUncovered(answer.note)) opts.onUncovered?.();
+  // The first of UNCOVERED_NOTES is the deployment with no graph at all.
+  const uncovered = !isUncovered(answer.note)
+    ? null
+    : answer.note!.startsWith(UNCOVERED_NOTES[0])
+      ? NO_CONNECTED.noGraph
+      : NO_CONNECTED.tableLeftOut;
+  if (uncovered) opts.onUncovered?.(uncovered);
   if (memory) holdAll(memory.seeds, source, fresh);
   const unseen: GraphNeighbours[] = answer.tables.map(({ table, rows: reached }) => {
     const kept = memory ? reached.filter((row) => isNew(memory.rows, table, row)) : reached;
@@ -247,7 +278,15 @@ export async function expandAcrossGraph(
   // Every row the service reached, whole: its `_id` and every value as the
   // table holds it. Nothing here cuts a value or drops a row for its size.
   const tables = unseen.filter((t) => t.rows.length > 0);
-  if (tables.length === 0 && facts.length === 0) return null;
+  if (tables.length === 0 && facts.length === 0) {
+    if (uncovered) return none(uncovered);
+    // The service reached something, or these rows were walked from before:
+    // this session has carried it already.
+    const reached = answer.tables.some((t) => t.rows.length > 0) || answer.facts.length > 0;
+    if (reached || (rows.length > 0 && fresh.length === 0)) return none(NO_CONNECTED.shownBefore);
+    if (rows.length === 0) return none(NO_CONNECTED.noRows);
+    return none(answer.seeds === 0 ? NO_CONNECTED.noSeeds : NO_CONNECTED.nothingLinked);
+  }
   return { seeds: answer.seeds, tables, ...(facts.length ? { facts } : {}), note: CONNECTED_NOTE };
 }
 
@@ -265,11 +304,13 @@ export const GRAPH_BACKOFF_MS = 60_000;
 const GRAPH_LASTING_STATUSES = new Set([401, 403, 404, 501]);
 
 /** The expansion of `rows` of `table`, or null when there is none: nothing
- * reached, nothing new, or the graph not there to ask. Never throws. */
+ * reached, nothing new, or the graph not there to ask, and `why` is then
+ * told which (a sentence of `NO_CONNECTED`). Never throws. */
 export type GraphConnector = (
   table: string,
   rows: readonly RowRecord[],
   searched?: Searched,
+  why?: (reason: string) => void,
 ) => Promise<GraphExpansion | null>;
 
 /** The expansions of one session over `db`, with what they share: the rows
@@ -281,17 +322,27 @@ export type GraphConnector = (
  * without it, and `log` gets one line saying why. */
 export function graphConnector(db: GraphDb, log: (line: string) => void = () => {}): GraphConnector {
   const memory = newExpansionMemory();
-  const uncovered = new Set<string>();
+  // Each table the service's graph does not cover, with the reason it gave.
+  const uncovered = new Map<string, string>();
   let off = false;
   let pausedUntil = 0;
-  return async (table, rows, searched) => {
-    if (off || Date.now() < pausedUntil || uncovered.has(table)) return null;
+  return async (table, rows, searched, why) => {
+    const skipped = off
+      ? NO_CONNECTED.unavailable
+      : Date.now() < pausedUntil
+        ? NO_CONNECTED.failed
+        : uncovered.get(table);
+    if (skipped !== undefined) {
+      why?.(skipped);
+      return null;
+    }
     try {
       return await expandAcrossGraph(db, table, rows, {
         memory,
         searched,
         trace: log,
-        onUncovered: () => uncovered.add(table),
+        onUncovered: (reason) => uncovered.set(table, reason),
+        why,
       });
     } catch (err) {
       const lasting = err instanceof PlatformError && GRAPH_LASTING_STATUSES.has(err.status);
@@ -301,6 +352,7 @@ export function graphConnector(db: GraphDb, log: (line: string) => void = () => 
       log(
         `${lasting ? "graph expansion off for this session" : `graph expansion paused for ${GRAPH_BACKOFF_MS / 1000} s`}: ${message}`,
       );
+      why?.(lasting ? NO_CONNECTED.unavailable : NO_CONNECTED.failed);
       return null;
     }
   };

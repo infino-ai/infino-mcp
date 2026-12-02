@@ -28,7 +28,6 @@ const WRITE_TOOLS = [
   "infino_update_documents",
   "infino_delete_documents",
 ];
-const HYDRATE_TOOLS = ["infino_hydrate", "infino_hydrate_status", "infino_hydrate_cancel"];
 
 /** The built server over stdio with `env`, and what it wrote to stderr. */
 async function spawn(env) {
@@ -219,7 +218,7 @@ async function standIn() {
   return { seen, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
 
-test("on an Infino Cloud account the load tools are gone and a write through SQL makes no request", async () => {
+test("on an Infino Cloud account a load and its cancel are gone and a write through SQL makes no request", async () => {
   const svc = await standIn();
   const reader = await spawn({
     INFINO_MCP_URI: svc.uri,
@@ -230,10 +229,11 @@ test("on an Infino Cloud account the load tools are gone and a write through SQL
   try {
     const { tools } = await reader.client.listTools();
     const names = tools.map((t) => t.name);
-    for (const name of [...WRITE_TOOLS, ...HYDRATE_TOOLS])
+    for (const name of [...WRITE_TOOLS, "infino_hydrate", "infino_hydrate_cancel"])
       assert.ok(!names.includes(name), `${name} is offered`);
-    // The account's read tools are all still there.
+    // The account's read tools are all still there, the status of a load among them.
     for (const name of [
+      "infino_hydrate_status",
       "infino_list_databases",
       "infino_find",
       "infino_read",

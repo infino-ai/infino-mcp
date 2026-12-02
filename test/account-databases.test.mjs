@@ -715,13 +715,42 @@ test("the load tools take an optional database in the account scope, and in no n
       assert.doesNotMatch(held.get(name).description, /`database`/, name);
     }
   }
-  // Read-only mode removes the load and its cancel (and the status asked beside them), whatever the scope.
+  // Read-only mode removes the load and its cancel, whatever the scope. The status stays (below).
   const reader = await offered({ INFINO_MCP_READ_ONLY: "1" });
-  for (const name of LOAD_TOOLS) assert.ok(!reader.has(name), `${name} offered read-only`);
+  for (const name of ["infino_hydrate", "infino_hydrate_cancel"])
+    assert.ok(!reader.has(name), `${name} offered read-only`);
   // And an account without the features is offered none of it.
   const { client } = await serve(OFF);
   const plain = (await client.listTools()).tools.map((t) => t.name);
   for (const name of LOAD_TOOLS) assert.ok(!plain.includes(name), name);
+});
+
+test("read-only mode keeps the status of a load, with `database` in the account scope alone", async () => {
+  const { client, call } = await serve(ON, { INFINO_MCP_READ_ONLY: "1" });
+  const tools = new Map((await client.listTools()).tools.map((t) => [t.name, t]));
+  const status = tools.get("infino_hydrate_status");
+  assert.ok(status, "the status of a load is not offered read-only");
+  assert.equal(status.annotations.readOnlyHint, true);
+  assert.deepEqual(Object.keys(status.inputSchema.properties), ["table", "database"]);
+  assert.deepEqual(status.inputSchema.required, ["table"]);
+  // It does not send the model to a tool that is not offered.
+  for (const [name, tool] of tools) assert.doesNotMatch(tool.description, /infino_hydrate\b/, name);
+  assert.doesNotMatch(client.getInstructions(), /infino_hydrate\b|infino_hydrate_cancel/);
+
+  const there = await call("infino_hydrate_status", { table: "exports", database: "archive" });
+  assert.deepEqual(there.routes, ["hydrate/archive"]);
+  assert.equal(there.sent[0].method, "GET");
+  assert.deepEqual(there.body, { database: "archive", job: "exports-1", state: "running", in: "archive" });
+  const here = await call("infino_hydrate_status", { table: "exports" });
+  assert.deepEqual(here.routes, ["hydrate/catalog"]);
+  assert.deepEqual(here.body, { job: "exports-1", state: "running", in: "catalog" });
+
+  // Held to the connected database it takes no `database`, and one sent anyway is dropped.
+  const held = await serve(ON, { INFINO_MCP_READ_ONLY: "1", INFINO_MCP_SCOPE: "database" });
+  const narrow = (await held.client.listTools()).tools.find((t) => t.name === "infino_hydrate_status");
+  assert.deepEqual(Object.keys(narrow.inputSchema.properties), ["table"]);
+  const dropped = await held.call("infino_hydrate_status", { table: "exports", database: "archive" });
+  assert.deepEqual(dropped.routes, ["hydrate/catalog"]);
 });
 
 test("a database sent to a load in the database scope is dropped, and the connected database loaded", async () => {
