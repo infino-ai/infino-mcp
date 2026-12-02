@@ -1025,7 +1025,8 @@ test("the instructions name the fixed table's own tools, and only tools the clie
   const every = async (env) => {
     const served = await serve(env);
     for (const name of named(served)) assert.ok(served.tools.has(name), `${name} named and not offered`);
-    assert.doesNotMatch(served.instructions.split("\n\n")[0], /—/);
+    // The guide is plain prose: no long dash (U+2014) in it.
+    assert.ok(!served.instructions.split("\n\n")[0].includes(String.fromCharCode(0x2014)));
     return served.instructions;
   };
 
