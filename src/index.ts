@@ -34,8 +34,12 @@
 // INFINO_MCP_SCOPE is the other: `database` holds an Infino Cloud connection
 // to the database it was pointed at, whatever else the key could see.
 // INFINO_MCP_TABLE names the one table such a connection is for: the Infino
-// Cloud tools read it when a call names none, and their descriptions are
-// written from its columns. The `table` scope holds the session to it.
+// Cloud tools read it when a call names none, and their descriptions and the
+// server's instructions are written from its columns. It applies to a local
+// catalog too, where infino_find and infino_read then run over the binding
+// (local.ts). The `table` scope holds the session to it.
+// INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
+// are otherwise not registered.
 //
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the

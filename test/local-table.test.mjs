@@ -17,6 +17,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { LocalTables } from "../dist/local.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -264,4 +265,39 @@ test("the table scope holds a local catalog to its fixed table", async () => {
   const own = await call("infino_sql", { query: "SELECT COUNT(*) AS n FROM notes" });
   assert.ok(own.ok, own.text);
   assert.equal(Number(own.body.rows[0].n), 3);
+});
+
+test("a local table's shape is read from the indexes its schema declares", () => {
+  const fields = [
+    { id: 1, name: "session_id", type: "utf8", nullable: false },
+    { id: 2, name: "content", type: "large_utf8", nullable: false, index: { kind: "fts" } },
+    { id: 3, name: "tool_result", type: "large_utf8", nullable: false, index: { kind: "fts" } },
+    { id: 4, name: "raw", type: "large_utf8", nullable: false },
+    { id: 5, name: "embedding", type: "vector", dim: 384, nullable: false, index: { kind: "vector" } },
+  ];
+  const asked = [];
+  const local = new LocalTables({
+    listTables: () => ["turns"],
+    schema: (table) => (asked.push(table), { fields }),
+    querySql: () => [],
+  });
+  assert.deepEqual(local.names(), ["turns"]);
+  const shape = local.shape("turns");
+  // Long text no index covers is not taken for searchable.
+  assert.deepEqual(shape.textColumns, ["content", "tool_result"]);
+  assert.equal(shape.textColumnsInferred, false);
+  assert.equal(shape.primaryText, "content");
+  // The vector column is the one the schema indexes: this server's embedder embeds a query for it.
+  assert.equal(shape.vectorColumn, "embedding");
+  // A session is a document, each row's line read from every full-text column.
+  assert.deepEqual(shape.document, {
+    pathColumn: "session_id",
+    textColumn: "content",
+    orderColumn: null,
+    textColumns: ["content", "tool_result"],
+  });
+  // Read afresh on every call, so a table changed since is read as it is.
+  local.shape("turns");
+  assert.deepEqual(asked, ["turns", "turns"]);
+  assert.equal(local.reranksOnRead, false);
 });

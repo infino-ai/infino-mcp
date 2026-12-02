@@ -71,6 +71,12 @@
           "format": "string"
         },
         {
+          "name": "INFINO_MCP_API_TOOLS",
+          "description": "Set (1/true/yes/on) to offer infino_table_card and infino_validate on an Infino Cloud account with the agent tools on; infino_sql then folds in no card and returns its rows without a check.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
           "name": "INFINO_MCP_READ_ONLY",
           "description": "Set (1/true/yes/on) to offer nothing that changes data: the write tools are not listed and infino_sql runs reads only. Applies to local, bucket and Infino Cloud connections.",
           "isRequired": false,
@@ -78,13 +84,13 @@
         },
         {
           "name": "INFINO_MCP_SCOPE",
-          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database; table holds every call to the table INFINO_MCP_TABLE names.",
+          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database; table holds every call to the table INFINO_MCP_TABLE names, on Infino Cloud or a local catalog.",
           "isRequired": false,
           "format": "string"
         },
         {
           "name": "INFINO_MCP_TABLE",
-          "description": "The one table of the connected database the server is for, on an Infino Cloud account with the agent tools on: the Infino Cloud tools read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions are written from its columns and card.",
+          "description": "The one table of the connected database the server is for, on an Infino Cloud account with the agent tools on or on a local catalog (a path or a bucket): the tools that read a table by its shape read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions and the server instructions are written from its columns (and, on Infino Cloud, its card).",
           "isRequired": false,
           "format": "string"
         }

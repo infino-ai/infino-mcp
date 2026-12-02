@@ -434,6 +434,17 @@ test("an account without the agent tools gets none of it: the check alone, the r
   assert.doesNotMatch(sql.inputSchema.properties.question.description, /grader/);
   // `queries` is offered on every connection; the rest is the plain account's.
   assert.deepEqual(Object.keys(sql.inputSchema.properties), ["query", "queries", "embed", "question"]);
+  assert.doesNotMatch(sql.inputSchema.properties.queries.description, /budget/);
+  // Several statements in one call: each is checked as it is alone, and comes back under its query.
+  const batch = await call("infino_sql", { queries: [SEARCH, SEARCH], question });
+  assert.ok(batch.ok, batch.text);
+  assert.deepEqual(
+    batch.sent.map((r) => [r.route, r.body]),
+    Array(2).fill(["query_sql", { query: SEARCH, validate: { ...VALIDATE, question } }]),
+  );
+  for (const one of batch.body.results) {
+    assert.deepEqual(one, { query: SEARCH, rows: wide, validation, took_ms: one.took_ms });
+  }
   // Arguments the account is not offered change nothing when sent anyway.
   const extras = await call("infino_sql", { query: SEARCH, budget: true, expand: true });
   assert.deepEqual(
