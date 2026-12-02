@@ -596,6 +596,8 @@ export interface FixedTableSurface {
   account: boolean;
   /** infino_hydrate and the tools beside it. */
   hydrate: boolean;
+  /** infino_hydrate_status without the other two (read-only mode). */
+  hydrateStatus?: boolean;
 }
 
 const COUNTS_IN_THE_ANSWER =
@@ -705,7 +707,12 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
           "- infino_hydrate - load a dataset into a table from a bucket; infino_hydrate_status follows the " +
             "load, infino_hydrate_cancel stops it. Only when asked.",
         ]
-      : []),
+      : surface.hydrateStatus
+        ? [
+            "- infino_hydrate_status - where a load of a table stands: its state, its progress and, when it " +
+              "failed, the error.",
+          ]
+        : []),
   ];
   const ids = `(SELECT * FROM ${table} WHERE ${key} = '...')`;
   const hits = text

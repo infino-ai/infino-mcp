@@ -6,7 +6,8 @@
 // the load's record, and cancel it. The service does the loading; a call here
 // returns at once with the job. Where the scope is the account, each takes
 // `database`: another database of the account to load into, registered on
-// the account first when it is new.
+// the account first when it is new. A read-only server offers the load's
+// record alone: reading it changes nothing, while a load and its cancel write.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -30,8 +31,13 @@ import {
 } from "./context.js";
 
 export function registerHydrateTools(server: McpServer, ctx: ToolContext): void {
-  const { hosted, data } = ctx;
+  const { hosted, data, readOnly } = ctx;
   if (!data) return;
+  // The two tools that write are registered through this: not at all in
+  // read-only mode, and as any tool otherwise.
+  const registerWrite = (
+    readOnly ? () => undefined : server.registerTool.bind(server)
+  ) as McpServer["registerTool"];
   const held = heldTable(ctx);
   // A load goes into the connected database, or, where the scope is the
   // account, into the database the call names.
@@ -54,7 +60,7 @@ export function registerHydrateTools(server: McpServer, ctx: ToolContext): void 
   // folder of its source, so every remembered shape of the database is.
   const forget = (table?: string, other?: string) => data.forget(other ?? data.database, table);
 
-  server.registerTool(
+  registerWrite(
     "infino_hydrate",
     {
       title: "Load a dataset into a table of the database",
@@ -193,7 +199,9 @@ export function registerHydrateTools(server: McpServer, ctx: ToolContext): void 
       description:
         "The record of the hydrate job that loads (or loaded) a table: its state (pending, running, " +
         "cancelling, stopped, succeeded, failed), the request it runs, its progress and the schema it found, " +
-        "the usage billed so far, and the error when it failed. Ask it after infino_hydrate, and again until " +
+        "the usage billed so far, and the error when it failed. " +
+        // A read-only server does not offer the load itself, so it is not named.
+        (readOnly ? "Ask it again until " : "Ask it after infino_hydrate, and again until ") +
         "the state is succeeded; the table answers queries then.",
       inputSchema: {
         table: z.string().min(1).describe("The table the job loads."),
@@ -214,7 +222,7 @@ export function registerHydrateTools(server: McpServer, ctx: ToolContext): void 
     },
   );
 
-  server.registerTool(
+  registerWrite(
     "infino_hydrate_cancel",
     {
       title: "Stop a load, or clear an ended one",

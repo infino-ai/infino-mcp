@@ -583,6 +583,29 @@ test("in the table scope the tools the binding runs refuse another table, and th
   assert.ok(svc.seen.length > asked);
 });
 
+test("read-only in the table scope keeps the status of a load, held to the fixed table", async () => {
+  const { call, svc, tools, instructions } = await serve({ ...HELD, INFINO_MCP_READ_ONLY: "1" });
+  assert.ok(!tools.has("infino_hydrate") && !tools.has("infino_hydrate_cancel"));
+  const status = tools.get("infino_hydrate_status");
+  assert.ok(status, "the status of a load is not offered");
+  assert.ok(!("database" in status.inputSchema.properties));
+  assert.match(instructions, /\n- infino_hydrate_status - /);
+
+  const asked = svc.seen.length;
+  const refused = await call("infino_hydrate_status", { table: "tickets" });
+  assert.ok(!refused.ok);
+  assert.match(refused.text, REFUSED);
+  assert.equal(svc.seen.length, asked, "a refused call reached the service");
+
+  const own = await call("infino_hydrate_status", { table: "conversations" });
+  assert.ok(own.ok, own.text);
+  assert.deepEqual(JSON.parse(own.text), CONVERSATIONS_LOAD);
+  assert.deepEqual(
+    own.asked.map((r) => [r.route, r.table]),
+    [["hydrate", "conversations"]],
+  );
+});
+
 test("in the table scope infino_sql refuses a statement that reaches another table", async () => {
   const { call } = await serve(HELD);
   for (const query of [
@@ -681,6 +704,7 @@ test("read-only, the table scope and a fixed table together: one table, reads on
       "infino_count",
       "infino_sql",
       "infino_describe_columns",
+      "infino_hydrate_status",
       "infino_page",
       "infino_find",
       "infino_read",
@@ -1039,7 +1063,8 @@ test("the instructions name the fixed table's own tools, and only tools the clie
   assert.doesNotMatch(held, /infino_join_keys|infino_list_databases|other tables|the cards of the tables/);
 
   const readOnly = await every({ ...FIXED, INFINO_MCP_READ_ONLY: "1" });
-  assert.doesNotMatch(readOnly, /infino_hydrate|Writing data/);
+  assert.doesNotMatch(readOnly, /infino_hydrate\b|infino_hydrate_cancel|Writing data/);
+  assert.match(readOnly, /\n- infino_hydrate_status - where a load of a table stands: /);
   assert.match(readOnly, /\n\nThis server is read-only: /);
 
   const database = await every({ ...FIXED, INFINO_MCP_SCOPE: "database" });
