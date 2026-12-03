@@ -709,7 +709,7 @@ test("on Infino Cloud a find matches in every full-text column, with one stateme
     assert.equal(
       statements(one)[0].body.query,
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "path", "body" ' +
-        "FROM token_match('docs', 'body', 'timeout', 'and') LIMIT 500",
+        "FROM token_match('docs', 'body', 'timeout', 'and') ORDER BY _id LIMIT 500",
       where,
     );
     assert.deepEqual(Object.keys(one.body), ["query", "table", "column", "key", "matches", "total"], where);

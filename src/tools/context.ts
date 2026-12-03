@@ -238,9 +238,22 @@ export function annotations(hosted: boolean) {
   return { READ_ONLY, ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE };
 }
 
-// `_id` comes back as a bigint, which JSON can't serialize — render it as a string.
-const toText = (value: unknown) =>
-  JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2);
+// The engine's binding returns every 64-bit integer as a bigint (a count, a
+// sum, a millisecond timestamp), and the service's client the integers past
+// 2^53 (`_id`). JSON.stringify refuses a bigint. One a double holds exactly
+// is written as the number it is; a larger one, which a reader parsing the
+// JSON would round to another value, as the string of its digits.
+export const toText = (value: unknown) =>
+  JSON.stringify(
+    value,
+    (_k, v) =>
+      typeof v === "bigint"
+        ? v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER)
+          ? Number(v)
+          : v.toString()
+        : v,
+    2,
+  );
 
 export const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: toText(value) }] });
 

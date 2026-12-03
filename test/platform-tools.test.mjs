@@ -259,7 +259,7 @@ test("find reads the table's shape once, then matches every word in its text col
   assert.deepEqual(statement.body, {
     query:
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "title", "chunk" ' +
-      "FROM token_match('docs', 'content', 'indemnity  cap  fees ', 'and') LIMIT 1",
+      "FROM token_match('docs', 'content', 'indemnity  cap  fees ', 'and') ORDER BY _id LIMIT 1",
   });
   assert.deepEqual(JSON.parse(found.text), {
     query: 'indemnity -cap "fees"',
@@ -270,6 +270,7 @@ test("find reads the table's shape once, then matches every word in its text col
     matches: [{ _id: 7, title: "msa", chunk: 1, content: "the indemnity cap is twelve months of fees" }],
     total: 2,
     truncated: true,
+    next_skip: 1,
   });
 
   // The shape is kept: a second call over the table is the statement alone,

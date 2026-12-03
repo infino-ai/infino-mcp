@@ -574,7 +574,7 @@ export function fixedFindDescription({ shape, local }: FixedTable): string | nul
     )}), ` +
     `and the text columns (${listed(shape.textColumns, local)}) as snippets of at most ${SNIPPET_CHARS} characters; the ` +
     `whole row is one infino_sql statement away (SELECT * FROM ${table} WHERE ${key} = '...'). \`total\` counts ` +
-    "every matching row; a result cut at `limit` says `truncated`. For meaning or 'which rows are about X' use " +
+    "every matching row; a result cut at `limit` says `truncated` and gives `next_skip`, the `skip` that returns the next rows. For meaning or 'which rows are about X' use " +
     "infino_hybrid_search; for counts and rankings use infino_sql. " +
     readDocumentsSentence(shape)
   ).trimEnd();

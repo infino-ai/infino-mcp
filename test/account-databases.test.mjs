@@ -371,7 +371,7 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
   assert.deepEqual(found.sent.at(-1).body, {
     query:
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "chunk" ' +
-      "FROM token_match('docs', 'content', 'indemnity', 'and') LIMIT 5",
+      "FROM token_match('docs', 'content', 'indemnity', 'and') ORDER BY _id LIMIT 5",
   });
   assert.deepEqual(Object.keys(found.body), ["query", "table", "column", "key", "matches", "total"]);
   const again = await call("infino_find", {
