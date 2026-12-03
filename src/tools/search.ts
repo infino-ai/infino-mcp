@@ -356,7 +356,12 @@ export function registerSearchTools(
         if (!vecCol) {
           // A local table whose vectors sit in a table beside it.
           const beside = locals?.vectors(table);
-          if (!beside) return fail(`semantic_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+          if (!beside) {
+            return fail(
+              `semantic_search: no vector column in '${table}', so there is nothing to rank its meaning by: ` +
+                "pass 'vectorColumn', or search its words with infino_keyword_search or infino_hybrid_search.",
+            );
+          }
           if (filter) {
             return fail(
               `semantic_search: 'filter' does not go with '${table}', whose vectors are kept in ` +
@@ -472,7 +477,8 @@ export function registerSearchTools(
             "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
             "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
             "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
-            "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only).") +
+            "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only). " +
+            "A table with no vector column is ranked by keyword matching alone, and the result says so (`ranking`, `note`).") +
         SEVERAL_SEARCHES +
         (agent
           ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
@@ -612,7 +618,27 @@ export function registerSearchTools(
           // A local table whose vectors sit in a table beside it: the keyword
           // half ranks the column named, or every full-text column.
           const beside = locals?.vectors(table);
-          if (!beside) return fail(`hybrid_search: no vector column in '${table}' — pass 'vectorColumn'.`);
+          // No vectors anywhere, and the call named no vector column: the
+          // keyword half is the whole search, and the result says so. A
+          // vector column the call names and the table lacks is the
+          // engine's to refuse, below.
+          if (!beside) {
+            const { value: results, tookMs } = timed(() =>
+              handle.bm25Search(textCol, query, k, { mode, projection: searchProjection(columns, textCol) }),
+            );
+            return ok({
+              table,
+              column: textCol,
+              query,
+              score_kind: SCORE_KIND.keyword,
+              // The field the search the service runs for a question says
+              // the same thing in, and why in words.
+              ranking: "keyword",
+              note: `${table} has no vector column, so this is ranked by keyword matching alone`,
+              results,
+              took_ms: tookMs,
+            });
+          }
           const searched = column ? [column] : locals!.shape(table).textColumns;
           return await searchBeside(beside, {
             table,

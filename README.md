@@ -328,6 +328,8 @@ Search hits return **full column values** — the `columns` argument is a projec
 
 A keyword, hybrid, token-match or count call that names no `column` reads the table's main full-text indexed column, the one `infino_find` reads. A table that indexes no text column is refused with a pointer to `infino_sql` rather than searched on a guess.
 
+`infino_hybrid_search` on a table with no vector column (and, on a local catalog, no `<table>_vectors` table beside it) ranks by BM25 over the text column alone rather than failing, on every connection and for each query of a batch. The result then carries `ranking: "keyword"`, the keyword `score_kind`, the `column` searched, and a `note` saying the table has no vector column. This applies when the call names no `vectorColumn`; a `vectorColumn` the table does not have still fails. `infino_semantic_search` has nothing to fall back to there: it fails, and its message points at `infino_keyword_search` and `infino_hybrid_search`.
+
 On Infino Cloud the service embeds the query for a vector column it filled, and the server asks it once per column whether it does. Only the service's refusal counts as a no. When its embedding server is down or starting, a search by meaning fails with the service's words and a note to retry, rather than embedding the query here with a model the column was not filled by.
 
 For plain retrieval prefer the dedicated search tools, which embed and project for you. `infino_sql` is for filters, joins, and aggregates, including over a search table function's results, so one query can rank and aggregate at once.

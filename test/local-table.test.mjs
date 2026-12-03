@@ -202,7 +202,7 @@ test("on a local catalog the descriptions and instructions are written from the 
   assert.match(tools.get("infino_find").description, /^Every row of notes whose body holds every word/);
   assert.match(
     tools.get("infino_hybrid_search").description,
-    /^Ranked search over the rows of notes, the table this server is set to: notes has no vector column, .*infino_keyword_search/,
+    /^Ranked search over the rows of notes, the table this server is set to: notes has no vector column, so there is no semantic half: it is ranked by exact keyword matching \(BM25\) over body alone, /,
   );
   assert.match(
     tools.get("infino_read").description,

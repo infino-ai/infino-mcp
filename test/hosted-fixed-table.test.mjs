@@ -329,6 +329,64 @@ test("with the agent tools on, infino_read is offered only where a table in reac
   }
 });
 
+// --- a hybrid search of a table with no vectors ---------------------------------------
+
+test("on Infino Cloud a hybrid search of a table with no vector column ranks by keyword and says so", async () => {
+  const NOTE = "traces has no vector column, so this is ranked by keyword matching alone";
+  for (const features of [{ agent_apis: true }, { agent_apis: false }]) {
+    const where = JSON.stringify(features);
+    const { call } = await serve({}, { features });
+    const hybrid = await call("infino_hybrid_search", { table: "traces", query: "timeout", mode: "and" });
+    assert.ok(hybrid.ok, `${where}: ${hybrid.text}`);
+    assert.deepEqual(
+      [hybrid.body.column, hybrid.body.ranking, hybrid.body.note, hybrid.body.score_kind],
+      ["content", "keyword", NOTE, "bm25 relevance: higher is better"],
+      where,
+    );
+    assert.equal(hybrid.body.results.length, 1, where);
+    // The keyword half alone, run by the binding with the call's own mode;
+    // nothing was embedded and no search by meaning was asked for.
+    const search = last(hybrid, "bm25_search");
+    assert.ok(search.binding, where);
+    assert.deepEqual([search.body.field_name, search.body.mode], ["content", "and"], where);
+    assert.ok(!hybrid.asked.some((r) => ["hybrid_search", "vector_search"].includes(r.route)), where);
+
+    const several = await call("infino_hybrid_search", { table: "traces", queries: ["a", "b"] });
+    assert.deepEqual(
+      several.body.results.map((r) => [r.query, r.ranking, r.note]),
+      [
+        ["a", "keyword", NOTE],
+        ["b", "keyword", NOTE],
+      ],
+      where,
+    );
+  }
+});
+
+test("a keyword-only ranking is reported in the field the search for a question already uses", async () => {
+  const { call } = await serve();
+  const args = { table: "traces", query: "timeout" };
+  // The search the service runs for a question, unchanged: `ranking` says
+  // the keyword half ran alone.
+  const asked = await call("infino_hybrid_search", { ...args, question: "what timed out?" });
+  assert.ok(asked.ok, asked.text);
+  assert.ok(!last(asked, "bm25_search").binding);
+  assert.deepEqual(Object.keys(asked.body), [
+    "table",
+    "query",
+    "score_kind",
+    "ranking",
+    "results",
+    "took_ms",
+  ]);
+  // The search this server runs says it in the same field, with the same
+  // value and the same kind of score, and adds why.
+  const plain = await call("infino_hybrid_search", args);
+  assert.equal(plain.body.ranking, asked.body.ranking);
+  assert.equal(plain.body.ranking, "keyword");
+  assert.ok(asked.body.score_kind.endsWith(plain.body.score_kind), asked.body.score_kind);
+});
+
 test("with no fixed table the tables' columns are not read at startup, so infino_read stays offered", async () => {
   for (const scope of ["", "database"]) {
     const { tools, svc } = await serve({ INFINO_MCP_SCOPE: scope }, { tables: ["traces", "accounts"] });

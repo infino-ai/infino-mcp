@@ -597,11 +597,9 @@ export function fixedSearchLead(fixed: FixedTable): string {
             `beside it in ${fixed.vectors.table} and paired with it by ${fixed.vectors.key}, so it works whether ` +
             "or not you know the words, and a row with no vector yet is still found by its words; this " +
             "server's embedder embeds a query for them"
-          : fixed.local
-            ? `${table} has no vector column, so there is no semantic half and the search is refused: rank ` +
-              `by exact keyword matching over ${text} with infino_keyword_search, in the words the rows use`
-            : `${table} has no vector column, so it is ranked by exact keyword matching (BM25) over ${text} when ` +
-              "the call carries `question`, and refused without one: use the words the rows use";
+          : `${table} has no vector column, so there is no semantic half: it is ranked by exact keyword ` +
+            `matching (BM25) over ${text} alone, which the result says (\`ranking\`, \`note\`), so use the ` +
+            "words the rows use";
   return (
     `Ranked search over the rows of ${table}, the table this server is set to: ${ranking}. Use it for which ` +
     "rows are about X, rows like this one, the best matches for a description. Each hit carries the columns you " +
