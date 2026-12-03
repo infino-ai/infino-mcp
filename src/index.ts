@@ -293,8 +293,6 @@ if (table !== undefined && !ctx.data && !ctx.local) {
       shape: ctx.local.shape(table),
       serviceEmbeds: false,
       local: true,
-      // A local catalog's find matches in every full-text column.
-      ...(isHosted ? {} : { findsEvery: true }),
       ...(vectors ? { vectors } : {}),
     };
     // The tables beside it are read on a local catalog alone. Over the

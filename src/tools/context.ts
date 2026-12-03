@@ -79,9 +79,6 @@ export interface FixedTable {
    * The tools that read cards and join keys are then not offered, so its
    * descriptions name neither. */
   local?: boolean;
-  /** Whether a find matches in every full-text column of the table rather
-   * than in its main one: a local catalog's does. */
-  findsEvery?: boolean;
   /** A local table's vectors, when a table beside it holds them
    * (`<table>_vectors`, local.ts): its searches by meaning rank those, and
    * the descriptions say so. */

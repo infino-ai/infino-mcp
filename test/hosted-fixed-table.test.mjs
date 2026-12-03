@@ -95,6 +95,47 @@ const cardOf = (name) => ({
   })),
 });
 
+/** The one statement a find sends for traces, whose words can sit in either
+ * of two full-text columns: each column's matches by row id, grouped so a
+ * row counts once with a flag per column that held the words, joined to the
+ * table for the first `limit` rows, in a fixed order. */
+const findInBoth = (terms, limit) =>
+  "WITH __infino_matched AS (" +
+  "SELECT _id AS __infino_id, 0 AS __infino_at, 1 AS __infino_in_0, 0 AS __infino_in_1 " +
+  `FROM token_match('traces', 'content', '${terms}', 'and') UNION ALL ` +
+  "SELECT _id AS __infino_id, 1 AS __infino_at, 0 AS __infino_in_0, 1 AS __infino_in_1 " +
+  `FROM token_match('traces', 'tool_result', '${terms}', 'and')), ` +
+  "__infino_found AS (SELECT __infino_id, MIN(__infino_at) AS __infino_at, " +
+  "MAX(__infino_in_0) AS __infino_in_0, MAX(__infino_in_1) AS __infino_in_1 " +
+  "FROM __infino_matched GROUP BY __infino_id) " +
+  "SELECT COUNT(*) OVER () AS __infino_total, f.__infino_in_0, f.__infino_in_1, " +
+  'r."trace_id", r."content", r."tool_result" ' +
+  'FROM __infino_found f JOIN "traces" r ON r._id = f.__infino_id ' +
+  `ORDER BY f.__infino_at, f.__infino_id LIMIT ${limit}`;
+/** What the stand-in answers that statement with: two rows of two in all,
+ * one holding the words in both columns and one in the second alone. */
+const FOUND_IN_BOTH = [
+  {
+    __infino_total: 2,
+    __infino_in_0: 1,
+    __infino_in_1: 1,
+    trace_id: "t1",
+    content: "hit a timeout",
+    tool_result: "timeout again",
+  },
+  {
+    __infino_total: 2,
+    __infino_in_0: 0,
+    __infino_in_1: 1,
+    trace_id: "t2",
+    content: "ran the build",
+    tool_result: "timeout after 30 s",
+  },
+];
+/** How the infino_find description of traces as the fixed table opens. */
+const IN_BOTH =
+  /^Every row of traces that holds every word of an exact string in one of its full-text columns \(content, tool_result\)/;
+
 /** The routes an account reaches only with its agent tools on. */
 const AGENT_ROUTES = new Set([
   "table_card",
@@ -170,11 +211,13 @@ async function standIn({ features = { agent_apis: true }, tables = Object.keys(T
         return rows([{ trace_id: "t1", [body.field_name ?? body.text_field]: "a hit", score: 1.5 }]);
       }
       if (route === "query_sql") {
-        const found = body.query.includes("token_match(")
-          ? [{ __infino_total: 1, trace_id: "t1", content: "held", tool_result: "held" }]
-          : body.query.includes(" path ") || body.query.includes('"path"')
-            ? []
-            : [{ served: table ?? "none" }];
+        const found = body.query.includes("__infino_matched")
+          ? FOUND_IN_BOTH
+          : body.query.includes("token_match(")
+            ? [{ __infino_total: 1, trace_id: "t1", content: "held", tool_result: "held" }]
+            : body.query.includes(" path ") || body.query.includes('"path"')
+              ? []
+              : [{ served: table ?? "none" }];
         return rows(found, (r) =>
           body.validate || body.rerank ? { rows: r, validation: { valid: true } } : r,
         );
@@ -262,14 +305,13 @@ test("with the agent tools on, the default column is the card's unless the host 
     assert.ok(made.ok, `${name}: ${made.text}`);
     assert.equal(last(made, route).body.field_name, "tool_result", name);
   }
-  // A find, the search the service runs for a question, and the check of a
-  // result all read the same column.
+  // The search the service runs for a question and the check of a result
+  // read the same column. A find names it as the main one, and still
+  // matches in every full-text column of the table.
   const found = await call("infino_find", { query: "timeout" });
   assert.equal(found.body.column, "tool_result");
-  assert.match(
-    last(found, "query_sql").body.query,
-    /token_match\('traces', 'tool_result', 'timeout', 'and'\)/,
-  );
+  assert.deepEqual(found.body.columns, ["content", "tool_result"]);
+  assert.equal(last(found, "query_sql").body.query, findInBoth("timeout", 500));
   const asked = await call("infino_hybrid_search", { query: "timeout", question: "what timed out?" });
   assert.ok(asked.ok, asked.text);
   assert.equal(last(asked, "bm25_search").body.field_name, "tool_result");
@@ -277,12 +319,12 @@ test("with the agent tools on, the default column is the card's unless the host 
   assert.ok(checked.ok, checked.text);
   assert.match(JSON.stringify(last(checked, "validate").body), /"tool_result"/);
 
-  assert.match(
-    tools.get("infino_find").description,
-    /^Every row of traces whose tool_result holds every word/,
-  );
+  assert.match(tools.get("infino_find").description, IN_BOTH);
   assert.match(tools.get("infino_sql").description, /token_match\('traces','tool_result','terms','and'\)/);
-  assert.match(instructions, /infino_find - every row whose tool_result holds every word/);
+  assert.match(
+    instructions,
+    /infino_find - every row holding every word of an exact phrase in one of content, tool_result,/,
+  );
 
   // Another table of the database keeps the column its own shape picks.
   const other = await call("infino_count", { table: "docs", query: "timeout" });
@@ -482,16 +524,16 @@ test("without the agent tools a fixed table is the default, described from its c
     /^SQL over traces\(trace_id utf8, content large_utf8, tool_result large_utf8\), the table this server is set to/,
   );
   assert.match(tools.get("infino_sql").description, /Full-text indexed: content, tool_result\. /);
-  assert.match(tools.get("infino_find").description, /^Every row of traces whose content holds every word/);
+  assert.match(tools.get("infino_find").description, IN_BOTH);
   assert.match(tools.get("infino_hybrid_search").description, /^Ranked search over the rows of traces/);
   assert.match(instructions, /^Infino is serving the traces table, one row per record\. /);
 
-  // A find is one token_match statement through plain SQL, in the main
-  // full-text column; a read is plain statements too.
+  // A find is one statement through plain SQL, over every full-text column
+  // of the table; a read is plain statements too.
   const found = await call("infino_find", { query: "timeout" });
   assert.ok(found.ok, found.text);
-  assert.deepEqual([found.body.table, found.body.column, found.body.total], ["traces", "content", 1]);
-  assert.ok(!("columns" in found.body));
+  assert.deepEqual([found.body.table, found.body.column, found.body.total], ["traces", "content", 2]);
+  assert.deepEqual(found.body.columns, ["content", "tool_result"]);
   assert.deepEqual(
     found.asked.map((r) => [r.route, r.binding]),
     [
@@ -499,7 +541,7 @@ test("without the agent tools a fixed table is the default, described from its c
       ["query_sql", true],
     ],
   );
-  assert.match(found.asked.at(-1).body.query, /token_match\('traces', 'content', 'timeout', 'and'\)/);
+  assert.equal(found.asked.at(-1).body.query, findInBoth("timeout", 500));
   const read = await call("infino_read", { table: "docs", paths: ["a.md"] });
   assert.ok(read.ok, read.text);
   assert.ok(read.asked.every((r) => r.binding));
@@ -589,14 +631,9 @@ test("without the agent tools the host's text column is the fixed table's defaul
   assert.equal(last(hybrid, "bm25_search").body.field_name, "tool_result");
   const found = await call("infino_find", { query: "timeout" });
   assert.equal(found.body.column, "tool_result");
-  assert.match(
-    last(found, "query_sql").body.query,
-    /token_match\('traces', 'tool_result', 'timeout', 'and'\)/,
-  );
-  assert.match(
-    tools.get("infino_find").description,
-    /^Every row of traces whose tool_result holds every word/,
-  );
+  assert.deepEqual(found.body.columns, ["content", "tool_result"]);
+  assert.equal(last(found, "query_sql").body.query, findInBoth("timeout", 500));
+  assert.match(tools.get("infino_find").description, IN_BOTH);
   assert.deepEqual(agentRequests(svc), []);
 
   const { code, stderr } = await stopped({ ...TRACES, INFINO_MCP_TEXT_COLUMN: "trace_id" }, OFF);
@@ -615,6 +652,85 @@ test("an account whose features could not be asked is served the fixed table the
   assert.match(log.stderr, /scope: table, table: traces\)/);
   assert.ok(tools.has("infino_find"));
   assert.deepEqual(agentRequests(svc), []);
+});
+
+// --- a find across a table's full-text columns --------------------------------------------
+
+test("on Infino Cloud a find matches in every full-text column, with one statement, on both kinds of account", async () => {
+  for (const [where, options] of [
+    ["agent tools", {}],
+    ["no agent tools", OFF],
+  ]) {
+    const { call, svc } = await serve(TRACES, options);
+    const statements = (made) => made.asked.filter((r) => r.route === "query_sql");
+
+    const found = await call("infino_find", { query: "timeout" });
+    assert.ok(found.ok, `${where}: ${found.text}`);
+    // One statement, over the service's own route or through the binding.
+    assert.equal(statements(found).length, 1, where);
+    assert.equal(statements(found)[0].body.query, findInBoth("timeout", 500), where);
+    assert.equal(statements(found)[0].binding, options === OFF, where);
+    // Each row once, with the columns that held the words; the total counts
+    // rows, and the main column is still named.
+    assert.deepEqual(
+      found.body,
+      {
+        query: "timeout",
+        table: "traces",
+        column: "content",
+        columns: ["content", "tool_result"],
+        key: "trace_id",
+        matches: [
+          {
+            trace_id: "t1",
+            content: "hit a timeout",
+            tool_result: "timeout again",
+            matched_in: ["content", "tool_result"],
+          },
+          {
+            trace_id: "t2",
+            content: "ran the build",
+            tool_result: "timeout after 30 s",
+            matched_in: ["tool_result"],
+          },
+        ],
+        total: 2,
+      },
+      where,
+    );
+    const cut = await call("infino_find", { query: "timeout", limit: 1 });
+    assert.equal(statements(cut)[0].body.query, findInBoth("timeout", 1), where);
+    assert.deepEqual([cut.body.matches.length, cut.body.total, cut.body.truncated], [1, 2, true], where);
+
+    // A table with one full-text column gets the statement and the result it
+    // always had.
+    const one = await call("infino_find", { table: "docs", query: "timeout" });
+    assert.ok(one.ok, `${where}: ${one.text}`);
+    assert.equal(
+      statements(one)[0].body.query,
+      'SELECT COUNT(*) OVER () AS __infino_total, "_id", "path", "body" ' +
+        "FROM token_match('docs', 'body', 'timeout', 'and') LIMIT 500",
+      where,
+    );
+    assert.deepEqual(Object.keys(one.body), ["query", "table", "column", "key", "matches", "total"], where);
+    assert.ok(!("matched_in" in one.body.matches[0]), where);
+
+    if (options === OFF) assert.deepEqual(agentRequests(svc), [], where);
+  }
+});
+
+test("with a question the grader orders a pool drawn from every full-text column", async () => {
+  const { call } = await serve(TRACES);
+  const asked = await call("infino_find", { query: "timeout", limit: 1, question: "what timed out?" });
+  assert.ok(asked.ok, asked.text);
+  const sent = last(asked, "query_sql");
+  assert.ok(!sent.binding);
+  // The same statement, cut at the service's rerank pool rather than at the
+  // limit, and the grader asked for the limit.
+  assert.equal(sent.body.query, findInBoth("timeout", 1000));
+  assert.deepEqual(sent.body.rerank, { question: "what timed out?", k: 1 });
+  assert.deepEqual(asked.body.matches[0].matched_in, ["content", "tool_result"]);
+  assert.deepEqual(asked.body.columns, ["content", "tool_result"]);
 });
 
 // --- the tool list each kind of connection offers by default ----------------------------

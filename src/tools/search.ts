@@ -200,7 +200,7 @@ export function registerSearchTools(
   }
 
   // The text column a full-text search reads when the call names none: the
-  // table's main full-text indexed column, the one infino_find reads. A pick
+  // table's main full-text indexed column, the one infino_find names. A pick
   // by type alone can land on a text column no index covers, which the
   // engine refuses. On an Infino Cloud account with the features on it is
   // the shape's, as the service describes the table; everywhere else, and

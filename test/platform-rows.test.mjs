@@ -20,6 +20,7 @@ import {
   MAX_FIND_LIMIT,
   READ_LINES_CAP,
   RERANK_POOL_ROWS,
+  findColumns,
   findRows,
   findRowsSql,
   overPool,
@@ -114,6 +115,92 @@ test("find keeps a table's own total and score columns: the count alias collides
   assert.ok(sent[0].body.query.endsWith(`LIMIT ${DEFAULT_FIND_LIMIT}`));
   assert.equal(result.total, 2);
   assert.deepEqual(result.matches, [{ score: 0.5, id: "a", total: 9, body: "x" }]);
+});
+
+/** A table whose card names two full-text columns, beside long text no
+ * index covers. */
+const TRACE_FIELDS = [
+  { name: "trace_id", type: "utf8" },
+  { name: "content", type: "large_utf8" },
+  { name: "tool_result", type: "large_utf8" },
+  { name: "raw", type: "large_utf8" },
+];
+const TRACES = tableShapeFrom("traces", TRACE_FIELDS, {
+  table: "traces",
+  schema: [
+    { name: "trace_id", index: "key" },
+    { name: "content", index: "fts" },
+    { name: "tool_result", index: "fts" },
+    { name: "raw", index: "scalar" },
+  ],
+});
+const TRACES_SQL = (terms, limit) =>
+  "WITH __infino_matched AS (" +
+  "SELECT _id AS __infino_id, 0 AS __infino_at, 1 AS __infino_in_0, 0 AS __infino_in_1 " +
+  `FROM token_match('traces', 'content', '${terms}', 'and') UNION ALL ` +
+  "SELECT _id AS __infino_id, 1 AS __infino_at, 0 AS __infino_in_0, 1 AS __infino_in_1 " +
+  `FROM token_match('traces', 'tool_result', '${terms}', 'and')), ` +
+  "__infino_found AS (SELECT __infino_id, MIN(__infino_at) AS __infino_at, " +
+  "MAX(__infino_in_0) AS __infino_in_0, MAX(__infino_in_1) AS __infino_in_1 " +
+  "FROM __infino_matched GROUP BY __infino_id) " +
+  "SELECT COUNT(*) OVER () AS __infino_total, f.__infino_in_0, f.__infino_in_1, " +
+  'r."trace_id", r."content", r."tool_result", r."raw" ' +
+  'FROM __infino_found f JOIN "traces" r ON r._id = f.__infino_id ' +
+  `ORDER BY f.__infino_at, f.__infino_id LIMIT ${limit}`;
+
+test("a find matches in every full-text column the table's indexes name, in one statement", () => {
+  assert.deepEqual(findColumns(TRACES), ["content", "tool_result"]);
+  assert.equal(findRowsSql(TRACES, "o'neil", 40), TRACES_SQL("o''neil", 40));
+  // The main text column is one of them, wherever the host put it.
+  const byResult = tableShapeFrom("traces", TRACE_FIELDS, TRACES.card, null, { textColumn: "tool_result" });
+  assert.equal(findRowsSql(byResult, "x", 5), TRACES_SQL("x", 5));
+  // With no card the long-text columns only stand in for the indexed ones,
+  // and one of them may carry no index: the main column alone is matched.
+  const inferred = tableShapeFrom("traces", TRACE_FIELDS);
+  assert.deepEqual(findColumns(inferred), ["content"]);
+  assert.equal(
+    findRowsSql(inferred, "x", 5),
+    'SELECT COUNT(*) OVER () AS __infino_total, "trace_id", "content", "tool_result", "raw" ' +
+      "FROM token_match('traces', 'content', 'x', 'and') LIMIT 5",
+  );
+  assert.deepEqual(findColumns(tableShapeFrom("t", [{ name: "id", type: "utf8" }])), []);
+});
+
+test("a find over several columns merges them: each row once, with the columns that held the words", async () => {
+  const rows = [
+    { __infino_total: 3, __infino_in_0: 1, __infino_in_1: 1, trace_id: "t1", content: "a", tool_result: "b" },
+    { __infino_total: 3, __infino_in_0: 1, __infino_in_1: 0, trace_id: "t2", content: "a", tool_result: "c" },
+    { __infino_total: 3, __infino_in_0: 0, __infino_in_1: 1, trace_id: "t3", content: "d", tool_result: "b" },
+  ];
+  const { db, sent } = service(() => rows);
+  const result = await findRows(db, TRACES, "timeout", { limit: 2 });
+  assert.equal(sent.length, 1, "one request whatever matched");
+  assert.equal(sent[0].body.query, TRACES_SQL("timeout", 2));
+  assert.deepEqual(result, {
+    query: "timeout",
+    table: "traces",
+    column: "content",
+    columns: ["content", "tool_result"],
+    key: "trace_id",
+    matches: [
+      { trace_id: "t1", content: "a", tool_result: "b", matched_in: ["content", "tool_result"] },
+      { trace_id: "t2", content: "a", tool_result: "c", matched_in: ["content"] },
+    ],
+    total: 3,
+    truncated: true,
+  });
+
+  // With the question the same statement fetches the rerank pool, and the
+  // service's grader returns the limit it puts first.
+  const graded = service(() => ({ rows: [rows[2]], rerank: { model: "grader", over_pool: 4 } }));
+  const asked = await findRows(graded.db, TRACES, "timeout", { limit: 1, question: "what timed out?" });
+  assert.equal(graded.sent[0].body.query, TRACES_SQL("timeout", RERANK_POOL_ROWS));
+  assert.deepEqual(graded.sent[0].body.rerank, { question: "what timed out?", k: 1 });
+  assert.deepEqual(asked.matches, [
+    { trace_id: "t3", content: "d", tool_result: "b", matched_in: ["tool_result"] },
+  ]);
+  assert.equal(asked.total, 3);
+  assert.match(asked.over_pool, /^4 more rows were found past the service's rerank pool/);
 });
 
 test("find with the question fetches the rerank pool for the grader and asks for its limit", async () => {

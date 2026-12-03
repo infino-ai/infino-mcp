@@ -44,12 +44,12 @@ export type RowHit = RowRecord;
 export interface RowFindResult {
   query: string;
   table: string;
-  /** The text column every token of the query was matched in. */
+  /** The table's main text column: the one every token of the query was
+   * matched in, where it was matched in one. */
   column: string;
   /** Every full-text column the find matched in, where it matched in more
-   * than one (a local catalog's table with several): `column` is then the
-   * main one, and each match names the columns that held the words
-   * (`matched_in`). */
+   * than one (a table with several): `column` is then the main one, and
+   * each match names the columns that held the words (`matched_in`). */
   columns?: string[];
   /** The column that names a row in `matches`. */
   key: string;
@@ -135,20 +135,74 @@ export function checkFindQuery(query: string, column: string, limit: number | un
  * beside each one. `COUNT(*) OVER ()` runs over the whole relation before
  * the cut, so the total and the rows come from one snapshot and cost one
  * call rather than a second statement. No search `score`: a token match has
- * no rank. `terms` travels as a SQL string literal, quotes doubled. */
+ * no rank. `terms` travels as a SQL string literal, quotes doubled.
+ *
+ * A table with several full-text columns (`findColumns`) is matched in each
+ * of them, still in one statement, so a find over the network costs one
+ * request however many rows match. Each column's `token_match` gives the
+ * ids of its rows; their union is grouped by id, which leaves each row once
+ * with a flag per column that held the words; and the rows themselves are
+ * read by joining the table on its id, for the first `limit` alone. The
+ * count is over the grouped rows, so it counts a row once whichever columns
+ * matched. The order is fixed, so a cut result is the same rows every time:
+ * rows matching in an earlier column of the table first, by row id within.
+ * Every name the statement adds starts `__infino_`, which no schema's does. */
 export function findRowsSql(shape: TableShape, terms: string, limit: number): string {
-  const projection = shape.rowColumns.map(sqlIdentifier).join(", ");
+  const columns = findColumns(shape);
+  const match = (column: string) =>
+    `token_match(${sqlLiteral(shape.table)}, ${sqlLiteral(column)}, ${sqlLiteral(terms)}, 'and')`;
+  if (columns.length <= 1) {
+    const projection = shape.rowColumns.map(sqlIdentifier).join(", ");
+    return (
+      `SELECT COUNT(*) OVER () AS ${FIND_TOTAL_COLUMN}, ${projection} ` +
+      `FROM ${match(shape.primaryText)} LIMIT ${limit}`
+    );
+  }
+  const flags = columns.map((_, at) => `${FIND_IN_PREFIX}${at}`);
+  const matched = columns
+    .map(
+      (column, at) =>
+        `SELECT ${ENGINE_ID_COLUMN} AS ${FIND_ID}, ${at} AS ${FIND_AT}, ` +
+        `${flags.map((flag, i) => `${i === at ? 1 : 0} AS ${flag}`).join(", ")} FROM ${match(column)}`,
+    )
+    .join(" UNION ALL ");
+  const found =
+    `SELECT ${FIND_ID}, MIN(${FIND_AT}) AS ${FIND_AT}, ` +
+    `${flags.map((flag) => `MAX(${flag}) AS ${flag}`).join(", ")} FROM __infino_matched GROUP BY ${FIND_ID}`;
   return (
-    `SELECT COUNT(*) OVER () AS ${FIND_TOTAL_COLUMN}, ${projection} ` +
-    `FROM token_match(${sqlLiteral(shape.table)}, ${sqlLiteral(shape.primaryText)}, ${sqlLiteral(terms)}, 'and') ` +
-    `LIMIT ${limit}`
+    `WITH __infino_matched AS (${matched}), __infino_found AS (${found}) ` +
+    `SELECT COUNT(*) OVER () AS ${FIND_TOTAL_COLUMN}, ${flags.map((flag) => `f.${flag}`).join(", ")}, ` +
+    `${shape.rowColumns.map((name) => `r.${sqlIdentifier(name)}`).join(", ")} ` +
+    `FROM __infino_found f JOIN ${sqlIdentifier(shape.table)} r ON r.${ENGINE_ID_COLUMN} = f.${FIND_ID} ` +
+    `ORDER BY f.${FIND_AT}, f.${FIND_ID} LIMIT ${limit}`
   );
 }
 
-/** The rows of a table whose text column holds every token of `query`,
- * matched by the index's own analyzer. Token semantics, not grep's: a row is
- * one long text with no line to cite, so the index's answer is the answer,
- * and a match holds the words, not necessarily the phrase in that order. */
+/** The names a find over several columns adds to its statement: a matching
+ * row's id, the first of the columns it matched in (by its place among
+ * them), and one flag per column, numbered the same way. */
+const FIND_ID = "__infino_id";
+const FIND_AT = "__infino_at";
+const FIND_IN_PREFIX = "__infino_in_";
+
+/** The columns a find matches in: every full-text column of the table, in
+ * the table's order. Where no card or schema named the indexes and the
+ * long-text columns stand in for them (`textColumnsInferred`), the main one
+ * alone: a column in that list may carry no index, and the engine refuses a
+ * match over one, which would fail the whole find. */
+export function findColumns(shape: TableShape): string[] {
+  if (shape.primaryText === "") return [];
+  return shape.textColumnsInferred ? [shape.primaryText] : shape.textColumns;
+}
+
+/** The rows of a table holding every token of `query` in one of its
+ * full-text columns (`findColumns`), matched by the index's own analyzer.
+ * Token semantics, not grep's: a row is one long text with no line to cite,
+ * so the index's answer is the answer, and a match holds the words, not
+ * necessarily the phrase in that order. Where it matched in several columns
+ * the result names them (`columns`) and each match the ones that held the
+ * words in it (`matched_in`); `column` is the main one either way. One
+ * statement, on the service or over the binding, whatever the columns. */
 export async function findRows(
   db: Pick<PlatformDb, "querySqlChecked"> & Partial<Pick<PlatformDb, "reranksOnRead">>,
   shape: TableShape,
@@ -162,7 +216,12 @@ export async function findRows(
   // in index order, so a statement cut at `limit` would have the grader
   // order only the first matches of the index, not the best. A service that
   // has already said it runs no grader gets the plain statement: a pool
-  // fetched for nobody to grade is cut here unread.
+  // fetched for nobody to grade is cut here unread. Over several columns
+  // the pool is the first rows of the statement's own order: the rows
+  // matching in the table's first full-text column, then those matching
+  // only in a later one, each row once.
+  const columns = findColumns(shape);
+  const several = columns.length > 1;
   const question = db.reranksOnRead === false ? undefined : opts.question?.trim();
   const checks = question ? { rerank: { question, k: limit } } : {};
   const fetched = question ? Math.max(limit, RERANK_POOL_ROWS) : limit;
@@ -173,13 +232,18 @@ export async function findRows(
   const matches = rows.slice(0, limit).map((found) => {
     const row = { ...found };
     delete row[FIND_TOTAL_COLUMN];
-    return rowHit(row, shape);
+    if (!several) return rowHit(row, shape);
+    // The columns that held the words in this row, by the statement's flags.
+    const held = columns.filter((_, at) => Number(row[`${FIND_IN_PREFIX}${at}`]) === 1);
+    columns.forEach((_, at) => delete row[`${FIND_IN_PREFIX}${at}`]);
+    return { ...rowHit(row, shape), matched_in: held };
   });
   const cut = overPool(rerank);
   return {
     query,
     table: shape.table,
     column: shape.primaryText,
+    ...(several ? { columns } : {}),
     key: shape.keyColumn,
     matches,
     total,

@@ -149,8 +149,8 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
             "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole " +
             "words, punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the " +
             "literal is not checked character by character. Use it where you would grep: a name, a product, an " +
-            "error code, a phrase that must appear. The words are matched in the table's main full-text column, " +
-            "named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
+            "error code, a phrase that must appear. The words are matched in the table's full-text columns, " +
+            "the main one named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
             `columns, and the text columns as snippets of at most ${SNIPPET_CHARS} characters; the whole row is one ` +
             "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
             "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
@@ -160,13 +160,11 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
                 "infino_read, never page one through infino_sql."
               : "")) +
         " Several finds at once: pass `queries`." +
-        // A local table is matched in every full-text column it has; one
-        // read over the hosted transport in its main one, as the service's.
-        (local && !hosted
-          ? " In a table with several full-text columns the words are looked for in each, and a row matches " +
-            "when one of them holds every word: `column` is then the main one, `columns` names them all, and " +
-            "each match says which held the words (`matched_in`)."
-          : "") +
+        // A table is matched in every full-text column it has, on every
+        // connection (platform/rows.ts).
+        " In a table with several full-text columns the words are looked for in each, and a row matches " +
+        "when one of them holds every word: `column` is then the main one, `columns` names them all, and " +
+        "each match says which held the words (`matched_in`)." +
         (described ? fixedTableLacks(described, "full text") : "") +
         databaseNote,
       inputSchema: {
@@ -216,11 +214,9 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
               "infino_sql filters its columns",
           );
         }
-        // A local table is matched in every full-text column (local.ts); the
-        // service's find reads the main one.
-        const found = data
-          ? await findRows(rowsOf(database), shape, query, { limit, question })
-          : await local!.find(shape, query, limit);
+        // One statement over every full-text column, on the service or over
+        // the binding, which has no grader to hand the question to.
+        const found = await findRows(rowsOf(database), shape, query, { limit, question });
         return ok({ ...from(database), ...found });
       } catch (err) {
         return failed("find", table, err, database);

@@ -31,6 +31,7 @@ import {
   catalogSignature,
   fuseByRank,
 } from "../dist/local.js";
+import { findRows } from "../dist/platform/rows.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = join(REPO, "dist", "index.js");
@@ -501,8 +502,10 @@ test("reads with no write between them share one connection, and a commit opens 
   );
   const local = new LocalTables(current(), current);
   const turns = local.shape("turns");
+  // A find over a local catalog: the one statement, run through `local`.
+  const find = (query) => findRows(local, turns, query);
   for (let i = 0; i < 200; i++) {
-    assert.equal((await local.find(turns, "wombat")).total, 0);
+    assert.equal((await find("wombat")).total, 0);
     local.shape("memos");
     local.vectors("memos");
     await local.querySql("SELECT COUNT(*) AS n FROM memos");
@@ -511,9 +514,9 @@ test("reads with no write between them share one connection, and a commit opens 
   connect(dir)
     .openTable("turns")
     .append([{ session_id: "s4", role: "tool", content: "", tool_result: "wombat seen" }]);
-  assert.equal((await local.find(turns, "wombat")).total, 1);
+  assert.equal((await find("wombat")).total, 1);
   assert.equal(opens, 2);
-  for (let i = 0; i < 50; i++) assert.equal((await local.find(turns, "wombat")).total, 1);
+  for (let i = 0; i < 50; i++) assert.equal((await find("wombat")).total, 1);
   assert.equal(opens, 2);
 });
 

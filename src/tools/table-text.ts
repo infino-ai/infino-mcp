@@ -12,6 +12,7 @@ import type { LocalTables } from "../local.js";
 import type { RowRecord } from "../platform/client.js";
 import { SHAPE_CARD_TIER, type DataPlane } from "../platform/data.js";
 import { jsonify } from "../platform/json.js";
+import { findColumns } from "../platform/rows.js";
 import {
   ENGINE_ID_COLUMN,
   EmbeddingUnavailableError,
@@ -553,13 +554,14 @@ export function foldedCard({ card }: FixedTable): string {
 /** The infino_find description for the fixed table, or null where the table
  * has no full-text column and the general description stands, with
  * `fixedTableLacks` after it. */
-export function fixedFindDescription({ shape, local, findsEvery }: FixedTable): string | null {
+export function fixedFindDescription({ shape, local }: FixedTable): string | null {
   const { table, keyColumn: key, primaryText: text } = shape;
   if (text === "") return null;
-  // A local table is matched in every full-text column it has.
+  // A table is matched in every full-text column it has.
+  const searched = findColumns(shape);
   const where =
-    findsEvery && shape.textColumns.length > 1
-      ? `that holds every word of an exact string in one of its full-text columns (${listed(shape.textColumns, local)})`
+    searched.length > 1
+      ? `that holds every word of an exact string in one of its full-text columns (${listed(searched, local)})`
       : `whose ${text} holds every word of an exact string`;
   return (
     `Every row of ${table} ${where}, like grep over a table: complete ` +
@@ -734,10 +736,10 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
   const lines = [
     ...(text
       ? [
-          // A local table is matched in every full-text column it has.
+          // A table is matched in every full-text column it has.
           `- infino_find - every row ${
-            fixed.findsEvery && shape.textColumns.length > 1
-              ? `holding every word of an exact phrase in one of ${texts}`
+            findColumns(shape).length > 1
+              ? `holding every word of an exact phrase in one of ${listed(findColumns(shape), fixed.local)}`
               : `whose ${text} holds every word of an exact phrase`
           }, where you would grep: ` + "complete and unranked, with the table-wide count.",
           vec
