@@ -20,6 +20,7 @@ import {
   MAX_FIND_LIMIT,
   READ_LINES_CAP,
   READ_PATHS_MAX,
+  RERANK_POOL_ROWS,
   findRows,
   readNextCalls,
   readRanges,
@@ -197,7 +198,13 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
           .describe(
             "Matching rows to leave out before the first one returned, to page through a find cut at `limit`: " +
               "pass the `next_skip` the last result gave. Every page comes in the same order, so pages neither " +
-              "repeat nor miss a row of a table that has not changed between them.",
+              "repeat nor miss a row of a table that has not changed between them. A skip past the last match " +
+              "returns no matches and no `total`." +
+              (data
+                ? ` With \`question\`, pages follow the grader's order, which covers the first ${RERANK_POOL_ROWS} ` +
+                  "matches: skip + limit may not pass that, and the page that ends it says `pages_end` in place of " +
+                  "`next_skip`. Without `question` every match can be paged."
+                : ""),
           ),
         // The grader is the service's: a local catalog has none to order by.
         ...(data

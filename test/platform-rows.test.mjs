@@ -23,6 +23,7 @@ import {
   findColumns,
   findRows,
   findRowsSql,
+  gradedPagesEndNote,
   overPool,
   overPoolNote,
   plainTerms,
@@ -253,6 +254,54 @@ test("find pages by skip: the statement leaves out the rows before, and the resu
 
   await assert.rejects(findRows(db, JOBS, "rust", { skip: -1 }), /skip must be a whole number of rows/);
   await assert.rejects(findRows(db, JOBS, "rust", { skip: 1.5 }), /skip must be a whole number of rows/);
+});
+
+test("under a question, pages follow the grader's order and end at its pool, never on a page that repeats", async () => {
+  // A service that grades at most its pool: of 5,000 matches it returns the
+  // first k it orders, up to RERANK_POOL_ROWS.
+  const graded = service((body) => ({
+    rows: Array.from({ length: Math.min(body.rerank.k, RERANK_POOL_ROWS) }, (_, i) => ({
+      __infino_total: 5000,
+      id: `r${i}`,
+      title: "T",
+    })),
+    rerank: { model: "grader", over_pool: 4000 },
+  }));
+  const ask = (skip) => findRows(graded.db, JOBS, "rust", { limit: 500, skip, question: "which want rust?" });
+
+  const first = await ask(0);
+  assert.deepEqual([first.matches.length, first.truncated, first.next_skip], [500, true, 500]);
+  assert.ok(!("pages_end" in first));
+  const last = await ask(first.next_skip);
+  assert.deepEqual([last.matches.length, last.matches[0].id, last.truncated], [500, "r500", true]);
+  assert.ok(!("next_skip" in last), "the page that ends the grader's order gives no next skip");
+  assert.equal(last.pages_end, gradedPagesEndNote());
+  assert.match(last.pages_end, /^the grader orders the first 1000 matches/);
+
+  // A page reaching past the pool is refused, and nothing is sent for it.
+  const before = graded.sent.length;
+  await assert.rejects(
+    ask(600),
+    /with question, a find pages through the first 1000 matches the grader orders/,
+  );
+  await assert.rejects(ask(1000), /skip 1000 with limit 500 reaches past them/);
+  assert.equal(graded.sent.length, before);
+
+  // A grader that returns fewer rows than asked for leaves an empty page: it
+  // ends the paging too, rather than naming the skip it was asked for.
+  const short = service(() => ({
+    rows: [{ __infino_total: 50, id: "a", title: "A" }],
+    rerank: { model: "grader" },
+  }));
+  const empty = await findRows(short.db, JOBS, "rust", { limit: 5, skip: 5, question: "q" });
+  assert.deepEqual([empty.matches, empty.truncated, "next_skip" in empty], [[], true, false]);
+  assert.equal(empty.pages_end, gradedPagesEndNote());
+
+  // Without the question every match pages, past the pool as well.
+  const plain = service(() => [{ __infino_total: 5000, id: "x", title: "X" }]);
+  const far = await findRows(plain.db, JOBS, "rust", { limit: 500, skip: 1500 });
+  assert.ok(plain.sent[0].body.query.endsWith("LIMIT 500 OFFSET 1500"));
+  assert.equal(far.next_skip, 1501);
 });
 
 test("find with the question fetches the rerank pool for the grader and asks for its limit", async () => {

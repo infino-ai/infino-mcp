@@ -61,9 +61,11 @@ export interface RowFindResult {
   /** The rows of the order left out before `matches`, when a find skipped any. */
   skip?: number;
   /** Set when rows past `matches` hold every token too: `next_skip` is
-   * then the `skip` that returns them. */
+   * then the `skip` that returns them, or, where the grader's order ends
+   * before them (a find with a question), `pages_end` says so. */
   truncated?: boolean;
   next_skip?: number;
+  pages_end?: string;
   /** Set when the service's rerank cut matches at its pool (`overPoolNote`). */
   over_pool?: string;
 }
@@ -80,6 +82,15 @@ export function overPool(rerank: RowRecord | undefined): number {
  * rows were left out rather than that there were no more. */
 export function overPoolNote(n: number): string {
   return `${n} more row${n === 1 ? " was" : "s were"} found past the service's rerank pool and left out: neither graded nor returned`;
+}
+
+/** What a cut find under a question says where its pages end: the grader's
+ * order covers its pool, not every match. */
+export function gradedPagesEndNote(): string {
+  return (
+    `the grader orders the first ${RERANK_POOL_ROWS} matches, and this page ends its order: ` +
+    "page through the rest without question"
+  );
 }
 
 /** The alias the table-wide count travels under beside each row: a name no
@@ -245,6 +256,15 @@ export async function findRows(
   // grader's, by asking it for the rows up to the page's end and leaving
   // out the first `skip` here.
   const question = db.reranksOnRead === false ? undefined : opts.question?.trim();
+  // The grader orders at most its pool, so pages in its order end there: a
+  // page reaching past it is refused, rather than fetched for the grader to
+  // leave out and handed back empty.
+  if (question && skip + limit > RERANK_POOL_ROWS) {
+    throw new Error(
+      `with question, a find pages through the first ${RERANK_POOL_ROWS} matches the grader orders, and ` +
+        `skip ${skip} with limit ${limit} reaches past them: ask without question to page through every match`,
+    );
+  }
   const checks = question ? { rerank: { question, k: skip + limit } } : {};
   const fetched = question ? Math.max(skip + limit, RERANK_POOL_ROWS) : limit;
   const { rows, rerank } = await db.querySqlChecked(
@@ -276,7 +296,14 @@ export async function findRows(
     ...(total === undefined ? {} : { total }),
     ...(skip > 0 ? { skip } : {}),
     ...(total !== undefined && total > skip + matches.length
-      ? { truncated: true, next_skip: skip + matches.length }
+      ? {
+          truncated: true,
+          // In the grader's order a page that came back empty, or that
+          // reached the end of its pool, is the last there is.
+          ...(question && (matches.length === 0 || skip + matches.length >= RERANK_POOL_ROWS)
+            ? { pages_end: gradedPagesEndNote() }
+            : { next_skip: skip + matches.length }),
+        }
       : {}),
     ...(cut > 0 ? { over_pool: overPoolNote(cut) } : {}),
   };
