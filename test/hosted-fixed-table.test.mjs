@@ -5,9 +5,9 @@
 // server spawned over stdio against a local stand-in for the service that
 // answers the binding too (it speaks Arrow), so a call is followed through
 // both ways the server reaches the service. Covers what the host can say of
-// the fixed table (its main text column, INFINO_MCP_TEXT_COLUMN) on an
-// account with the agent tools on. Requires `npm run build` first (the
-// pretest script handles that).
+// the fixed table (its main text column, INFINO_MCP_TEXT_COLUMN) and where
+// infino_read is offered, on an account with the agent tools on. Requires
+// `npm run build` first (the pretest script handles that).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -291,4 +291,49 @@ test("with the agent tools on, a column the fixed table cannot search by stops t
   );
   assert.doesNotMatch(stderr, /ready on stdio/);
   assert.equal(stdout, "");
+});
+
+// --- infino_read, with the agent tools on --------------------------------------------
+
+/** What a server tells a client names infino_read only where it is offered. */
+function assertReadNamedOnlyIfOffered({ tools, instructions }, where) {
+  const told = [instructions, ...[...tools.values()].map((t) => t.description)].join("\n");
+  if (!tools.has("infino_read")) assert.doesNotMatch(told, /infino_read/, where);
+}
+
+test("with the agent tools on, infino_read is offered only where a table in reach holds documents", async () => {
+  // A database none of whose tables holds documents.
+  const records = { tables: ["traces", "accounts"] };
+  for (const scope of ["", "database", "table"]) {
+    const served = await serve({ ...TRACES, INFINO_MCP_SCOPE: scope }, records);
+    assert.ok(served.tools.has("infino_find"), scope);
+    assert.ok(!served.tools.has("infino_read"), scope);
+    assertReadNamedOnlyIfOffered(served, scope);
+  }
+  // A table beside the fixed one holds them: offered, but not to a session
+  // held to the fixed table.
+  for (const [scope, offered] of [
+    ["", true],
+    ["database", true],
+    ["table", false],
+  ]) {
+    const served = await serve({ ...TRACES, INFINO_MCP_SCOPE: scope });
+    assert.equal(served.tools.has("infino_read"), offered, scope);
+    assertReadNamedOnlyIfOffered(served, scope);
+  }
+  // The fixed table holds them: offered in every scope.
+  for (const scope of ["", "database", "table"]) {
+    const served = await serve({ INFINO_MCP_TABLE: "docs", INFINO_MCP_SCOPE: scope });
+    assert.ok(served.tools.has("infino_read"), scope);
+    assert.match(served.instructions, /\n- infino_read - A whole document - every row sharing a path/);
+  }
+});
+
+test("with no fixed table the tables' columns are not read at startup, so infino_read stays offered", async () => {
+  for (const scope of ["", "database"]) {
+    const { tools, svc } = await serve({ INFINO_MCP_SCOPE: scope }, { tables: ["traces", "accounts"] });
+    assert.ok(tools.has("infino_read"), scope);
+    // Deciding would take a schema read per table that startup does not make.
+    assert.ok(!svc.seen.some((r) => r.route === "schema"), scope);
+  }
 });

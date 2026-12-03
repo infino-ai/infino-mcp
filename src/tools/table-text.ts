@@ -148,6 +148,14 @@ function columnPairs(shape: TableShape, limit: number, more: string): string {
   return left > 0 ? `${shown}, and ${left} more ${more}` : shown;
 }
 
+/** Whether any of the tables `read` holds documents, of the `all` tables
+ * there are: true when one does, false when every table was read and none
+ * does, undefined when none read does and one was not read. */
+function anyDocuments(read: DatabaseTables["others"], all: number): boolean | undefined {
+  if (read.some((table) => table.documents === true)) return true;
+  return read.length === all && read.every((table) => table.documents === false) ? false : undefined;
+}
+
 /** The connected database's tables as read at startup, within `budgetMs`:
  * whether the service says any has pages (the `pages` beside a table's
  * card), which decides whether infino_page is offered, and, once the fixed
@@ -187,20 +195,24 @@ export async function readDatabaseTables(
   const listing = (async () => {
     const [{ names }, described] = await Promise.all([probing, fixedDescribed]);
     if (!described) return null;
-    return Promise.all(
-      names.slice(0, OTHER_TABLES_LISTED).map(async (table) => ({
-        table,
-        columns: await quick.schema(table).then(
-          (fields) =>
-            columnPairs(
-              tableShapeFrom(table, fields as unknown as SchemaField[]),
-              OTHER_COLUMNS_LISTED,
-              "columns",
-            ),
-          // Named without its columns.
-          () => "",
+    return Promise.all<DatabaseTables["others"][number]>(
+      names.slice(0, OTHER_TABLES_LISTED).map((table) =>
+        quick.schema(table).then(
+          (fields) => {
+            // Read from the schema alone: no card says which text columns
+            // are indexed, so the long-text ones stand in, and a table with
+            // a path column and one of those is taken to hold documents.
+            const shape = tableShapeFrom(table, fields as unknown as SchemaField[]);
+            return {
+              table,
+              columns: columnPairs(shape, OTHER_COLUMNS_LISTED, "columns"),
+              documents: shape.document !== undefined,
+            };
+          },
+          // Named without its columns, and not known to hold documents or not.
+          () => ({ table, columns: "" }),
         ),
-      })),
+      ),
     );
   })();
   listing.catch(() => {});
@@ -212,7 +224,13 @@ export async function readDatabaseTables(
     const read = await Promise.race([Promise.all([probing, listing]), cut]);
     if (read) {
       const [{ names, pages }, others] = read;
-      return { pages, others: others ?? [], otherCount: others ? names.length : 0 };
+      const documents = others ? anyDocuments(others, names.length) : undefined;
+      return {
+        pages,
+        others: others ?? [],
+        otherCount: others ? names.length : 0,
+        ...(documents === undefined ? {} : { documents }),
+      };
     }
     // Past the budget: what was heard of pages stands when it was heard in
     // time, and no other table is listed.
@@ -237,18 +255,25 @@ export async function readDatabaseTables(
  * the fixed table's text describes it. */
 export function localDatabaseTables(local: LocalTables, fixed: string, vectors?: string): DatabaseTables {
   const names = local.names().filter((name) => name !== fixed && name !== vectors);
+  const others = names.slice(0, OTHER_TABLES_LISTED).map((table): DatabaseTables["others"][number] => {
+    try {
+      const shape = local.shape(table);
+      return {
+        table,
+        columns: columnPairs(shape, OTHER_COLUMNS_LISTED, "columns"),
+        documents: shape.document !== undefined,
+      };
+    } catch {
+      // named without its columns, and not known to hold documents or not
+      return { table, columns: "" };
+    }
+  });
+  const documents = anyDocuments(others, names.length);
   return {
     pages: false,
-    others: names.slice(0, OTHER_TABLES_LISTED).map((table) => {
-      let columns = "";
-      try {
-        columns = columnPairs(local.shape(table), OTHER_COLUMNS_LISTED, "columns");
-      } catch {
-        // named without its columns
-      }
-      return { table, columns };
-    }),
+    others,
     otherCount: names.length,
+    ...(documents === undefined ? {} : { documents }),
   };
 }
 
@@ -590,8 +615,9 @@ export function fixedSearchLead(fixed: FixedTable): string {
 
 /** What a tool the fixed table cannot serve says after its description:
  * infino_read of a table with no documents, infino_page of one with no
- * pages, infino_find of one with no full-text column. Another table of the
- * database may still serve it, so the tool stays. */
+ * pages, infino_find of one with no full-text column. It is said where the
+ * tool is offered all the same, because another table of the database may
+ * serve it. */
 export function fixedTableLacks({ shape }: FixedTable, what: "documents" | "pages" | "full text"): string {
   const has =
     what === "documents"

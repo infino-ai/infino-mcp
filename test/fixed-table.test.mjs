@@ -31,14 +31,9 @@ import {
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
 /** The tools that read a table over the service's REST routes: with a fixed
- * table their `table` is optional. */
-const CLOUD_TOOLS = [
-  "infino_find",
-  "infino_read",
-  "infino_describe_columns",
-  "infino_page",
-  "infino_hybrid_search",
-];
+ * table their `table` is optional. infino_read is one more where a table
+ * holds documents, and none of the stand-in's does. */
+const CLOUD_TOOLS = ["infino_find", "infino_describe_columns", "infino_page", "infino_hybrid_search"];
 /** The two more of them offered when asked for (INFINO_MCP_API_TOOLS). */
 const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
 const CARD_TOOLS = ["infino_table_card", "infino_validate"];
@@ -271,9 +266,9 @@ test("with a fixed table the Infino Cloud tools take no `table` and read the fix
   assert.equal(searched.asked.at(-1).body.text_field, "body");
   assert.equal(searched.asked.at(-1).body.vector_field, "embedding");
 
-  // Tools the fixed table cannot serve answer for it, by name.
-  const read = await call("infino_read", { paths: ["a"] });
-  assert.match(read.text, /read failed: conversations has no document column/);
+  // No table of the database holds documents, so there is no read to offer.
+  assert.ok(!tools.has("infino_read"));
+  // A tool the fixed table cannot serve answers for it, by name.
   const page = await call("infino_page", { document: "a", page: 1 });
   assert.match(page.text, /page failed: conversations has no pages/);
 
@@ -343,10 +338,10 @@ test("the descriptions of sql, find and hybrid search are written from the fixed
   assert.match(search, /With `question`, Infino Cloud runs the search instead/);
 
   // Every other tool's description is the one it has without the setting,
-  // but for the two that say what the fixed table does not hold.
+  // but for the one that says what the fixed table does not hold.
   for (const [name, tool] of fixed.tools) {
     if (DESCRIBED.includes(name)) continue;
-    if (["infino_read", "infino_page"].includes(name)) {
+    if (name === "infino_page") {
       assert.match(tool.description, / conversations, the table this server is set to, /, name);
     } else assert.equal(tool.description, description(plain, name), name);
   }
@@ -403,21 +398,22 @@ test("a fixed table with no card, documents, pages or full text is described fro
 
   const accounts = await serve({ INFINO_MCP_TABLE: "accounts" });
   assert.match(description(accounts, "infino_sql"), /No column here is full-text indexed/);
-  // What the general description gains, wherever in it the sentence stands.
-  const gained = (name, lacks) => {
+  // What the general description gains, wherever in it the sentence stands;
+  // `lost` is what it no longer says.
+  const gained = (name, lacks, lost = "") => {
     const sentence = ` accounts, the table this server is set to, ${lacks}.`;
     const text = description(accounts, name);
     assert.ok(text.includes(sentence), `${name}: ${text}`);
-    assert.equal(text.replace(sentence, ""), description(plain, name), name);
+    assert.equal(text.replace(sentence, ""), description(plain, name).replace(lost, ""), name);
   };
+  // No table of this database holds documents, so infino_read is not
+  // offered, and the find no longer sends a reader to it.
+  assert.ok(plain.tools.has("infino_read") && !accounts.tools.has("infino_read"));
   gained(
     "infino_find",
     "has no full-text column, so there is no find over it: filter its columns with infino_sql",
-  );
-  gained(
-    "infino_read",
-    "holds no documents (it has no path column), so there is nothing of it to read here: read its rows " +
-      "with infino_sql",
+    " Where the table holds documents (a path column), read the ones a find names whole with " +
+      "infino_read, never page one through infino_sql.",
   );
   gained("infino_page", "has no pages, so no row of it has a page image");
   // The tools stay: another table of the database may serve them.
@@ -582,8 +578,6 @@ test("in the table scope a `table` sent anyway is ignored by the Infino Cloud to
   assert.ok(searched.ok, searched.text);
   assert.deepEqual(searched.tables, ["conversations"]);
 
-  const read = await call("infino_read", { paths: ["a"], ...other });
-  assert.match(read.text, /read failed: conversations has no document column/);
   const page = await call("infino_page", { document: "a", page: 1, ...other });
   assert.match(page.text, /page failed: conversations has no pages/);
 });
@@ -752,7 +746,6 @@ test("read-only, the table scope and a fixed table together: one table, reads on
       "infino_hydrate_status",
       "infino_page",
       "infino_find",
-      "infino_read",
       "infino_table_card",
       "infino_validate",
     ],
@@ -851,7 +844,7 @@ test("with INFINO_MCP_API_TOOLS the card and the check are tools, and infino_sql
     assert.ok(!required.includes("table"), `${name} requires table`);
     assert.match(properties.table.description, /Absent, conversations, the table this server is set to\./);
   }
-  assert.deepEqual([...on.tools.keys()].slice(-4), ["infino_find", "infino_read", ...CARD_TOOLS]);
+  assert.deepEqual([...on.tools.keys()].slice(-3), ["infino_find", ...CARD_TOOLS]);
   assert.deepEqual(
     [...off.tools.keys()],
     [...on.tools.keys()].filter((name) => !CARD_TOOLS.includes(name)),

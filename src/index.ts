@@ -245,7 +245,9 @@ if (reopened) {
 // under the general text. In the same window the connected database's other
 // tables are asked about: whether any has pages decides whether infino_page
 // is offered, in every scope, and with a fixed table outside the `table`
-// scope their columns go into the infino_sql description.
+// scope their columns go into the infino_sql description, and whether any
+// holds documents decides, with the fixed table's own, whether infino_read
+// is offered (tools/context.ts, `readOffered`).
 if (table !== undefined && !ctx.data && !ctx.local) {
   // The `table` scope cannot be kept on a connection with no fixed table,
   // and serving without it would offer every table to someone meant to have
@@ -315,6 +317,9 @@ if (table !== undefined && !ctx.data && !ctx.local) {
     pages: described?.shape.pages === true || (beside?.pages ?? false),
     others: beside?.others ?? [],
     otherCount: beside?.otherCount ?? 0,
+    // Whether a table beside the fixed one holds documents, where the read
+    // of them could tell: it decides whether infino_read is offered.
+    ...(beside?.documents === undefined ? {} : { documents: beside.documents }),
   };
 }
 

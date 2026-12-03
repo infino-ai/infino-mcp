@@ -89,9 +89,31 @@ export interface DatabaseTables {
   /** The tables beside the fixed one whose columns were read, each with its
    * columns as `name type` pairs in one string (empty when its schema could
    * not be read); empty with no fixed table. */
-  others: { table: string; columns: string }[];
+  others: { table: string; columns: string; documents?: boolean }[];
   /** How many tables beside the fixed one the database holds, read or not. */
   otherCount: number;
+  /** Whether any table beside the fixed one holds documents (rows a path
+   * column groups, which infino_read reads whole). Absent where startup
+   * cannot say: the tables beside it were not listed, or none read holds
+   * documents and one was left unread. */
+  documents?: boolean;
+}
+
+/** Whether infino_read is offered: where a table the session reaches may
+ * hold documents. Decided from what startup read, like infino_page, and
+ * never by asking again: with a fixed table that was described, when it
+ * holds documents or, outside the `table` scope, when a table beside it
+ * does; everywhere startup could not tell (no fixed table, one that was not
+ * described, tables beside it left unread), it is offered as ever. */
+export function readOffered({
+  described,
+  tables,
+  table,
+  scope,
+}: Pick<ToolContext, "described" | "tables" | "table" | "scope">): boolean {
+  if (!described || described.shape.document) return true;
+  if (heldTable({ table, scope }) !== undefined) return false;
+  return tables?.documents ?? true;
 }
 
 /** The table the session is held to: the fixed table in the `table` scope

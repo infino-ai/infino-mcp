@@ -238,9 +238,11 @@ test("a fixed table the catalog does not hold leaves the general text, and is st
 test("the table scope holds a local catalog to its fixed table", async () => {
   const { tools, call, instructions, log } = await serve(dir, { ...NOTES, INFINO_MCP_SCOPE: "table" });
   assert.match(log.stderr, /scope: table, table: notes\)/);
-  for (const name of ["infino_find", "infino_read", "infino_hybrid_search"]) {
+  for (const name of ["infino_find", "infino_hybrid_search"]) {
     assert.ok(!("table" in tools.get(name).inputSchema.properties), name);
   }
+  // notes holds no documents, and held to it no other table is in reach.
+  assert.ok(!tools.has("infino_read"));
   const sql = tools.get("infino_sql").description;
   assert.doesNotMatch(sql, /Also in this database|messages|another table of the database joins/);
   assert.match(
