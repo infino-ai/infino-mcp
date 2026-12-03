@@ -9,6 +9,7 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { findColumns } from "../platform/rows.js";
 import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
 
 /** Databases whose tables one listing of the account reads: each is one
@@ -96,7 +97,7 @@ export function registerDatabaseTools(server: McpServer, { hosted, data, apiTool
           how:
             `infino_sql with database "${name}" reads ${table}` +
             (shape.primaryText !== ""
-              ? `; infino_find with database "${name}" and table "${table}" matches its ${shape.primaryText}`
+              ? `; infino_find with database "${name}" and table "${table}" matches its ${findColumns(shape).join(", ")}`
               : "; no column is full-text indexed, so there is no find over it") +
             // Named only where it is offered (INFINO_MCP_API_TOOLS).
             (apiTools

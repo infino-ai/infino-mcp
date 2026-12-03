@@ -40,6 +40,10 @@ export interface ToolContext {
    * Set only where there is a `DataPlane`, or `local`; absent, every tool
    * names its table as ever. */
   table?: string;
+  /** The column of the fixed table a search, count or find reads when a
+   * call names none, where the host named it (INFINO_MCP_TEXT_COLUMN); set
+   * only with `table`. Absent, the table's shape picks it. */
+  textColumn?: string;
   /** What startup read of the fixed table, for the tool descriptions. Absent
    * with no fixed table, or when it could not be described in time. */
   described?: FixedTable;
@@ -54,9 +58,10 @@ export interface ToolContext {
    * not read: a hosted connection with no `DataPlane`, a local catalog with
    * no fixed table or held to it. */
   tables?: DatabaseTables;
-  /** A local catalog's tables read as the Infino Cloud tools read theirs
-   * (local.ts), for infino_find and infino_read over a path or a bucket.
-   * Absent on a hosted connection. */
+  /** A catalog's tables read by the binding as the Infino Cloud tools read
+   * theirs (local.ts), for infino_find and infino_read over a path or a
+   * bucket, and over an Infino Cloud database whose account has no agent
+   * tools. Set only with a fixed table; never beside `data`. */
   local?: LocalTables;
 }
 
@@ -69,8 +74,10 @@ export interface FixedTable {
    * startup could not learn it (the service's embedding server was down or
    * starting): the descriptions then name no embedder. */
   serviceEmbeds?: boolean;
-  /** Whether the table is a local catalog's: the tools that read cards and
-   * join keys are then not offered, so its descriptions name neither. */
+  /** Whether the table is read by its schema alone, through the binding: a
+   * local catalog's, or an Infino Cloud account's without the agent tools.
+   * The tools that read cards and join keys are then not offered, so its
+   * descriptions name neither. */
   local?: boolean;
   /** A local table's vectors, when a table beside it holds them
    * (`<table>_vectors`, local.ts): its searches by meaning rank those, and
@@ -85,9 +92,31 @@ export interface DatabaseTables {
   /** The tables beside the fixed one whose columns were read, each with its
    * columns as `name type` pairs in one string (empty when its schema could
    * not be read); empty with no fixed table. */
-  others: { table: string; columns: string }[];
+  others: { table: string; columns: string; documents?: boolean }[];
   /** How many tables beside the fixed one the database holds, read or not. */
   otherCount: number;
+  /** Whether any table beside the fixed one holds documents (rows a path
+   * column groups, which infino_read reads whole). Absent where startup
+   * cannot say: the tables beside it were not listed, or none read holds
+   * documents and one was left unread. */
+  documents?: boolean;
+}
+
+/** Whether infino_read is offered: where a table the session reaches may
+ * hold documents. Decided from what startup read, like infino_page, and
+ * never by asking again: with a fixed table that was described, when it
+ * holds documents or, outside the `table` scope, when a table beside it
+ * does; everywhere startup could not tell (no fixed table, one that was not
+ * described, tables beside it left unread), it is offered as ever. */
+export function readOffered({
+  described,
+  tables,
+  table,
+  scope,
+}: Pick<ToolContext, "described" | "tables" | "table" | "scope">): boolean {
+  if (!described || described.shape.document) return true;
+  if (heldTable({ table, scope }) !== undefined) return false;
+  return tables?.documents ?? true;
 }
 
 /** The table the session is held to: the fixed table in the `table` scope

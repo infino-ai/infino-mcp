@@ -12,11 +12,13 @@ import type { LocalTables } from "../local.js";
 import type { RowRecord } from "../platform/client.js";
 import { SHAPE_CARD_TIER, type DataPlane } from "../platform/data.js";
 import { jsonify } from "../platform/json.js";
+import { findColumns } from "../platform/rows.js";
 import {
   ENGINE_ID_COLUMN,
   EmbeddingUnavailableError,
   MAP_FAMILIES,
   SNIPPET_CHARS,
+  TextColumnError,
   WHOLE_COLUMNS,
   chunkingNote,
   fetchCard,
@@ -54,7 +56,9 @@ export const NAMES_LISTED = 24;
 /** The fixed table as read at startup, or undefined, with one line on
  * stderr saying why, when the read failed or ran past `budgetMs`. The shape
  * is read through `data`, so the tools find it there; so is the answer on
- * who embeds a query for the vector column. `why` puts a failure in words. */
+ * who embeds a query for the vector column. `why` puts a failure in words.
+ * One failure is thrown instead: a `TextColumnError`, the host's text column
+ * (INFINO_MCP_TEXT_COLUMN) not fitting the table as read. */
 export async function describeFixedTable(
   data: DataPlane,
   table: string,
@@ -111,6 +115,8 @@ export async function describeFixedTable(
       `INFINO_MCP_TABLE: ${table} was not described within ${budgetMs / 1000} s of startup; ${general}.`,
     );
   } catch (err) {
+    // The host's text column does not fit the table: the caller's to refuse.
+    if (err instanceof TextColumnError) throw err;
     console.error(`INFINO_MCP_TABLE: ${table} could not be described (${why(err)}); ${general}.`);
   } finally {
     clearTimeout(timer);
@@ -141,6 +147,14 @@ function columnPairs(shape: TableShape, limit: number, more: string): string {
     .join(", ");
   const left = shape.columns.length - limit;
   return left > 0 ? `${shown}, and ${left} more ${more}` : shown;
+}
+
+/** Whether any of the tables `read` holds documents, of the `all` tables
+ * there are: true when one does, false when every table was read and none
+ * does, undefined when none read does and one was not read. */
+function anyDocuments(read: DatabaseTables["others"], all: number): boolean | undefined {
+  if (read.some((table) => table.documents === true)) return true;
+  return read.length === all && read.every((table) => table.documents === false) ? false : undefined;
 }
 
 /** The connected database's tables as read at startup, within `budgetMs`:
@@ -182,20 +196,24 @@ export async function readDatabaseTables(
   const listing = (async () => {
     const [{ names }, described] = await Promise.all([probing, fixedDescribed]);
     if (!described) return null;
-    return Promise.all(
-      names.slice(0, OTHER_TABLES_LISTED).map(async (table) => ({
-        table,
-        columns: await quick.schema(table).then(
-          (fields) =>
-            columnPairs(
-              tableShapeFrom(table, fields as unknown as SchemaField[]),
-              OTHER_COLUMNS_LISTED,
-              "columns",
-            ),
-          // Named without its columns.
-          () => "",
+    return Promise.all<DatabaseTables["others"][number]>(
+      names.slice(0, OTHER_TABLES_LISTED).map((table) =>
+        quick.schema(table).then(
+          (fields) => {
+            // Read from the schema alone: no card says which text columns
+            // are indexed, so the long-text ones stand in, and a table with
+            // a path column and one of those is taken to hold documents.
+            const shape = tableShapeFrom(table, fields as unknown as SchemaField[]);
+            return {
+              table,
+              columns: columnPairs(shape, OTHER_COLUMNS_LISTED, "columns"),
+              documents: shape.document !== undefined,
+            };
+          },
+          // Named without its columns, and not known to hold documents or not.
+          () => ({ table, columns: "" }),
         ),
-      })),
+      ),
     );
   })();
   listing.catch(() => {});
@@ -207,7 +225,13 @@ export async function readDatabaseTables(
     const read = await Promise.race([Promise.all([probing, listing]), cut]);
     if (read) {
       const [{ names, pages }, others] = read;
-      return { pages, others: others ?? [], otherCount: others ? names.length : 0 };
+      const documents = others ? anyDocuments(others, names.length) : undefined;
+      return {
+        pages,
+        others: others ?? [],
+        otherCount: others ? names.length : 0,
+        ...(documents === undefined ? {} : { documents }),
+      };
     }
     // Past the budget: what was heard of pages stands when it was heard in
     // time, and no other table is listed.
@@ -232,18 +256,25 @@ export async function readDatabaseTables(
  * the fixed table's text describes it. */
 export function localDatabaseTables(local: LocalTables, fixed: string, vectors?: string): DatabaseTables {
   const names = local.names().filter((name) => name !== fixed && name !== vectors);
+  const others = names.slice(0, OTHER_TABLES_LISTED).map((table): DatabaseTables["others"][number] => {
+    try {
+      const shape = local.shape(table);
+      return {
+        table,
+        columns: columnPairs(shape, OTHER_COLUMNS_LISTED, "columns"),
+        documents: shape.document !== undefined,
+      };
+    } catch {
+      // named without its columns, and not known to hold documents or not
+      return { table, columns: "" };
+    }
+  });
+  const documents = anyDocuments(others, names.length);
   return {
     pages: false,
-    others: names.slice(0, OTHER_TABLES_LISTED).map((table) => {
-      let columns = "";
-      try {
-        columns = columnPairs(local.shape(table), OTHER_COLUMNS_LISTED, "columns");
-      } catch {
-        // named without its columns
-      }
-      return { table, columns };
-    }),
+    others,
     otherCount: names.length,
+    ...(documents === undefined ? {} : { documents }),
   };
 }
 
@@ -526,10 +557,11 @@ export function foldedCard({ card }: FixedTable): string {
 export function fixedFindDescription({ shape, local }: FixedTable): string | null {
   const { table, keyColumn: key, primaryText: text } = shape;
   if (text === "") return null;
-  // A local table is matched in every full-text column it has.
+  // A table is matched in every full-text column it has.
+  const searched = findColumns(shape);
   const where =
-    local && shape.textColumns.length > 1
-      ? `that holds every word of an exact string in one of its full-text columns (${listed(shape.textColumns, local)})`
+    searched.length > 1
+      ? `that holds every word of an exact string in one of its full-text columns (${listed(searched, local)})`
       : `whose ${text} holds every word of an exact string`;
   return (
     `Every row of ${table} ${where}, like grep over a table: complete ` +
@@ -567,11 +599,9 @@ export function fixedSearchLead(fixed: FixedTable): string {
             `beside it in ${fixed.vectors.table} and paired with it by ${fixed.vectors.key}, so it works whether ` +
             "or not you know the words, and a row with no vector yet is still found by its words; this " +
             "server's embedder embeds a query for them"
-          : fixed.local
-            ? `${table} has no vector column, so there is no semantic half and the search is refused: rank ` +
-              `by exact keyword matching over ${text} with infino_keyword_search, in the words the rows use`
-            : `${table} has no vector column, so it is ranked by exact keyword matching (BM25) over ${text} when ` +
-              "the call carries `question`, and refused without one: use the words the rows use";
+          : `${table} has no vector column, so there is no semantic half: it is ranked by exact keyword ` +
+            `matching (BM25) over ${text} alone, which the result says (\`ranking\`, \`note\`), so use the ` +
+            "words the rows use";
   return (
     `Ranked search over the rows of ${table}, the table this server is set to: ${ranking}. Use it for which ` +
     "rows are about X, rows like this one, the best matches for a description. Each hit carries the columns you " +
@@ -585,8 +615,9 @@ export function fixedSearchLead(fixed: FixedTable): string {
 
 /** What a tool the fixed table cannot serve says after its description:
  * infino_read of a table with no documents, infino_page of one with no
- * pages, infino_find of one with no full-text column. Another table of the
- * database may still serve it, so the tool stays. */
+ * pages, infino_find of one with no full-text column. It is said where the
+ * tool is offered all the same, because another table of the database may
+ * serve it. */
 export function fixedTableLacks({ shape }: FixedTable, what: "documents" | "pages" | "full text"): string {
   const has =
     what === "documents"
@@ -705,10 +736,10 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
   const lines = [
     ...(text
       ? [
-          // A local table is matched in every full-text column it has.
+          // A table is matched in every full-text column it has.
           `- infino_find - every row ${
-            fixed.local && shape.textColumns.length > 1
-              ? `holding every word of an exact phrase in one of ${texts}`
+            findColumns(shape).length > 1
+              ? `holding every word of an exact phrase in one of ${listed(findColumns(shape), fixed.local)}`
               : `whose ${text} holds every word of an exact phrase`
           }, where you would grep: ` + "complete and unranked, with the table-wide count.",
           vec

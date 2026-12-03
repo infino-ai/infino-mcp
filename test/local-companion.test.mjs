@@ -31,6 +31,7 @@ import {
   catalogSignature,
   fuseByRank,
 } from "../dist/local.js";
+import { findRows } from "../dist/platform/rows.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = join(REPO, "dist", "index.js");
@@ -295,14 +296,56 @@ test("a table's vectors in a table beside it serve its searches by meaning", asy
   );
 });
 
-test("with no table of vectors beside it a table is searched exactly as before", async () => {
+test("with no vectors anywhere a hybrid search ranks by keyword alone and says so", async () => {
   const { tools, call } = await serve({ INFINO_MCP_TABLE: "plain" });
+  const ranked = await call("infino_keyword_search", { table: "plain", query: "embeds" });
   const hybrid = await call("infino_hybrid_search", { query: "embeds" });
-  assert.match(hybrid.text, /^hybrid_search: no vector column in 'plain' . pass 'vectorColumn'\.$/);
+  assert.ok(hybrid.ok, hybrid.text);
+  const said = { ...hybrid.body };
+  delete said.took_ms;
+  assert.deepEqual(said, {
+    table: "plain",
+    column: "body",
+    query: "embeds",
+    score_kind: "bm25 relevance: higher is better",
+    ranking: "keyword",
+    note: "plain has no vector column, so this is ranked by keyword matching alone",
+    results: ranked.body.results,
+  });
+  assert.equal(hybrid.body.results[0].body, "nothing embeds this");
+  // The keyword half's own arguments still apply, and each query of a batch
+  // is answered the same way.
+  const strict = await call("infino_hybrid_search", { query: "embeds nowhere", mode: "and" });
+  assert.deepEqual(strict.body.results, []);
+  const several = await call("infino_hybrid_search", {
+    queries: ["embeds", "nothing"],
+    columns: ["plain_id"],
+  });
+  assert.deepEqual(
+    several.body.results.map((r) => [r.query, r.ranking, r.note, r.results[0].plain_id]),
+    ["embeds", "nothing"].map((query) => [
+      query,
+      "keyword",
+      "plain has no vector column, so this is ranked by keyword matching alone",
+      "p1",
+    ]),
+  );
+  // A vector column the call names and the table lacks is still an error.
+  const named = await call("infino_hybrid_search", { query: "embeds", vectorColumn: "embedding" });
+  assert.ok(!named.ok);
+  assert.match(named.text, /^hybrid_search failed: /);
+  // A search by meaning has nothing to fall back to, and says where to go.
   const semantic = await call("infino_semantic_search", { table: "plain", query: "embeds" });
-  assert.match(semantic.text, /^semantic_search: no vector column in 'plain' . pass 'vectorColumn'\.$/);
+  assert.equal(
+    semantic.text,
+    "semantic_search: no vector column in 'plain', so there is nothing to rank its meaning by: pass " +
+      "'vectorColumn', or search its words with infino_keyword_search or infino_hybrid_search.",
+  );
   assert.match(tools.get("infino_sql").description, /No vector column: rank by terms alone\./);
-  assert.match(tools.get("infino_hybrid_search").description, /plain has no vector column, so there is no/);
+  assert.match(
+    tools.get("infino_hybrid_search").description,
+    /plain has no vector column, so there is no semantic half: it is ranked by exact keyword matching \(BM25\) over body alone, which the result says \(`ranking`, `note`\)/,
+  );
   // The table of vectors is another table's, and is listed with the rest.
   assert.match(tools.get("infino_sql").description, /memos_vectors\(memo_id utf8, embedding vector<16>\)/);
 });
@@ -459,8 +502,10 @@ test("reads with no write between them share one connection, and a commit opens 
   );
   const local = new LocalTables(current(), current);
   const turns = local.shape("turns");
+  // A find over a local catalog: the one statement, run through `local`.
+  const find = (query) => findRows(local, turns, query);
   for (let i = 0; i < 200; i++) {
-    assert.equal((await local.find(turns, "wombat")).total, 0);
+    assert.equal((await find("wombat")).total, 0);
     local.shape("memos");
     local.vectors("memos");
     await local.querySql("SELECT COUNT(*) AS n FROM memos");
@@ -469,9 +514,9 @@ test("reads with no write between them share one connection, and a commit opens 
   connect(dir)
     .openTable("turns")
     .append([{ session_id: "s4", role: "tool", content: "", tool_result: "wombat seen" }]);
-  assert.equal((await local.find(turns, "wombat")).total, 1);
+  assert.equal((await find("wombat")).total, 1);
   assert.equal(opens, 2);
-  for (let i = 0; i < 50; i++) assert.equal((await local.find(turns, "wombat")).total, 1);
+  for (let i = 0; i < 50; i++) assert.equal((await find("wombat")).total, 1);
   assert.equal(opens, 2);
 });
 

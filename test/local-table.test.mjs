@@ -202,7 +202,7 @@ test("on a local catalog the descriptions and instructions are written from the 
   assert.match(tools.get("infino_find").description, /^Every row of notes whose body holds every word/);
   assert.match(
     tools.get("infino_hybrid_search").description,
-    /^Ranked search over the rows of notes, the table this server is set to: notes has no vector column, .*infino_keyword_search/,
+    /^Ranked search over the rows of notes, the table this server is set to: notes has no vector column, so there is no semantic half: it is ranked by exact keyword matching \(BM25\) over body alone, /,
   );
   assert.match(
     tools.get("infino_read").description,
@@ -238,9 +238,11 @@ test("a fixed table the catalog does not hold leaves the general text, and is st
 test("the table scope holds a local catalog to its fixed table", async () => {
   const { tools, call, instructions, log } = await serve(dir, { ...NOTES, INFINO_MCP_SCOPE: "table" });
   assert.match(log.stderr, /scope: table, table: notes\)/);
-  for (const name of ["infino_find", "infino_read", "infino_hybrid_search"]) {
+  for (const name of ["infino_find", "infino_hybrid_search"]) {
     assert.ok(!("table" in tools.get(name).inputSchema.properties), name);
   }
+  // notes holds no documents, and held to it no other table is in reach.
+  assert.ok(!tools.has("infino_read"));
   const sql = tools.get("infino_sql").description;
   assert.doesNotMatch(sql, /Also in this database|messages|another table of the database joins/);
   assert.match(

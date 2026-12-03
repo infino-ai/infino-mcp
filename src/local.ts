@@ -8,22 +8,24 @@
 // no service behind them. Nothing here writes, and there is no card, no
 // grader and no check of a result: those are the service's.
 //
-// Two things a local table can be that a hosted one is not. Its text can sit
-// in several full-text columns, so a find matches in each of them. And its
-// vectors can sit in a table of their own beside it, `<table>_vectors`,
-// paired with it by the table's key: a search by meaning then ranks that
-// table's vectors and returns the text table's rows (`vectors`,
-// `searchBeside`).
+// One thing a local table can be that a hosted one is not: its vectors can
+// sit in a table of their own beside it, `<table>_vectors`, paired with it
+// by the table's key. A search by meaning then ranks that table's vectors
+// and returns the text table's rows (`vectors`, `searchBeside`). A find is
+// the one the service's tables get (platform/rows.ts, `findRows`), run over
+// the binding.
+//
+// The same reading serves a fixed table on Infino Cloud for an account
+// without the agent tools, where the binding is all there is to read a
+// table with (`LocalTables`, `remote`).
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { connect, SchemaField as EngineField } from "@infino-ai/infino";
 import type { CheckedRows, RowRecord } from "./platform/client.js";
-import { checkFindQuery, findRows, plainTerms, type RowFindResult, type RowHit } from "./platform/rows.js";
+import type { FixedTextColumn } from "./platform/data.js";
 import {
-  ENGINE_ID_COLUMN,
   SCORE_COLUMN,
-  rowHit,
   sqlIdentifier,
   sqlLiteral,
   tableShapeFrom,
@@ -163,10 +165,6 @@ const NUMBER_TEXT = /^-?\d+(?:\.\d+)?(?:e[-+]?\d+)?$/i;
 const keyLiteral = (id: string, type: string | undefined): string =>
   type !== undefined && NUMERIC_TYPE.test(type) && NUMBER_TEXT.test(id) ? id : sqlLiteral(id);
 
-/** The engine id as a find selects it: as text, since it is 32 digits and a
- * number would round it. */
-const FIND_ID_ALIAS = "__infino_id";
-
 /** The column a row names its session by, in a table of conversations or
  * traces: a table holding it and a text column reads a whole session back
  * as a document (infino_read), every row sharing the id in the order the
@@ -221,9 +219,23 @@ export class LocalTables {
   /** No grader runs here: a find fetches only its limit. */
   readonly reranksOnRead = false;
 
+  /** `textColumn` is the main text column the host named for one table
+   * (INFINO_MCP_TEXT_COLUMN, of the fixed table): that table's shape is
+   * read with it.
+   *
+   * `remote` says the catalog is an Infino Cloud database, read through the
+   * binding's hosted transport for an account without the agent tools. The
+   * shapes and the statements are the same, since the binding answers
+   * `schema`, `listTables` and `querySql` there too, each call a request of
+   * its own. One thing a local catalog has does not carry over, and is off:
+   * no table of vectors is looked for beside a table (`vectors`). Such a
+   * catalog needs no reopening either: no call reads a table as an earlier
+   * one left it, so the caller passes no `open`. */
   constructor(
     db: Db,
     private readonly open: () => Db = () => db,
+    private readonly textColumn?: FixedTextColumn,
+    private readonly remote = false,
   ) {}
 
   /** The catalog's tables, as it lists them now. */
@@ -238,6 +250,7 @@ export class LocalTables {
    * added or dropped while the server runs are seen. A table that cannot be
    * read has none. */
   vectors(table: string): CompanionVectors | null {
+    if (this.remote) return null;
     try {
       const db = this.open();
       const name = `${table}${VECTORS_SUFFIX}`;
@@ -312,66 +325,16 @@ export class LocalTables {
       });
   }
 
-  /** Every row of `shape`'s table holding every token of `query` in any one
-   * of its full-text columns. A table with one such column is `findRows` as
-   * a hosted table has it. With several, each column is matched on its own
-   * and the rows are merged by their engine id, the columns in the table's
-   * order: `total` counts each row once, `column` stays the main full-text
-   * column, `columns` names every column matched in, and each match says
-   * which of them held the words (`matched_in`). */
-  async find(shape: TableShape, query: string, limit?: number): Promise<RowFindResult> {
-    const db = this.open();
-    if (shape.textColumns.length <= 1) {
-      const on = {
-        reranksOnRead: false,
-        querySqlChecked: async (sql: string) => ({ rows: db.querySql(sql) as RowRecord[] }),
-      };
-      return findRows(on, shape, query, { limit });
-    }
-    const kept = checkFindQuery(query, shape.primaryText, limit);
-    const terms = sqlLiteral(plainTerms(query));
-    const id = `CAST(${ENGINE_ID_COLUMN} AS VARCHAR) AS ${FIND_ID_ALIAS}`;
-    // Each matching row's id, with the columns that held the words.
-    const held = new Map<string, string[]>();
-    for (const column of shape.textColumns) {
-      const matched = db.querySql(
-        `SELECT ${id} FROM token_match(${sqlLiteral(shape.table)}, ${sqlLiteral(column)}, ${terms}, 'and')`,
-      ) as RowRecord[];
-      for (const row of matched) {
-        const at = String(row[FIND_ID_ALIAS]);
-        held.set(at, [...(held.get(at) ?? []), column]);
-      }
-    }
-    const first = [...held.keys()].slice(0, kept);
-    const rows = new Map<string, RowRecord>();
-    if (first.length > 0) {
-      const found = db.querySql(
-        `SELECT ${id}, ${shape.rowColumns.map(sqlIdentifier).join(", ")} FROM ${sqlIdentifier(shape.table)} ` +
-          `WHERE ${ENGINE_ID_COLUMN} IN (${first.map(sqlLiteral).join(", ")})`,
-      ) as RowRecord[];
-      for (const row of found) rows.set(String(row[FIND_ID_ALIAS]), row);
-    }
-    const matches: RowHit[] = first
-      .filter((at) => rows.has(at))
-      .map((at) => ({ ...rowHit(rows.get(at)!, shape), matched_in: held.get(at)! }));
-    return {
-      query,
-      table: shape.table,
-      column: shape.primaryText,
-      columns: shape.textColumns,
-      key: shape.keyColumn,
-      matches,
-      total: held.size,
-      ...(held.size > matches.length ? { truncated: true } : {}),
-    };
-  }
-
   /** The shape of `table`, read from its schema document on every call: a
    * local read costs nothing worth keeping, and a table changed since is
    * read as it is. Its vector column is the one the schema indexes, which
    * this server's embedder embeds a query for. */
   shape(table: string): TableShape {
-    return shapeFrom(table, this.open().schema(table).fields);
+    return shapeFrom(
+      table,
+      this.open().schema(table).fields,
+      table === this.textColumn?.table ? this.textColumn.column : undefined,
+    );
   }
 
   /** A statement's rows. */
@@ -386,8 +349,9 @@ export class LocalTables {
   }
 }
 
-/** The shape a table's schema document gives it. */
-function shapeFrom(table: string, fields: EngineField[]): TableShape {
+/** The shape a table's schema document gives it, its main text column
+ * `textColumn` when the host named one. */
+function shapeFrom(table: string, fields: EngineField[], textColumn?: string): TableShape {
   return withSessions(
     tableShapeFrom(
       table,
@@ -398,6 +362,8 @@ function shapeFrom(table: string, fields: EngineField[]): TableShape {
         ...(f.dim !== undefined ? { dim: f.dim } : {}),
       })),
       rolesFrom(table, fields),
+      undefined,
+      { textColumn },
     ),
   );
 }
