@@ -40,6 +40,10 @@ export interface ToolContext {
    * Set only where there is a `DataPlane`, or `local`; absent, every tool
    * names its table as ever. */
   table?: string;
+  /** The column of the fixed table a search, count or find reads when a
+   * call names none, where the host named it (INFINO_MCP_TEXT_COLUMN); set
+   * only with `table`. Absent, the table's shape picks it. */
+  textColumn?: string;
   /** What startup read of the fixed table, for the tool descriptions. Absent
    * with no fixed table, or when it could not be described in time. */
   described?: FixedTable;

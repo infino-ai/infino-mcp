@@ -17,6 +17,7 @@ import {
   EmbeddingUnavailableError,
   MAP_FAMILIES,
   SNIPPET_CHARS,
+  TextColumnError,
   WHOLE_COLUMNS,
   chunkingNote,
   fetchCard,
@@ -54,7 +55,9 @@ export const NAMES_LISTED = 24;
 /** The fixed table as read at startup, or undefined, with one line on
  * stderr saying why, when the read failed or ran past `budgetMs`. The shape
  * is read through `data`, so the tools find it there; so is the answer on
- * who embeds a query for the vector column. `why` puts a failure in words. */
+ * who embeds a query for the vector column. `why` puts a failure in words.
+ * One failure is thrown instead: a `TextColumnError`, the host's text column
+ * (INFINO_MCP_TEXT_COLUMN) not fitting the table as read. */
 export async function describeFixedTable(
   data: DataPlane,
   table: string,
@@ -111,6 +114,8 @@ export async function describeFixedTable(
       `INFINO_MCP_TABLE: ${table} was not described within ${budgetMs / 1000} s of startup; ${general}.`,
     );
   } catch (err) {
+    // The host's text column does not fit the table: the caller's to refuse.
+    if (err instanceof TextColumnError) throw err;
     console.error(`INFINO_MCP_TABLE: ${table} could not be described (${why(err)}); ${general}.`);
   } finally {
     clearTimeout(timer);

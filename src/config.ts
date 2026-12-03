@@ -55,6 +55,9 @@ export interface ServerConfig {
   scope: Scope;
   /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
   table: string | undefined;
+  /** The column of that table a search, count or find reads when a call
+   * names none (INFINO_MCP_TEXT_COLUMN), if the host named one. */
+  textColumn: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
 }
@@ -206,6 +209,20 @@ export function readConfig(): ServerConfig {
     process.exit(1);
   }
 
+  // The fixed table's main text column, where the host says which it is
+  // rather than leaving it to the table's card or its column names. It
+  // decides what a search, a count and a find read, so it stops the server
+  // when it cannot apply: here with no fixed table to name a column of, and
+  // at startup when the table has no such full-text indexed column.
+  const textColumn = process.env.INFINO_MCP_TEXT_COLUMN?.trim() || undefined;
+  if (textColumn !== undefined && table === undefined) {
+    console.error(
+      `INFINO_MCP_TEXT_COLUMN=${textColumn} names a column of the fixed table and INFINO_MCP_TABLE names ` +
+        "none: set INFINO_MCP_TABLE to the table, or drop INFINO_MCP_TEXT_COLUMN. The server did not start.",
+    );
+    process.exit(1);
+  }
+
   const connectOptions: ConnectOptions = {};
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
@@ -229,5 +246,17 @@ export function readConfig(): ServerConfig {
   }
   if (validate) connectOptions.validate = true;
 
-  return { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, apiTools, scope, table, connectOptions };
+  return {
+    uri,
+    isHosted,
+    apiKey,
+    askTool,
+    webFetchTool,
+    readOnly,
+    apiTools,
+    scope,
+    table,
+    textColumn,
+    connectOptions,
+  };
 }

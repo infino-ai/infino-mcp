@@ -55,6 +55,7 @@ import { embedderInfo } from "./embedding.js";
 import { errText as translate } from "./guards.js";
 import { LocalTables, catalogConnection, catalogSignature } from "./local.js";
 import { DataPlane } from "./platform/data.js";
+import { TextColumnError } from "./platform/table-shape.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import {
@@ -88,8 +89,32 @@ import {
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, apiTools, scope, table, connectOptions } =
-  readConfig();
+const {
+  uri,
+  isHosted,
+  apiKey,
+  askTool,
+  webFetchTool,
+  readOnly,
+  apiTools,
+  scope,
+  table,
+  textColumn,
+  connectOptions,
+} = readConfig();
+
+// The fixed table's main text column where the host named it
+// (INFINO_MCP_TEXT_COLUMN): handed to whatever reads that table's shape.
+const fixedText = table !== undefined && textColumn !== undefined ? { table, column: textColumn } : undefined;
+
+/** Stop the server when `err` says the fixed table cannot be searched by the
+ * column the host named, as a guard setting with a value it does not know
+ * stops it: serving on would search another column than the host meant. */
+function stopOnTextColumn(err: unknown): void {
+  if (!(err instanceof TextColumnError)) return;
+  console.error(`${err.message} The server did not start.`);
+  process.exit(1);
+}
 
 // A local catalog set to a table (see below) is read through one connection
 // that is reopened when the catalog changed; every other connection is
@@ -165,6 +190,7 @@ if (endpoint && apiKey && agentTools) {
     database: endpoint.database,
     clientOptions: { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
     quickTimeoutMs: CALL_TIMEOUT_MS,
+    ...(fixedText ? { textColumn: fixedText } : {}),
   });
 }
 
@@ -208,7 +234,7 @@ if (reopened) {
         : (...args: unknown[]) =>
             (reopened() as unknown as Record<string, (...call: unknown[]) => unknown>)[name](...args),
   });
-  ctx.local = new LocalTables(db, reopened);
+  ctx.local = new LocalTables(db, reopened, fixedText);
 }
 
 // The fixed table (INFINO_MCP_TABLE) is read by the tools that read a table
@@ -234,10 +260,12 @@ if (table !== undefined && !ctx.data && !ctx.local) {
   }
   console.error(
     `INFINO_MCP_TABLE=${table} is ignored: a fixed table applies to an Infino Cloud connection whose ` +
-      "account has the agent tools on, or to a local catalog on a path or in a bucket.",
+      "account has the agent tools on, or to a local catalog on a path or in a bucket." +
+      (textColumn === undefined ? "" : " INFINO_MCP_TEXT_COLUMN is ignored with it."),
   );
 } else if (ctx.local && table !== undefined) {
   ctx.table = table;
+  ctx.textColumn = textColumn;
   try {
     // No card and no service: the schema describes the table, and this
     // server's embedder embeds a query for its vector column.
@@ -251,6 +279,7 @@ if (table !== undefined && !ctx.data && !ctx.local) {
     };
     if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table, vectors?.table);
   } catch (err) {
+    stopOnTextColumn(err);
     console.error(
       `INFINO_MCP_TABLE: ${table} could not be described (${translate(err, { hosted: false })}); the tool ` +
         `descriptions stay the general ones, and the tools still read ${table} by default.`,
@@ -258,8 +287,19 @@ if (table !== undefined && !ctx.data && !ctx.local) {
   }
 } else if (ctx.data) {
   const why = agentErrFor(isHosted);
-  if (table !== undefined) ctx.table = table;
-  const describing = table === undefined ? undefined : describeFixedTable(ctx.data, table, why);
+  if (table !== undefined) {
+    ctx.table = table;
+    ctx.textColumn = textColumn;
+  }
+  // A table read in time that the host's text column does not fit stops the
+  // server here; one not read in time fails each call that reads it instead.
+  const describing =
+    table === undefined
+      ? undefined
+      : describeFixedTable(ctx.data, table, why).catch((err: unknown) => {
+          stopOnTextColumn(err);
+          throw err;
+        });
   const [described, beside] = await Promise.all([
     describing,
     // The tables beside the fixed one are listed outside the `table` scope.

@@ -220,7 +220,8 @@ export interface TableShape {
   /** The text column searched by default, one of `textColumns` whenever
    * there is one, since a search or token match over a column with no
    * full-text index is refused: the one the card names as the table's prose
-   * (`text_column`) when it is among them, else one picked by its name; ""
+   * (`text_column`) when it is among them, else one picked by its name, and
+   * ahead of both the one the host named (INFINO_MCP_TEXT_COLUMN); ""
    * when the table has no full-text column, and then no search or find runs
    * over it. */
   primaryText: string;
@@ -545,6 +546,28 @@ export interface ShapeOptions {
    * for, or null. Absent, the shape takes the candidate unchecked, a read
    * of the descriptors alone. */
   vector?: QueryableVector | null;
+  /** The table's main text column, when the host named it
+   * (INFINO_MCP_TEXT_COLUMN): it is the shape's `primaryText`, ahead of the
+   * card's. One that is not a full-text column of the table throws a
+   * `TextColumnError`. */
+  textColumn?: string;
+}
+
+/** A main text column the host named (INFINO_MCP_TEXT_COLUMN) that the
+ * table cannot search by: no such column, or one with no full-text index.
+ * The message is the reason in full, for stderr at startup or a call's
+ * failure after it. */
+export class TextColumnError extends Error {
+  constructor(table: string, column: string, exists: boolean, indexed: readonly string[]) {
+    super(
+      `INFINO_MCP_TEXT_COLUMN=${column} ` +
+        (exists
+          ? `names a column of ${table} that is not full-text indexed`
+          : `names no column of ${table}`) +
+        `: its full-text indexed columns are ${indexed.join(", ") || "none"}.`,
+    );
+    this.name = "TextColumnError";
+  }
 }
 
 /** The shape of `table` from its schema descriptors and, when it has one,
@@ -589,7 +612,14 @@ export function tableShapeFrom(
   // unindexed one is refused by the engine.
   const prose = card?.text_column;
   const cardProse = typeof prose === "string" && textColumns.includes(prose) ? prose : undefined;
+  // A column the host named comes before all of them, and is refused rather
+  // than passed over when the engine could not search it.
+  const settled = options.textColumn;
+  if (settled !== undefined && !textColumns.includes(settled)) {
+    throw new TextColumnError(table, settled, names.has(settled), textColumns);
+  }
   const primaryText =
+    settled ??
     cardProse ??
     textColumns.find((name) => TEXT_NAME_HINT.test(name)) ??
     vectorSource.find((name) => textColumns.includes(name)) ??
@@ -864,7 +894,11 @@ export async function resolveTableShape(
     !candidate ||
     (await serviceEmbedsQueriesFor(options.checkWith ?? db, table, candidate, onNote));
   const vector = candidate && checked ? candidate : null;
-  const shape = tableShapeFrom(table, fields as SchemaField[], card, load, { onNote, vector });
+  const shape = tableShapeFrom(table, fields as SchemaField[], card, load, {
+    onNote,
+    vector,
+    textColumn: options.textColumn,
+  });
   return pages ? { ...shape, pages } : shape;
 }
 

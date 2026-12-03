@@ -19,6 +19,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { connect, SchemaField as EngineField } from "@infino-ai/infino";
 import type { CheckedRows, RowRecord } from "./platform/client.js";
+import type { FixedTextColumn } from "./platform/data.js";
 import { checkFindQuery, findRows, plainTerms, type RowFindResult, type RowHit } from "./platform/rows.js";
 import {
   ENGINE_ID_COLUMN,
@@ -221,9 +222,13 @@ export class LocalTables {
   /** No grader runs here: a find fetches only its limit. */
   readonly reranksOnRead = false;
 
+  /** `textColumn` is the main text column the host named for one table
+   * (INFINO_MCP_TEXT_COLUMN, of the fixed table): that table's shape is
+   * read with it. */
   constructor(
     db: Db,
     private readonly open: () => Db = () => db,
+    private readonly textColumn?: FixedTextColumn,
   ) {}
 
   /** The catalog's tables, as it lists them now. */
@@ -371,7 +376,11 @@ export class LocalTables {
    * read as it is. Its vector column is the one the schema indexes, which
    * this server's embedder embeds a query for. */
   shape(table: string): TableShape {
-    return shapeFrom(table, this.open().schema(table).fields);
+    return shapeFrom(
+      table,
+      this.open().schema(table).fields,
+      table === this.textColumn?.table ? this.textColumn.column : undefined,
+    );
   }
 
   /** A statement's rows. */
@@ -386,8 +395,9 @@ export class LocalTables {
   }
 }
 
-/** The shape a table's schema document gives it. */
-function shapeFrom(table: string, fields: EngineField[]): TableShape {
+/** The shape a table's schema document gives it, its main text column
+ * `textColumn` when the host named one. */
+function shapeFrom(table: string, fields: EngineField[], textColumn?: string): TableShape {
   return withSessions(
     tableShapeFrom(
       table,
@@ -398,6 +408,8 @@ function shapeFrom(table: string, fields: EngineField[]): TableShape {
         ...(f.dim !== undefined ? { dim: f.dim } : {}),
       })),
       rolesFrom(table, fields),
+      undefined,
+      { textColumn },
     ),
   );
 }

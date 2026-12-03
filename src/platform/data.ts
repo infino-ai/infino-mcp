@@ -42,6 +42,16 @@ export interface DataPlaneOptions {
   cardTier?: string;
   /** How long table names are kept (TABLE_NAMES_TTL_MS when absent). */
   tableNamesTtlMs?: number;
+  /** The main text column the host named for one table of the connected
+   * database (INFINO_MCP_TEXT_COLUMN, of the fixed table): that table's
+   * shape is read with it. */
+  textColumn?: FixedTextColumn;
+}
+
+/** A table and the column of it the host named as its main text column. */
+export interface FixedTextColumn {
+  table: string;
+  column: string;
 }
 
 /** How a table's shape is read. */
@@ -63,6 +73,7 @@ export class DataPlane {
   private readonly quickTimeoutMs: number | undefined;
   private readonly cardTier: string;
   private readonly namesTtlMs: number;
+  private readonly textColumn: FixedTextColumn | undefined;
   private readonly clients = new Map<string, PlatformDb>();
   private readonly quickClients = new Map<string, PlatformDb>();
   private readonly shapes = new Map<string, Promise<TableShape>>();
@@ -76,6 +87,7 @@ export class DataPlane {
     this.quickTimeoutMs = opts.quickTimeoutMs;
     this.cardTier = opts.cardTier ?? SHAPE_CARD_TIER;
     this.namesTtlMs = opts.tableNamesTtlMs ?? TABLE_NAMES_TTL_MS;
+    this.textColumn = opts.textColumn;
   }
 
   /** The service's address, for messages. */
@@ -155,17 +167,17 @@ export class DataPlane {
    * card at the tier, and the record of the load that made it. A read that
    * failed is not kept, so the next call asks again. */
   shape(database: string | undefined, table: string, read: ShapeRead = {}): Promise<TableShape> {
-    const key = shapeKey(this.resolve(database), table, read.checkVector === true);
+    const name = this.resolve(database);
+    const key = shapeKey(name, table, read.checkVector === true);
     let pending = this.shapes.get(key);
     if (!pending) {
-      const reading = resolveTableShape(
-        this.client(database),
-        table,
-        this.cardTier,
-        undefined,
-        true,
-        read.checkVector === true ? {} : { checkVector: false },
-      );
+      // The host's column is the connected database's table's alone: a
+      // table of the same name in another database keeps its own.
+      const named = name === this.database && table === this.textColumn?.table;
+      const reading = resolveTableShape(this.client(database), table, this.cardTier, undefined, true, {
+        ...(read.checkVector === true ? {} : { checkVector: false }),
+        ...(named ? { textColumn: this.textColumn!.column } : {}),
+      });
       pending = reading;
       this.shapes.set(key, reading);
       reading.catch(() => {
