@@ -31,7 +31,8 @@ import { errText as translate } from "./guards.js";
  *   alone. The Infino Cloud tools take neither `database` nor `table`, every
  *   other tool refuses another table, infino_sql refuses a statement that
  *   names one, and the tools that span tables are not offered. This one also
- *   holds a local catalog (a path or a bucket) to its fixed table.
+ *   holds a local catalog (a path or a bucket), and an account without the
+ *   features, to its fixed table.
  * A narrower scope is added here, after the ones it narrows. */
 export const SCOPES = ["account", "database", "table"] as const;
 export type Scope = (typeof SCOPES)[number];

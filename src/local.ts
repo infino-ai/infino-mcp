@@ -14,6 +14,10 @@
 // paired with it by the table's key: a search by meaning then ranks that
 // table's vectors and returns the text table's rows (`vectors`,
 // `searchBeside`).
+//
+// The same reading serves a fixed table on Infino Cloud for an account
+// without the agent tools, where the binding is all there is to read a
+// table with (`LocalTables`, `remote`).
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -224,11 +228,23 @@ export class LocalTables {
 
   /** `textColumn` is the main text column the host named for one table
    * (INFINO_MCP_TEXT_COLUMN, of the fixed table): that table's shape is
-   * read with it. */
+   * read with it.
+   *
+   * `remote` says the catalog is an Infino Cloud database, read through the
+   * binding's hosted transport for an account without the agent tools. The
+   * shapes and the statements are the same, since the binding answers
+   * `schema`, `listTables` and `querySql` there too, each call a request of
+   * its own. Two things a local catalog has do not carry over, and are off:
+   * no table of vectors is looked for beside a table (`vectors`), and a find
+   * matches in the table's main full-text column with one statement, as the
+   * service's own find does, rather than in each (`find`). Such a catalog
+   * needs no reopening either: no call reads a table as an earlier one left
+   * it, so the caller passes no `open`. */
   constructor(
     db: Db,
     private readonly open: () => Db = () => db,
     private readonly textColumn?: FixedTextColumn,
+    private readonly remote = false,
   ) {}
 
   /** The catalog's tables, as it lists them now. */
@@ -243,6 +259,7 @@ export class LocalTables {
    * added or dropped while the server runs are seen. A table that cannot be
    * read has none. */
   vectors(table: string): CompanionVectors | null {
+    if (this.remote) return null;
     try {
       const db = this.open();
       const name = `${table}${VECTORS_SUFFIX}`;
@@ -326,7 +343,7 @@ export class LocalTables {
    * which of them held the words (`matched_in`). */
   async find(shape: TableShape, query: string, limit?: number): Promise<RowFindResult> {
     const db = this.open();
-    if (shape.textColumns.length <= 1) {
+    if (shape.textColumns.length <= 1 || this.remote) {
       const on = {
         reranksOnRead: false,
         querySqlChecked: async (sql: string) => ({ rows: db.querySql(sql) as RowRecord[] }),

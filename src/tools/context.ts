@@ -58,9 +58,10 @@ export interface ToolContext {
    * not read: a hosted connection with no `DataPlane`, a local catalog with
    * no fixed table or held to it. */
   tables?: DatabaseTables;
-  /** A local catalog's tables read as the Infino Cloud tools read theirs
-   * (local.ts), for infino_find and infino_read over a path or a bucket.
-   * Absent on a hosted connection. */
+  /** A catalog's tables read by the binding as the Infino Cloud tools read
+   * theirs (local.ts), for infino_find and infino_read over a path or a
+   * bucket, and over an Infino Cloud database whose account has no agent
+   * tools. Set only with a fixed table; never beside `data`. */
   local?: LocalTables;
 }
 
@@ -73,9 +74,14 @@ export interface FixedTable {
    * startup could not learn it (the service's embedding server was down or
    * starting): the descriptions then name no embedder. */
   serviceEmbeds?: boolean;
-  /** Whether the table is a local catalog's: the tools that read cards and
-   * join keys are then not offered, so its descriptions name neither. */
+  /** Whether the table is read by its schema alone, through the binding: a
+   * local catalog's, or an Infino Cloud account's without the agent tools.
+   * The tools that read cards and join keys are then not offered, so its
+   * descriptions name neither. */
   local?: boolean;
+  /** Whether a find matches in every full-text column of the table rather
+   * than in its main one: a local catalog's does. */
+  findsEvery?: boolean;
   /** A local table's vectors, when a table beside it holds them
    * (`<table>_vectors`, local.ts): its searches by meaning rank those, and
    * the descriptions say so. */

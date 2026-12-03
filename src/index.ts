@@ -36,8 +36,9 @@
 // INFINO_MCP_TABLE names the one table such a connection is for: the Infino
 // Cloud tools read it when a call names none, and their descriptions and the
 // server's instructions are written from its columns. It applies to a local
-// catalog too, where infino_find and infino_read then run over the binding
-// (local.ts). The `table` scope holds the session to it.
+// catalog too, and to an account without the agent tools, where infino_find
+// and infino_read then run over the binding (local.ts). The `table` scope
+// holds the session to it.
 // INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
 // are otherwise not registered.
 //
@@ -239,8 +240,9 @@ if (reopened) {
 
 // The fixed table (INFINO_MCP_TABLE) is read by the tools that read a table
 // by its shape, so it means something where those are: an Infino Cloud
-// account with the features on, or a local catalog. Its shape and card are
-// read here, once and within a budget, for the tool descriptions
+// connection, or a local catalog. On an account with the features on its
+// shape and card are read here, once and within a budget, for the tool
+// descriptions
 // (tools/table-text.ts); a table not described in time is still the default,
 // under the general text. In the same window the connected database's other
 // tables are asked about: whether any has pages decides whether infino_page
@@ -248,21 +250,35 @@ if (reopened) {
 // scope their columns go into the infino_sql description, and whether any
 // holds documents decides, with the fixed table's own, whether infino_read
 // is offered (tools/context.ts, `readOffered`).
+//
+// An Infino Cloud account without the agent tools has no card and none of
+// the routes that read one, but the binding describes its tables as it does
+// a local catalog's: the fixed table is read the same way there (local.ts,
+// `remote`), through the one connection, each call a request of its own. So
+// it is the default table, the descriptions are written from its columns,
+// the `table` scope holds, and infino_find and infino_read run as plain
+// statements. Nothing that needs the agent routes is offered or asked for.
+if (isHosted && !ctx.data && table !== undefined) {
+  ctx.local = new LocalTables(db, undefined, fixedText, true);
+  console.error(
+    `INFINO_MCP_TABLE=${table} is on without the agent tools, which this account does not have (or the ` +
+      `service could not be asked): ${table} is read by its columns, through the regular API, with no card.`,
+  );
+}
 if (table !== undefined && !ctx.data && !ctx.local) {
   // The `table` scope cannot be kept on a connection with no fixed table,
   // and serving without it would offer every table to someone meant to have
   // one: the server stops, as it does for a scope it does not know.
   if (scope === "table") {
     console.error(
-      `INFINO_MCP_SCOPE=table holds the server to ${table}, which takes an Infino Cloud connection whose ` +
-        "account has the agent tools on, or a local catalog on a path or in a bucket, and this is neither " +
-        "(or the service could not be asked). The server did not start.",
+      `INFINO_MCP_SCOPE=table holds the server to ${table}, which takes an Infino Cloud connection, or a ` +
+        "local catalog on a path or in a bucket, and this is neither. The server did not start.",
     );
     process.exit(1);
   }
   console.error(
-    `INFINO_MCP_TABLE=${table} is ignored: a fixed table applies to an Infino Cloud connection whose ` +
-      "account has the agent tools on, or to a local catalog on a path or in a bucket." +
+    `INFINO_MCP_TABLE=${table} is ignored: a fixed table applies to an Infino Cloud connection, or to a ` +
+      "local catalog on a path or in a bucket." +
       (textColumn === undefined ? "" : " INFINO_MCP_TEXT_COLUMN is ignored with it."),
   );
 } else if (ctx.local && table !== undefined) {
@@ -277,13 +293,21 @@ if (table !== undefined && !ctx.data && !ctx.local) {
       shape: ctx.local.shape(table),
       serviceEmbeds: false,
       local: true,
+      // A local catalog's find matches in every full-text column.
+      ...(isHosted ? {} : { findsEvery: true }),
       ...(vectors ? { vectors } : {}),
     };
-    if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table, vectors?.table);
+    // The tables beside it are read on a local catalog alone. Over the
+    // hosted transport each is a blocking request with no budget, made
+    // before the client is answered, so there the fixed table's one read
+    // is all startup makes: infino_list_tables names the rest.
+    if (scope !== "table" && !isHosted) {
+      ctx.tables = localDatabaseTables(ctx.local, table, vectors?.table);
+    }
   } catch (err) {
     stopOnTextColumn(err);
     console.error(
-      `INFINO_MCP_TABLE: ${table} could not be described (${translate(err, { hosted: false })}); the tool ` +
+      `INFINO_MCP_TABLE: ${table} could not be described (${translate(err, { hosted: isHosted })}); the tool ` +
         `descriptions stay the general ones, and the tools still read ${table} by default.`,
     );
   }

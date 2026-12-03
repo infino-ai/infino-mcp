@@ -553,12 +553,12 @@ export function foldedCard({ card }: FixedTable): string {
 /** The infino_find description for the fixed table, or null where the table
  * has no full-text column and the general description stands, with
  * `fixedTableLacks` after it. */
-export function fixedFindDescription({ shape, local }: FixedTable): string | null {
+export function fixedFindDescription({ shape, local, findsEvery }: FixedTable): string | null {
   const { table, keyColumn: key, primaryText: text } = shape;
   if (text === "") return null;
   // A local table is matched in every full-text column it has.
   const where =
-    local && shape.textColumns.length > 1
+    findsEvery && shape.textColumns.length > 1
       ? `that holds every word of an exact string in one of its full-text columns (${listed(shape.textColumns, local)})`
       : `whose ${text} holds every word of an exact string`;
   return (
@@ -736,7 +736,7 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
       ? [
           // A local table is matched in every full-text column it has.
           `- infino_find - every row ${
-            fixed.local && shape.textColumns.length > 1
+            fixed.findsEvery && shape.textColumns.length > 1
               ? `holding every word of an exact phrase in one of ${texts}`
               : `whose ${text} holds every word of an exact phrase`
           }, where you would grep: ` + "complete and unranked, with the table-wide count.",

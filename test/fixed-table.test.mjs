@@ -497,12 +497,11 @@ test("a read slower than the startup budget leaves the general descriptions, and
 
 // --- where the setting does not apply -----------------------------------------------
 
-test("the setting is ignored, and said to be, on a local catalog and on an account without the features", async () => {
+test("the setting is ignored, and said to be, on the in-process catalog", async () => {
+  // An account without the features honours it through the binding
+  // (hosted-fixed-table.test.mjs); only a catalog that starts empty cannot.
   const local = { INFINO_MCP_URI: "memory://", INFINO_API_KEY: "" };
-  for (const [where, env, options] of [
-    ["a local catalog", local, {}],
-    ["an account without the features", {}, { features: { agent_apis: false } }],
-  ]) {
+  for (const [where, env, options] of [["the in-process catalog", local, {}]]) {
     const plain = await serve(env, options);
     const served = await serve({ ...env, ...FIXED }, options);
     assert.deepEqual([...served.tools.values()], [...plain.tools.values()], where);

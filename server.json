@@ -90,7 +90,7 @@
         },
         {
           "name": "INFINO_MCP_TABLE",
-          "description": "The one table of the connected database the server is for, on an Infino Cloud account with the agent tools on or on a local catalog (a path or a bucket): the tools that read a table by its shape read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions and the server instructions are written from its columns (and, on Infino Cloud, its card).",
+          "description": "The one table of the connected database the server is for, on Infino Cloud or on a local catalog (a path or a bucket): the tools that read a table by its shape read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions and the server instructions are written from its columns (and, on an Infino Cloud account with the agent tools on, its card).",
           "isRequired": false,
           "format": "string"
         },

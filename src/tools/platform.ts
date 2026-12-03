@@ -8,7 +8,9 @@
 // read from the service on the first call that needs it and kept for the
 // process. Each reads the connected database, or another of the account's
 // when the call names it in `database`. Find and read also run over a local
-// catalog set to a table (INFINO_MCP_TABLE), by the shape its schema gives.
+// catalog set to a table (INFINO_MCP_TABLE), and over an Infino Cloud
+// database of an account without those features set to one, by the shape
+// its schema gives.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -100,7 +102,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
   const { hosted, data, local, scope, described, apiTools } = ctx;
   // Find and read run wherever a table's shape can be read: over the service
   // on an Infino Cloud account with the features on, over the binding on a
-  // local catalog.
+  // local catalog or an account without them, where a fixed table is set.
   if (!data && !local) return;
   // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
   const pick = tableOf(ctx);
@@ -158,8 +160,9 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
                 "infino_read, never page one through infino_sql."
               : "")) +
         " Several finds at once: pass `queries`." +
-        // A local table is matched in every full-text column it has.
-        (local
+        // A local table is matched in every full-text column it has; one
+        // read over the hosted transport in its main one, as the service's.
+        (local && !hosted
           ? " In a table with several full-text columns the words are looked for in each, and a row matches " +
             "when one of them holds every word: `column` is then the main one, `columns` names them all, and " +
             "each match says which held the words (`matched_in`)."

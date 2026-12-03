@@ -5,15 +5,19 @@
 // server spawned over stdio against a local stand-in for the service that
 // answers the binding too (it speaks Arrow), so a call is followed through
 // both ways the server reaches the service. Covers what the host can say of
-// the fixed table (its main text column, INFINO_MCP_TEXT_COLUMN) and where
-// infino_read is offered, on an account with the agent tools on. Requires
-// `npm run build` first (the pretest script handles that).
+// the fixed table (its main text column, INFINO_MCP_TEXT_COLUMN), where
+// infino_read is offered, a fixed table on an account without the agent
+// tools (served through the binding, with no agent route asked for), and the
+// tool list each kind of connection offers by default. Requires `npm run
+// build` first (the pretest script handles that).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn as spawnProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -113,7 +117,8 @@ const tableIn = (query) =>
 
 /** A stand-in for the service holding `tables`, recording every request with
  * whether the binding made it (it asks for Arrow). With the agent tools off
- * (`features`), an agent route answers 403 as the service does. */
+ * (`features`), an agent route answers 403 as the service does; with
+ * `features: null` the features route itself fails. */
 async function standIn({ features = { agent_apis: true }, tables = Object.keys(TABLES) } = {}) {
   const seen = [];
   const server = createServer((req, res) => {
@@ -137,8 +142,10 @@ async function standIn({ features = { agent_apis: true }, tables = Object.keys(T
         res.writeHead(200, { "content-type": "application/vnd.apache.arrow.stream" });
         res.end(arrow.tableToIPC(arrow.tableFromJSON(found), "stream"));
       };
-      if (route === "account/features") return send(200, features);
-      if (AGENT_ROUTES.has(route) && !features.agent_apis) {
+      if (route === "account/features") {
+        return features ? send(200, features) : send(500, { error: "the service is not answering" });
+      }
+      if (AGENT_ROUTES.has(route) && !features?.agent_apis) {
         return send(403, { error: "the agent APIs are not enabled for this account" });
       }
       if (route === "list_tables") return send(200, tables);
@@ -394,4 +401,309 @@ test("with no fixed table the tables' columns are not read at startup, so infino
     // Deciding would take a schema read per table that startup does not make.
     assert.ok(!svc.seen.some((r) => r.route === "schema"), scope);
   }
+});
+
+// --- a fixed table without the agent tools ---------------------------------------------
+
+const OFF = { features: { agent_apis: false } };
+/** The tools that take the agent routes: offered on no account without them,
+ * whatever the settings ask for. */
+const AGENT_TOOLS = [
+  "infino_describe_columns",
+  "infino_join_keys",
+  "infino_ask",
+  "infino_list_databases",
+  "infino_hydrate",
+  "infino_hydrate_status",
+  "infino_hydrate_cancel",
+  "infino_page",
+  "infino_web_fetch",
+  "infino_table_card",
+  "infino_validate",
+];
+/** Every request made of an agent route. On an account without the agent
+ * tools each is a 403 at call time, so there must be none. */
+const agentRequests = (svc) => svc.seen.filter((r) => AGENT_ROUTES.has(r.route)).map((r) => r.route);
+/** Every tool a server names, in its instructions and its descriptions. */
+const toolsNamed = ({ tools, instructions }) =>
+  new Set(
+    [instructions, ...[...tools.values()].map((t) => t.description)].join("\n").match(/\binfino_[a-z_]+\b/g),
+  );
+
+test("without the agent tools a fixed table is the default, described from its columns, with no agent route asked", async () => {
+  const everything = { INFINO_MCP_ASK: "1", INFINO_MCP_WEB_FETCH: "1", INFINO_MCP_API_TOOLS: "1" };
+  const plain = await serve({}, OFF);
+  const served = await serve({ ...TRACES, ...everything }, OFF);
+  const { call, tools, instructions, log, svc } = served;
+
+  assert.match(log.stderr, /INFINO_MCP_TABLE=traces is on without the agent tools/);
+  assert.doesNotMatch(log.stderr, /INFINO_MCP_TABLE=traces is ignored/);
+  assert.match(log.stderr, /INFINO_MCP_API_TOOLS is ignored/);
+  assert.match(log.stderr, /ready on stdio .*mode: hosted, .*agent tools: off, .*table: traces\)/);
+  // Startup asked the account's features and read the one table, by the
+  // binding's schema document, and nothing else.
+  assert.deepEqual(
+    svc.seen.map((r) => [r.route, r.binding, r.body?.encoding ?? null]),
+    [
+      ["account/features", false, null],
+      ["schema", true, "document"],
+    ],
+  );
+
+  // The base tools, and the two that read a table by its shape; nothing
+  // that takes the agent routes, offered or named.
+  assert.deepEqual([...tools.keys()], [...plain.tools.keys(), "infino_find", "infino_read"]);
+  for (const name of AGENT_TOOLS) assert.ok(!tools.has(name), name);
+  for (const name of toolsNamed(served)) assert.ok(tools.has(name), `${name} is named and not offered`);
+  const told = [instructions, ...[...tools.values()].map((t) => t.description)].join("\n");
+  assert.doesNotMatch(told, /measured shape|`budget`|`expand`|`database`|grader|Infino Cloud embeds/);
+
+  // The fixed table is the default where a table is read by its shape.
+  for (const name of ["infino_find", "infino_read", "infino_hybrid_search"]) {
+    const { properties, required = [] } = tools.get(name).inputSchema;
+    assert.ok(!required.includes("table"), name);
+    assert.match(properties.table.description, /Absent, traces, the table this server is set to\./, name);
+    for (const absent of ["question", "expand", "database", "budget"])
+      assert.ok(!(absent in properties), name);
+  }
+  assert.deepEqual(
+    Object.keys(tools.get("infino_sql").inputSchema.properties),
+    Object.keys(plain.tools.get("infino_sql").inputSchema.properties),
+  );
+  // Every other tool is as it is without the setting.
+  for (const [name, tool] of plain.tools) {
+    if (["infino_sql", "infino_hybrid_search"].includes(name)) continue;
+    assert.deepEqual(tools.get(name), tool, name);
+  }
+
+  // The descriptions and the instructions are written from its columns.
+  assert.match(
+    tools.get("infino_sql").description,
+    /^SQL over traces\(trace_id utf8, content large_utf8, tool_result large_utf8\), the table this server is set to/,
+  );
+  assert.match(tools.get("infino_sql").description, /Full-text indexed: content, tool_result\. /);
+  assert.match(tools.get("infino_find").description, /^Every row of traces whose content holds every word/);
+  assert.match(tools.get("infino_hybrid_search").description, /^Ranked search over the rows of traces/);
+  assert.match(instructions, /^Infino is serving the traces table, one row per record\. /);
+
+  // A find is one token_match statement through plain SQL, in the main
+  // full-text column; a read is plain statements too.
+  const found = await call("infino_find", { query: "timeout" });
+  assert.ok(found.ok, found.text);
+  assert.deepEqual([found.body.table, found.body.column, found.body.total], ["traces", "content", 1]);
+  assert.ok(!("columns" in found.body));
+  assert.deepEqual(
+    found.asked.map((r) => [r.route, r.binding]),
+    [
+      ["schema", true],
+      ["query_sql", true],
+    ],
+  );
+  assert.match(found.asked.at(-1).body.query, /token_match\('traces', 'content', 'timeout', 'and'\)/);
+  const read = await call("infino_read", { table: "docs", paths: ["a.md"] });
+  assert.ok(read.ok, read.text);
+  assert.ok(read.asked.every((r) => r.binding));
+
+  // The searches, the count and a statement read it by default or by name.
+  const hybrid = await call("infino_hybrid_search", { query: "timeout" });
+  assert.deepEqual(
+    [hybrid.body.table, hybrid.body.column, hybrid.body.ranking],
+    ["traces", "content", "keyword"],
+  );
+  const counted = await call("infino_count", { table: "traces", query: "timeout" });
+  assert.equal(last(counted, "count").body.field_name, "content");
+  const other = await call("infino_find", { table: "docs", query: "timeout" });
+  assert.ok(other.ok, other.text);
+  assert.equal(other.body.column, "body");
+  for (const query of [
+    "SELECT COUNT(*) AS n FROM traces",
+    "SELECT * FROM token_match('traces','content','x','and')",
+  ]) {
+    const rows = await call("infino_sql", { query, question: "how many?" });
+    assert.ok(rows.ok, rows.text);
+  }
+  const listed = await call("infino_list_tables", {});
+  assert.ok(listed.ok, listed.text);
+  const columns = await call("infino_describe_table", { table: "traces" });
+  assert.ok(columns.ok, columns.text);
+
+  assert.deepEqual(agentRequests(svc), []);
+});
+
+test("without the agent tools the table scope holds the session to the fixed table", async () => {
+  const held = await serve({ ...TRACES, INFINO_MCP_SCOPE: "table", INFINO_MCP_ASK: "1" }, OFF);
+  const { call, tools, instructions, log, svc } = held;
+  assert.match(log.stderr, /scope: table, table: traces\)/);
+  assert.match(instructions, / This server is held to the traces table: every tool reads it alone, /);
+  for (const name of toolsNamed(held)) assert.ok(tools.has(name), `${name} is named and not offered`);
+  // traces holds no documents, so there is nothing to read.
+  assert.ok(tools.has("infino_find") && !tools.has("infino_read"));
+  for (const name of ["infino_find", "infino_hybrid_search"]) {
+    assert.ok(!("table" in tools.get(name).inputSchema.properties), name);
+  }
+
+  // A `table` sent to a tool that takes none is dropped, and the fixed table read.
+  const found = await call("infino_find", { query: "timeout", table: "docs" });
+  assert.equal(found.body.table, "traces");
+  assert.deepEqual((await call("infino_list_tables", {})).body, { tables: ["traces"] });
+  // The tools that name their table refuse another, and so does a statement,
+  // before anything is sent.
+  const refused = /refused: this server is held to the traces table \(INFINO_MCP_SCOPE=table\)/;
+  for (const [name, args] of [
+    ["infino_keyword_search", { table: "docs", query: "x" }],
+    ["infino_count", { table: "docs", query: "x" }],
+    ["infino_describe_table", { table: "docs" }],
+  ]) {
+    const made = await call(name, args);
+    assert.ok(!made.ok, name);
+    assert.match(made.text, refused, name);
+    assert.deepEqual(made.asked, [], name);
+  }
+  const joined = await call("infino_sql", {
+    query: "SELECT * FROM traces t JOIN docs d ON d.path = t.trace_id",
+  });
+  assert.match(
+    joined.text,
+    /^sql refused: this server is held to the traces table .* the statement names docs/,
+  );
+  assert.ok(!joined.asked.some((r) => r.route === "query_sql"));
+  const own = await call("infino_sql", { query: "SELECT COUNT(*) AS n FROM traces" });
+  assert.ok(own.ok, own.text);
+
+  // Held to a table of documents, the read is offered and runs.
+  const docs = await serve({ INFINO_MCP_TABLE: "docs", INFINO_MCP_SCOPE: "table" }, OFF);
+  assert.ok(docs.tools.has("infino_read"));
+  assert.ok(!("table" in docs.tools.get("infino_read").inputSchema.properties));
+  const read = await docs.call("infino_read", { paths: ["a.md"] });
+  assert.ok(read.ok, read.text);
+
+  assert.deepEqual(agentRequests(svc), []);
+  assert.deepEqual(agentRequests(docs.svc), []);
+});
+
+test("without the agent tools the host's text column is the fixed table's default, checked at startup", async () => {
+  const { call, tools, svc } = await serve(BY_RESULT, OFF);
+  const counted = await call("infino_count", { table: "traces", query: "timeout" });
+  assert.equal(last(counted, "count").body.field_name, "tool_result");
+  const hybrid = await call("infino_hybrid_search", { query: "timeout" });
+  assert.equal(last(hybrid, "bm25_search").body.field_name, "tool_result");
+  const found = await call("infino_find", { query: "timeout" });
+  assert.equal(found.body.column, "tool_result");
+  assert.match(
+    last(found, "query_sql").body.query,
+    /token_match\('traces', 'tool_result', 'timeout', 'and'\)/,
+  );
+  assert.match(
+    tools.get("infino_find").description,
+    /^Every row of traces whose tool_result holds every word/,
+  );
+  assert.deepEqual(agentRequests(svc), []);
+
+  const { code, stderr } = await stopped({ ...TRACES, INFINO_MCP_TEXT_COLUMN: "trace_id" }, OFF);
+  assert.equal(code, 1, stderr);
+  assert.match(
+    stderr,
+    /INFINO_MCP_TEXT_COLUMN=trace_id names a column of traces that is not full-text indexed/,
+  );
+  assert.match(stderr, /The server did not start\./);
+});
+
+test("an account whose features could not be asked is served the fixed table the same way", async () => {
+  const { tools, log, svc } = await serve({ ...TRACES, INFINO_MCP_SCOPE: "table" }, { features: null });
+  assert.match(log.stderr, /Could not ask whether this account has the agent tools/);
+  assert.match(log.stderr, /INFINO_MCP_TABLE=traces is on without the agent tools/);
+  assert.match(log.stderr, /scope: table, table: traces\)/);
+  assert.ok(tools.has("infino_find"));
+  assert.deepEqual(agentRequests(svc), []);
+});
+
+// --- the tool list each kind of connection offers by default ----------------------------
+
+/** A server's tools as `name(argument, optional?)`, in the order it lists them. */
+const signatures = (tools) =>
+  [...tools.values()].map(({ name, inputSchema: { properties = {}, required = [] } }) => {
+    const args = Object.keys(properties).map((arg) => (required.includes(arg) ? arg : `${arg}?`));
+    return `${name}(${args.join(", ")})`;
+  });
+
+/** The tools the binding runs, in the order they are listed. The hybrid
+ * search and infino_sql are the two whose arguments differ by connection:
+ * `table` is `table?` with a fixed table, and each gains `more`. */
+const bindingTools = ({ table = "table", hybrid = "", sql = "" } = {}) => [
+  "infino_list_tables()",
+  "infino_describe_table(table)",
+  "infino_create_database()",
+  "infino_create_table(table, columns, fts?, vector?)",
+  "infino_drop_table(table, purge?)",
+  "infino_semantic_search(table, query?, queries?, k?, column?, vectorColumn?, columns?, filter?)",
+  "infino_keyword_search(table, query?, queries?, k?, column?, mode?, columns?)",
+  `infino_hybrid_search(${table}, query?, queries?, k?, column?, vectorColumn?, mode?, columns?${hybrid})`,
+  "infino_token_match(table, query, column?, mode?, limit?)",
+  "infino_exact_match(table, value, column?, limit?)",
+  "infino_count(table, query, column?, mode?)",
+  `infino_sql(query?, queries?, embed?${sql})`,
+  "infino_add_documents(table, documents)",
+  "infino_update_documents(table, predicate, documents)",
+  "infino_delete_documents(table, predicate)",
+];
+
+/** What each kind of connection offers with nothing but its address set
+ * (and, where it says so, a fixed table): every tool, in order, with its
+ * arguments. A change here is a change to what every client of that kind of
+ * connection is offered: make it on purpose, and say so in the release notes. */
+const PINNED = {
+  "in-process": bindingTools(),
+  local: bindingTools(),
+  // A table of records: infino_read is one more where a table holds documents.
+  "local, fixed table": [
+    ...bindingTools({ table: "table?" }),
+    "infino_find(table?, query?, queries?, limit?)",
+  ],
+  "hosted, agent tools": [
+    ...bindingTools({
+      hybrid: ", question?, expand?, database?",
+      sql: ", question?, budget?, expand?, database?, table?",
+    }),
+    "infino_describe_columns(table, pattern?, question?, limit?, database?)",
+    "infino_join_keys(tables, database?)",
+    "infino_list_databases(database?, table?)",
+    "infino_hydrate(database?, table?, kind, bucket?, prefix?, format?, fts?, embed?, no_embed?, chunk?, " +
+      "if_exists?, dry_run?, notify_email?, options?)",
+    "infino_hydrate_status(table, database?)",
+    "infino_hydrate_cancel(table, database?)",
+    "infino_find(table, query?, queries?, limit?, question?, database?)",
+    "infino_read(table, paths, from?, to?, database?)",
+  ],
+  "hosted, no agent tools": bindingTools({ sql: ", question?" }),
+  // Outside the table scope the other tables are not read, so infino_read
+  // stays offered.
+  "hosted, no agent tools, fixed table": [
+    ...bindingTools({ table: "table?", sql: ", question?" }),
+    "infino_find(table?, query?, queries?, limit?)",
+    "infino_read(table?, paths, from?, to?)",
+  ],
+};
+
+test("the tools each kind of connection offers by default, and their arguments, are the pinned ones", async () => {
+  // A folder holding one table of records, made through the server's own tools.
+  const dir = mkdtempSync(join(tmpdir(), "infino-mcp-tool-list-"));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const local = { INFINO_API_KEY: "", INFINO_MCP_URI: dir };
+  const made = await (
+    await serve(local)
+  ).call("infino_create_table", { table: "notes", columns: { note_id: "utf8", body: "large_utf8" } });
+  assert.ok(made.ok, made.text);
+
+  const offered = async (env, options) => signatures((await serve(env, options)).tools);
+  assert.deepEqual(
+    {
+      "in-process": await offered({ INFINO_API_KEY: "", INFINO_MCP_URI: "memory://" }),
+      local: await offered(local),
+      "local, fixed table": await offered({ ...local, INFINO_MCP_TABLE: "notes" }),
+      "hosted, agent tools": await offered({}),
+      "hosted, no agent tools": await offered({}, OFF),
+      "hosted, no agent tools, fixed table": await offered(TRACES, OFF),
+    },
+    PINNED,
+  );
 });
