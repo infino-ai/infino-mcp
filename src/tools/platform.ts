@@ -202,8 +202,8 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
               "returns no matches and no `total`." +
               (data
                 ? ` With \`question\`, pages follow the grader's order, which covers the first ${RERANK_POOL_ROWS} ` +
-                  "matches: skip + limit may not pass that, and the page that ends it says `pages_end` in place of " +
-                  "`next_skip`. Without `question` every match can be paged."
+                  "matches: the page that reaches their end is cut there and says `pages_end` in place of `next_skip`, " +
+                  "and a skip past them is refused. Without `question` every match can be paged."
                 : ""),
           ),
         // The grader is the service's: a local catalog has none to order by.

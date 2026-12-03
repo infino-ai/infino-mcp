@@ -278,14 +278,36 @@ test("under a question, pages follow the grader's order and end at its pool, nev
   assert.equal(last.pages_end, gradedPagesEndNote());
   assert.match(last.pages_end, /^the grader orders the first 1000 matches/);
 
-  // A page reaching past the pool is refused, and nothing is sent for it.
+  // A skip at or past the pool is refused, and nothing is sent for it.
   const before = graded.sent.length;
   await assert.rejects(
-    ask(600),
+    ask(1000),
     /with question, a find pages through the first 1000 matches the grader orders/,
   );
-  await assert.rejects(ask(1000), /skip 1000 with limit 500 reaches past them/);
+  await assert.rejects(ask(1500), /skip 1500 is past them/);
   assert.equal(graded.sent.length, before);
+
+  // A limit that does not divide the pool: the last page is cut to what is
+  // left of it, so every row the grader orders is reached.
+  const by300 = (skip) =>
+    findRows(graded.db, JOBS, "rust", { limit: 300, skip, question: "which want rust?" });
+  const pages = [];
+  for (let skip = 0, page; skip !== undefined; skip = page.next_skip) {
+    page = await by300(skip);
+    pages.push([skip, page.matches.length, page.next_skip, "pages_end" in page]);
+  }
+  assert.deepEqual(pages, [
+    [0, 300, 300, false],
+    [300, 300, 600, false],
+    [600, 300, 900, false],
+    [900, 100, undefined, true],
+  ]);
+  assert.deepEqual(graded.sent.at(-1).body.rerank, { question: "which want rust?", k: 1000 });
+  const tail = await ask(600);
+  assert.deepEqual(
+    [tail.matches.length, tail.matches[0].id, tail.pages_end],
+    [400, "r600", gradedPagesEndNote()],
+  );
 
   // A grader that returns fewer rows than asked for leaves an empty page: it
   // ends the paging too, rather than naming the skip it was asked for.

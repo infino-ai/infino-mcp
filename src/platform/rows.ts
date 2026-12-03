@@ -238,7 +238,7 @@ export async function findRows(
   opts: { limit?: number; skip?: number; question?: string } = {},
 ): Promise<RowFindResult> {
   if (shape.primaryText === "") throw new Error(`${shape.table} has no text column to match in`);
-  const limit = checkFindQuery(query, shape.primaryText, opts.limit, opts.skip);
+  const asked = checkFindQuery(query, shape.primaryText, opts.limit, opts.skip);
   const skip = opts.skip ?? 0;
   // With the question, the statement fetches the rerank pool and the
   // service's grader returns the `limit` it puts first. The matches arrive
@@ -256,15 +256,18 @@ export async function findRows(
   // grader's, by asking it for the rows up to the page's end and leaving
   // out the first `skip` here.
   const question = db.reranksOnRead === false ? undefined : opts.question?.trim();
-  // The grader orders at most its pool, so pages in its order end there: a
-  // page reaching past it is refused, rather than fetched for the grader to
-  // leave out and handed back empty.
-  if (question && skip + limit > RERANK_POOL_ROWS) {
+  // The grader orders at most its pool, so pages in its order end there: the
+  // last page is cut to what is left of the pool, so a limit that does not
+  // divide it still reaches every row the grader orders, and a skip at or
+  // past the pool is refused, rather than fetched for the grader to leave
+  // out and handed back empty.
+  if (question && skip >= RERANK_POOL_ROWS) {
     throw new Error(
       `with question, a find pages through the first ${RERANK_POOL_ROWS} matches the grader orders, and ` +
-        `skip ${skip} with limit ${limit} reaches past them: ask without question to page through every match`,
+        `skip ${skip} is past them: ask without question to page through every match`,
     );
   }
+  const limit = question ? Math.min(asked, RERANK_POOL_ROWS - skip) : asked;
   const checks = question ? { rerank: { question, k: skip + limit } } : {};
   const fetched = question ? Math.max(skip + limit, RERANK_POOL_ROWS) : limit;
   const { rows, rerank } = await db.querySqlChecked(
