@@ -53,7 +53,7 @@ import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
 import { embedderInfo } from "./embedding.js";
 import { errText as translate } from "./guards.js";
-import { LocalTables } from "./local.js";
+import { LocalTables, catalogConnection, catalogSignature } from "./local.js";
 import { DataPlane } from "./platform/data.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
@@ -91,9 +91,20 @@ const PLATFORM_COLD_START_SECS = 15;
 const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, apiTools, scope, table, connectOptions } =
   readConfig();
 
+// A local catalog set to a table (see below) is read through one connection
+// that is reopened when the catalog changed; every other connection is
+// opened once, here.
+const reopened =
+  !isHosted && !/^memory:/i.test(uri) && table !== undefined
+    ? catalogConnection(
+        (): Db => connect(uri, connectOptions),
+        () => catalogSignature(uri),
+      )
+    : null;
+
 let db: Db;
 try {
-  db = connect(uri, connectOptions);
+  db = reopened ? reopened() : connect(uri, connectOptions);
 } catch (err) {
   console.error(`Failed to connect to ${uri}: ${translate(err, { hosted: isHosted })}`);
   process.exit(1);
@@ -172,7 +183,33 @@ if (apiTools && !ctx.data) {
 // named, a local catalog is served as it always was. The in-process catalog
 // (memory://) is not one of them: it starts empty on every run, so there is
 // no table of it to set the server to.
-if (!isHosted && !/^memory:/i.test(uri) && table !== undefined) ctx.local = new LocalTables(db);
+//
+// Such a catalog is commonly written by another process while this server
+// reads it, and an open connection keeps each table as it first read it: it
+// never sees a later commit of another connection's. So here every use of
+// the catalog asks for the connection (local.ts, `catalogConnection`): the
+// held one while the catalog is unchanged, a new one once it changed. On a
+// folder the change is read off the engine's commit pointers before each
+// use, so the call after a commit reads it; on a bucket, where there is
+// nothing cheap to read, the held connection serves for RECHECK_WINDOW_MS.
+// ponytail: the engine keeps memory for each connection that ran a query,
+// after the connection is gone, and the binding cannot refresh one. Measured
+// on 0.13: about 0.2 MB a connection over a small table, more with the
+// number of segments the table is in (about 2 MB over 300 unoptimized
+// appends). So memory grows by that much per change this server observes
+// (on a bucket, per window it is used in), not per call, and a server that
+// reads an unchanging folder does not grow. The way past it is a refresh in
+// the binding, called here in place of a reopen.
+if (reopened) {
+  ctx.db = new Proxy(db, {
+    get: (_held, name) =>
+      typeof name === "symbol" || name === "then"
+        ? undefined
+        : (...args: unknown[]) =>
+            (reopened() as unknown as Record<string, (...call: unknown[]) => unknown>)[name](...args),
+  });
+  ctx.local = new LocalTables(db, reopened);
+}
 
 // The fixed table (INFINO_MCP_TABLE) is read by the tools that read a table
 // by its shape, so it means something where those are: an Infino Cloud
@@ -204,8 +241,15 @@ if (table !== undefined && !ctx.data && !ctx.local) {
   try {
     // No card and no service: the schema describes the table, and this
     // server's embedder embeds a query for its vector column.
-    ctx.described = { shape: ctx.local.shape(table), serviceEmbeds: false, local: true };
-    if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table);
+    // Its vectors may sit in a table of their own beside it.
+    const vectors = ctx.local.vectors(table) ?? undefined;
+    ctx.described = {
+      shape: ctx.local.shape(table),
+      serviceEmbeds: false,
+      local: true,
+      ...(vectors ? { vectors } : {}),
+    };
+    if (scope !== "table") ctx.tables = localDatabaseTables(ctx.local, table, vectors?.table);
   } catch (err) {
     console.error(
       `INFINO_MCP_TABLE: ${table} could not be described (${translate(err, { hosted: false })}); the tool ` +

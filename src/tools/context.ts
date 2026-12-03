@@ -10,7 +10,7 @@ import { AgentApiError, type AgentApi } from "../agent-api.js";
 import type { Scope } from "../config.js";
 import { errText as translate } from "../guards.js";
 import type { RowRecord } from "../platform/client.js";
-import type { LocalTables } from "../local.js";
+import type { CompanionVectors, LocalTables } from "../local.js";
 import type { DataPlane } from "../platform/data.js";
 import type { TableShape } from "../platform/table-shape.js";
 
@@ -72,6 +72,10 @@ export interface FixedTable {
   /** Whether the table is a local catalog's: the tools that read cards and
    * join keys are then not offered, so its descriptions name neither. */
   local?: boolean;
+  /** A local table's vectors, when a table beside it holds them
+   * (`<table>_vectors`, local.ts): its searches by meaning rank those, and
+   * the descriptions say so. */
+  vectors?: CompanionVectors;
 }
 
 /** The connected database's tables as startup read them. */
