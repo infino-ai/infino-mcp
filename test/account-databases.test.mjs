@@ -371,7 +371,7 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
   assert.deepEqual(found.sent.at(-1).body, {
     query:
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "chunk" ' +
-      "FROM token_match('docs', 'content', 'indemnity', 'and') LIMIT 5",
+      "FROM token_match('docs', 'content', 'indemnity', 'and') ORDER BY _id LIMIT 5",
   });
   assert.deepEqual(Object.keys(found.body), ["query", "table", "column", "key", "matches", "total"]);
   const again = await call("infino_find", {
@@ -403,7 +403,7 @@ test("find, read, table_card and validate with a database read that database, by
   // The other database's `docs` is searched by its own text column.
   assert.match(
     found.sent.at(-1).body.query,
-    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) LIMIT 5$/,
+    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) ORDER BY _id LIMIT 5$/,
   );
   assert.equal(found.body.database, "archive");
   assert.equal(found.body.column, "body");

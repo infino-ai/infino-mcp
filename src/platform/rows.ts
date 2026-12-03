@@ -55,10 +55,17 @@ export interface RowFindResult {
   key: string;
   /** Rows holding every token, as hits, cut at the limit. */
   matches: RowHit[];
-  /** Rows holding every token across the table, before the limit. */
-  total: number;
-  /** Set when `total` exceeded the limit and `matches` was cut. */
+  /** Rows holding every token across the table, before the limit. Absent
+   * only when `skip` passed the last of them: no row came back to carry it. */
+  total?: number;
+  /** The rows of the order left out before `matches`, when a find skipped any. */
+  skip?: number;
+  /** Set when rows past `matches` hold every token too: `next_skip` is
+   * then the `skip` that returns them, or, where the grader's order ends
+   * before them (a find with a question), `pages_end` says so. */
   truncated?: boolean;
+  next_skip?: number;
+  pages_end?: string;
   /** Set when the service's rerank cut matches at its pool (`overPoolNote`). */
   over_pool?: string;
 }
@@ -75,6 +82,15 @@ export function overPool(rerank: RowRecord | undefined): number {
  * rows were left out rather than that there were no more. */
 export function overPoolNote(n: number): string {
   return `${n} more row${n === 1 ? " was" : "s were"} found past the service's rerank pool and left out: neither graded nor returned`;
+}
+
+/** What a cut find under a question says where its pages end: the grader's
+ * order covers its pool, not every match. */
+export function gradedPagesEndNote(): string {
+  return (
+    `the grader orders the first ${RERANK_POOL_ROWS} matches, and this page ends its order: ` +
+    "page through the rest without question"
+  );
 }
 
 /** The alias the table-wide count travels under beside each row: a name no
@@ -108,10 +124,15 @@ const HAS_ALPHANUMERIC = /[\p{Alphabetic}\p{N}]/u;
 /** What a find refuses before it asks the index: an empty query, a query
  * spanning lines, one the index keeps no token from (it would match nothing
  * and read as "no occurrences" rather than "cannot look this up"), and a
- * malformed limit (rejected rather than clamped: NaN would slice to nothing
- * and report nothing, which reads as "no matches"). Returns the limit to
- * apply. */
-export function checkFindQuery(query: string, column: string, limit: number | undefined): number {
+ * malformed limit or skip (rejected rather than clamped: NaN would slice to
+ * nothing and report nothing, which reads as "no matches"). Returns the
+ * limit to apply. */
+export function checkFindQuery(
+  query: string,
+  column: string,
+  limit: number | undefined,
+  skip?: number,
+): number {
   if (query.length === 0) throw new Error("find needs a non-empty string to look for");
   if (/[\r\n]/.test(query)) {
     throw new Error("find matches a single string: the query must not contain a newline");
@@ -125,6 +146,9 @@ export function checkFindQuery(query: string, column: string, limit: number | un
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
     throw new Error(`limit must be a positive integer, got ${limit}`);
   }
+  if (skip !== undefined && (!Number.isInteger(skip) || skip < 0)) {
+    throw new Error(`skip must be a whole number of rows, 0 or more, got ${skip}`);
+  }
   return Math.min(limit ?? DEFAULT_FIND_LIMIT, MAX_FIND_LIMIT);
 }
 
@@ -135,7 +159,10 @@ export function checkFindQuery(query: string, column: string, limit: number | un
  * beside each one. `COUNT(*) OVER ()` runs over the whole relation before
  * the cut, so the total and the rows come from one snapshot and cost one
  * call rather than a second statement. No search `score`: a token match has
- * no rank. `terms` travels as a SQL string literal, quotes doubled.
+ * no rank. `terms` travels as a SQL string literal, quotes doubled. The rows
+ * come in the order of their engine ids, so the same find cut at the same
+ * place is the same rows, and `skip` pages through them: the statement
+ * leaves out the first `skip` rows of that order.
  *
  * A table with several full-text columns (`findColumns`) is matched in each
  * of them, still in one statement, so a find over the network costs one
@@ -147,15 +174,16 @@ export function checkFindQuery(query: string, column: string, limit: number | un
  * matched. The order is fixed, so a cut result is the same rows every time:
  * rows matching in an earlier column of the table first, by row id within.
  * Every name the statement adds starts `__infino_`, which no schema's does. */
-export function findRowsSql(shape: TableShape, terms: string, limit: number): string {
+export function findRowsSql(shape: TableShape, terms: string, limit: number, skip = 0): string {
   const columns = findColumns(shape);
+  const cut = `LIMIT ${limit}${skip > 0 ? ` OFFSET ${skip}` : ""}`;
   const match = (column: string) =>
     `token_match(${sqlLiteral(shape.table)}, ${sqlLiteral(column)}, ${sqlLiteral(terms)}, 'and')`;
   if (columns.length <= 1) {
     const projection = shape.rowColumns.map(sqlIdentifier).join(", ");
     return (
       `SELECT COUNT(*) OVER () AS ${FIND_TOTAL_COLUMN}, ${projection} ` +
-      `FROM ${match(shape.primaryText)} LIMIT ${limit}`
+      `FROM ${match(shape.primaryText)} ORDER BY ${ENGINE_ID_COLUMN} ${cut}`
     );
   }
   const flags = columns.map((_, at) => `${FIND_IN_PREFIX}${at}`);
@@ -174,7 +202,7 @@ export function findRowsSql(shape: TableShape, terms: string, limit: number): st
     `SELECT COUNT(*) OVER () AS ${FIND_TOTAL_COLUMN}, ${flags.map((flag) => `f.${flag}`).join(", ")}, ` +
     `${shape.rowColumns.map((name) => `r.${sqlIdentifier(name)}`).join(", ")} ` +
     `FROM __infino_found f JOIN ${sqlIdentifier(shape.table)} r ON r.${ENGINE_ID_COLUMN} = f.${FIND_ID} ` +
-    `ORDER BY f.${FIND_AT}, f.${FIND_ID} LIMIT ${limit}`
+    `ORDER BY f.${FIND_AT}, f.${FIND_ID} ${cut}`
   );
 }
 
@@ -207,10 +235,11 @@ export async function findRows(
   db: Pick<PlatformDb, "querySqlChecked"> & Partial<Pick<PlatformDb, "reranksOnRead">>,
   shape: TableShape,
   query: string,
-  opts: { limit?: number; question?: string } = {},
+  opts: { limit?: number; skip?: number; question?: string } = {},
 ): Promise<RowFindResult> {
   if (shape.primaryText === "") throw new Error(`${shape.table} has no text column to match in`);
-  const limit = checkFindQuery(query, shape.primaryText, opts.limit);
+  const asked = checkFindQuery(query, shape.primaryText, opts.limit, opts.skip);
+  const skip = opts.skip ?? 0;
   // With the question, the statement fetches the rerank pool and the
   // service's grader returns the `limit` it puts first. The matches arrive
   // in index order, so a statement cut at `limit` would have the grader
@@ -222,14 +251,35 @@ export async function findRows(
   // only in a later one, each row once.
   const columns = findColumns(shape);
   const several = columns.length > 1;
+  //
+  // A skip pages through the order: the statement's own, by OFFSET, or the
+  // grader's, by asking it for the rows up to the page's end and leaving
+  // out the first `skip` here.
   const question = db.reranksOnRead === false ? undefined : opts.question?.trim();
-  const checks = question ? { rerank: { question, k: limit } } : {};
-  const fetched = question ? Math.max(limit, RERANK_POOL_ROWS) : limit;
-  const { rows, rerank } = await db.querySqlChecked(findRowsSql(shape, plainTerms(query), fetched), checks);
-  const total = rows.length > 0 ? Number(rows[0][FIND_TOTAL_COLUMN]) : 0;
+  // The grader orders at most its pool, so pages in its order end there: the
+  // last page is cut to what is left of the pool, so a limit that does not
+  // divide it still reaches every row the grader orders, and a skip at or
+  // past the pool is refused, rather than fetched for the grader to leave
+  // out and handed back empty.
+  if (question && skip >= RERANK_POOL_ROWS) {
+    throw new Error(
+      `with question, a find pages through the first ${RERANK_POOL_ROWS} matches the grader orders, and ` +
+        `skip ${skip} is past them: ask without question to page through every match`,
+    );
+  }
+  const limit = question ? Math.min(asked, RERANK_POOL_ROWS - skip) : asked;
+  const checks = question ? { rerank: { question, k: skip + limit } } : {};
+  const fetched = question ? Math.max(skip + limit, RERANK_POOL_ROWS) : limit;
+  const { rows, rerank } = await db.querySqlChecked(
+    findRowsSql(shape, plainTerms(query), fetched, question ? 0 : skip),
+    checks,
+  );
+  // Each row carries the table-wide count; a skip past the last match
+  // leaves no row to read it from, and none of the find's own to report.
+  const total = rows.length > 0 ? Number(rows[0][FIND_TOTAL_COLUMN]) : skip > 0 ? undefined : 0;
   // A service that did not rerank returns the whole pool: the caller still
   // gets `limit`.
-  const matches = rows.slice(0, limit).map((found) => {
+  const matches = (question ? rows.slice(skip, skip + limit) : rows.slice(0, limit)).map((found) => {
     const row = { ...found };
     delete row[FIND_TOTAL_COLUMN];
     if (!several) return rowHit(row, shape);
@@ -246,8 +296,18 @@ export async function findRows(
     ...(several ? { columns } : {}),
     key: shape.keyColumn,
     matches,
-    total,
-    ...(total > matches.length ? { truncated: true } : {}),
+    ...(total === undefined ? {} : { total }),
+    ...(skip > 0 ? { skip } : {}),
+    ...(total !== undefined && total > skip + matches.length
+      ? {
+          truncated: true,
+          // In the grader's order a page that came back empty, or that
+          // reached the end of its pool, is the last there is.
+          ...(question && (matches.length === 0 || skip + matches.length >= RERANK_POOL_ROWS)
+            ? { pages_end: gradedPagesEndNote() }
+            : { next_skip: skip + matches.length }),
+        }
+      : {}),
     ...(cut > 0 ? { over_pool: overPoolNote(cut) } : {}),
   };
 }

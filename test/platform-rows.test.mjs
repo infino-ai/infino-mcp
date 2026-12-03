@@ -23,6 +23,7 @@ import {
   findColumns,
   findRows,
   findRowsSql,
+  gradedPagesEndNote,
   overPool,
   overPoolNote,
   plainTerms,
@@ -69,7 +70,7 @@ test("find spells the token_match statement with quotes doubled and the total un
   assert.equal(
     findRowsSql(JOBS, "o'reilly rust", 40),
     'SELECT COUNT(*) OVER () AS __infino_total, "id", "source_slug", "title", "description_html", "locations" ' +
-      "FROM token_match('jobs', 'description_html', 'o''reilly rust', 'and') LIMIT 40",
+      "FROM token_match('jobs', 'description_html', 'o''reilly rust', 'and') ORDER BY _id LIMIT 40",
   );
   assert.equal(plainTerms('senior -rust "engineer" c++'), "senior  rust  engineer  c  ");
 });
@@ -96,6 +97,7 @@ test("find blanks the query grammar, reads the total off the rows, and marks a c
     ],
     total: 7,
     truncated: true,
+    next_skip: 2,
   });
 });
 
@@ -108,7 +110,7 @@ test("find keeps a table's own total and score columns: the count alias collides
   ]);
   assert.equal(
     findRowsSql(shape, "x", 5),
-    "SELECT COUNT(*) OVER () AS __infino_total, \"id\", \"total\", \"score\", \"body\" FROM token_match('t', 'body', 'x', 'and') LIMIT 5",
+    "SELECT COUNT(*) OVER () AS __infino_total, \"id\", \"total\", \"score\", \"body\" FROM token_match('t', 'body', 'x', 'and') ORDER BY _id LIMIT 5",
   );
   const { db, sent } = service(() => [{ __infino_total: 2, id: "a", total: 9, score: 0.5, body: "x" }]);
   const result = await findRows(db, shape, "x");
@@ -161,7 +163,7 @@ test("a find matches in every full-text column the table's indexes name, in one 
   assert.equal(
     findRowsSql(inferred, "x", 5),
     'SELECT COUNT(*) OVER () AS __infino_total, "trace_id", "content", "tool_result", "raw" ' +
-      "FROM token_match('traces', 'content', 'x', 'and') LIMIT 5",
+      "FROM token_match('traces', 'content', 'x', 'and') ORDER BY _id LIMIT 5",
   );
   assert.deepEqual(findColumns(tableShapeFrom("t", [{ name: "id", type: "utf8" }])), []);
 });
@@ -188,6 +190,7 @@ test("a find over several columns merges them: each row once, with the columns t
     ],
     total: 3,
     truncated: true,
+    next_skip: 2,
   });
 
   // With the question the same statement fetches the rerank pool, and the
@@ -201,6 +204,126 @@ test("a find over several columns merges them: each row once, with the columns t
   ]);
   assert.equal(asked.total, 3);
   assert.match(asked.over_pool, /^4 more rows were found past the service's rerank pool/);
+});
+
+test("find pages by skip: the statement leaves out the rows before, and the result says where the next page starts", async () => {
+  assert.equal(
+    findRowsSql(JOBS, "rust", 2, 4),
+    'SELECT COUNT(*) OVER () AS __infino_total, "id", "source_slug", "title", "description_html", "locations" ' +
+      "FROM token_match('jobs', 'description_html', 'rust', 'and') ORDER BY _id LIMIT 2 OFFSET 4",
+  );
+  assert.equal(findRowsSql(TRACES, "x", 5, 10), TRACES_SQL("x", 5).replace(/LIMIT 5$/, "LIMIT 5 OFFSET 10"));
+
+  const { db, sent } = service(() => [
+    { __infino_total: 7, id: "e", title: "E" },
+    { __infino_total: 7, id: "f", title: "F" },
+  ]);
+  const page = await findRows(db, JOBS, "rust", { limit: 2, skip: 4 });
+  assert.ok(sent[0].body.query.endsWith("LIMIT 2 OFFSET 4"));
+  assert.deepEqual(
+    [page.matches.map((m) => m.id), page.total, page.skip, page.truncated, page.next_skip],
+    [["e", "f"], 7, 4, true, 6],
+  );
+
+  // The last page is not cut; a skip past the last match has no row to
+  // carry the total, and says none.
+  const last = await findRows(service(() => [{ __infino_total: 7, id: "g", title: "G" }]).db, JOBS, "rust", {
+    limit: 2,
+    skip: 6,
+  });
+  assert.deepEqual([last.total, last.truncated, last.next_skip], [7, undefined, undefined]);
+  const past = await findRows(service(() => []).db, JOBS, "rust", { limit: 2, skip: 9 });
+  assert.deepEqual([past.matches, "total" in past, past.skip], [[], false, 9]);
+  const none = await findRows(service(() => []).db, JOBS, "rust", { limit: 2 });
+  assert.equal(none.total, 0, "with no skip, no row is a total of none");
+
+  // With the question the grader orders the pool and is asked for the rows
+  // up to the page's end; the statement itself is not offset.
+  const graded = service(() => ({
+    rows: ["a", "b", "c", "d"].map((id) => ({ __infino_total: 9, id, title: id })),
+    rerank: { model: "grader" },
+  }));
+  const asked = await findRows(graded.db, JOBS, "rust", { limit: 2, skip: 2, question: "which want rust?" });
+  assert.ok(graded.sent[0].body.query.endsWith(`LIMIT ${RERANK_POOL_ROWS}`));
+  assert.deepEqual(graded.sent[0].body.rerank, { question: "which want rust?", k: 4 });
+  assert.deepEqual(
+    asked.matches.map((m) => m.id),
+    ["c", "d"],
+  );
+  assert.equal(asked.next_skip, 4);
+
+  await assert.rejects(findRows(db, JOBS, "rust", { skip: -1 }), /skip must be a whole number of rows/);
+  await assert.rejects(findRows(db, JOBS, "rust", { skip: 1.5 }), /skip must be a whole number of rows/);
+});
+
+test("under a question, pages follow the grader's order and end at its pool, never on a page that repeats", async () => {
+  // A service that grades at most its pool: of 5,000 matches it returns the
+  // first k it orders, up to RERANK_POOL_ROWS.
+  const graded = service((body) => ({
+    rows: Array.from({ length: Math.min(body.rerank.k, RERANK_POOL_ROWS) }, (_, i) => ({
+      __infino_total: 5000,
+      id: `r${i}`,
+      title: "T",
+    })),
+    rerank: { model: "grader", over_pool: 4000 },
+  }));
+  const ask = (skip) => findRows(graded.db, JOBS, "rust", { limit: 500, skip, question: "which want rust?" });
+
+  const first = await ask(0);
+  assert.deepEqual([first.matches.length, first.truncated, first.next_skip], [500, true, 500]);
+  assert.ok(!("pages_end" in first));
+  const last = await ask(first.next_skip);
+  assert.deepEqual([last.matches.length, last.matches[0].id, last.truncated], [500, "r500", true]);
+  assert.ok(!("next_skip" in last), "the page that ends the grader's order gives no next skip");
+  assert.equal(last.pages_end, gradedPagesEndNote());
+  assert.match(last.pages_end, /^the grader orders the first 1000 matches/);
+
+  // A skip at or past the pool is refused, and nothing is sent for it.
+  const before = graded.sent.length;
+  await assert.rejects(
+    ask(1000),
+    /with question, a find pages through the first 1000 matches the grader orders/,
+  );
+  await assert.rejects(ask(1500), /skip 1500 is past them/);
+  assert.equal(graded.sent.length, before);
+
+  // A limit that does not divide the pool: the last page is cut to what is
+  // left of it, so every row the grader orders is reached.
+  const by300 = (skip) =>
+    findRows(graded.db, JOBS, "rust", { limit: 300, skip, question: "which want rust?" });
+  const pages = [];
+  for (let skip = 0, page; skip !== undefined; skip = page.next_skip) {
+    page = await by300(skip);
+    pages.push([skip, page.matches.length, page.next_skip, "pages_end" in page]);
+  }
+  assert.deepEqual(pages, [
+    [0, 300, 300, false],
+    [300, 300, 600, false],
+    [600, 300, 900, false],
+    [900, 100, undefined, true],
+  ]);
+  assert.deepEqual(graded.sent.at(-1).body.rerank, { question: "which want rust?", k: 1000 });
+  const tail = await ask(600);
+  assert.deepEqual(
+    [tail.matches.length, tail.matches[0].id, tail.pages_end],
+    [400, "r600", gradedPagesEndNote()],
+  );
+
+  // A grader that returns fewer rows than asked for leaves an empty page: it
+  // ends the paging too, rather than naming the skip it was asked for.
+  const short = service(() => ({
+    rows: [{ __infino_total: 50, id: "a", title: "A" }],
+    rerank: { model: "grader" },
+  }));
+  const empty = await findRows(short.db, JOBS, "rust", { limit: 5, skip: 5, question: "q" });
+  assert.deepEqual([empty.matches, empty.truncated, "next_skip" in empty], [[], true, false]);
+  assert.equal(empty.pages_end, gradedPagesEndNote());
+
+  // Without the question every match pages, past the pool as well.
+  const plain = service(() => [{ __infino_total: 5000, id: "x", title: "X" }]);
+  const far = await findRows(plain.db, JOBS, "rust", { limit: 500, skip: 1500 });
+  assert.ok(plain.sent[0].body.query.endsWith("LIMIT 500 OFFSET 1500"));
+  assert.equal(far.next_skip, 1501);
 });
 
 test("find with the question fetches the rerank pool for the grader and asks for its limit", async () => {

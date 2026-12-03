@@ -269,6 +269,30 @@ test("the table scope holds a local catalog to its fixed table", async () => {
   assert.equal(Number(own.body.rows[0].n), 3);
 });
 
+test("a whole number comes back as a number, and a find cut at its limit pages by skip", async () => {
+  const { call } = await serve(dir, NOTES);
+  // The binding returns a 64-bit integer as a bigint: written as the number.
+  const counted = await call("infino_sql", { query: "SELECT COUNT(*) AS n FROM notes" });
+  assert.ok(counted.ok, counted.text);
+  assert.match(counted.text, /"n": 3\b/);
+  assert.strictEqual(counted.body.rows[0].n, 3);
+
+  // Two notes hold "fees": one a page, in the same order every time.
+  const first = await call("infino_find", { query: "fees", limit: 1 });
+  assert.ok(first.ok, first.text);
+  assert.deepEqual([first.body.total, first.body.truncated, first.body.next_skip], [2, true, 1]);
+  const second = await call("infino_find", { query: "fees", limit: 1, skip: first.body.next_skip });
+  assert.ok(second.ok, second.text);
+  assert.deepEqual([second.body.total, second.body.skip, second.body.truncated], [2, 1, undefined]);
+  assert.deepEqual([...first.body.matches, ...second.body.matches].map((m) => m.note_id).sort(), [
+    "n1",
+    "n2",
+  ]);
+  const past = await call("infino_find", { query: "fees", limit: 1, skip: 5 });
+  assert.ok(past.ok, past.text);
+  assert.deepEqual([past.body.matches, "total" in past.body], [[], false]);
+});
+
 test("a local table's shape is read from the indexes its schema declares", () => {
   const fields = [
     { id: 1, name: "session_id", type: "utf8", nullable: false },

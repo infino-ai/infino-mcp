@@ -20,6 +20,7 @@ import {
   MAX_FIND_LIMIT,
   READ_LINES_CAP,
   READ_PATHS_MAX,
+  RERANK_POOL_ROWS,
   findRows,
   readNextCalls,
   readRanges,
@@ -153,7 +154,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
             "the main one named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
             `columns, and the text columns as snippets of at most ${SNIPPET_CHARS} characters; the whole row is one ` +
             "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
-            "`truncated`. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
+            "`truncated` and gives `next_skip`, the `skip` that returns the next rows. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
             "use infino_sql." +
             (reads
               ? " Where the table holds documents (a path column), read the ones a find names whole with " +
@@ -189,6 +190,22 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
           .max(MAX_FIND_LIMIT)
           .default(DEFAULT_FIND_LIMIT)
           .describe("Rows one result carries at most; the result reports the total either way."),
+        skip: z
+          .number()
+          .int()
+          .min(0)
+          .default(0)
+          .describe(
+            "Matching rows to leave out before the first one returned, to page through a find cut at `limit`: " +
+              "pass the `next_skip` the last result gave. Every page comes in the same order, so pages neither " +
+              "repeat nor miss a row of a table that has not changed between them. A skip past the last match " +
+              "returns no matches and no `total`." +
+              (data
+                ? ` With \`question\`, pages follow the grader's order, which covers the first ${RERANK_POOL_ROWS} ` +
+                  "matches: the page that reaches their end is cut there and says `pages_end` in place of `next_skip`, " +
+                  "and a skip past them is refused. Without `question` every match can be paged."
+                : ""),
+          ),
         // The grader is the service's: a local catalog has none to order by.
         ...(data
           ? {
@@ -204,7 +221,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    batched("find", async ({ table: named, query, limit, question, database }) => {
+    batched("find", async ({ table: named, query, limit, skip, question, database }) => {
       const table = pick(named);
       try {
         const shape = await shapeOf(table, database);
@@ -216,7 +233,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         }
         // One statement over every full-text column, on the service or over
         // the binding, which has no grader to hand the question to.
-        const found = await findRows(rowsOf(database), shape, query, { limit, question });
+        const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
         return ok({ ...from(database), ...found });
       } catch (err) {
         return failed("find", table, err, database);

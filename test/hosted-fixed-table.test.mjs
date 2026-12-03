@@ -709,7 +709,7 @@ test("on Infino Cloud a find matches in every full-text column, with one stateme
     assert.equal(
       statements(one)[0].body.query,
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "path", "body" ' +
-        "FROM token_match('docs', 'body', 'timeout', 'and') LIMIT 500",
+        "FROM token_match('docs', 'body', 'timeout', 'and') ORDER BY _id LIMIT 500",
       where,
     );
     assert.deepEqual(Object.keys(one.body), ["query", "table", "column", "key", "matches", "total"], where);
@@ -773,7 +773,7 @@ const PINNED = {
   // A table of records: infino_read is one more where a table holds documents.
   "local, fixed table": [
     ...bindingTools({ table: "table?" }),
-    "infino_find(table?, query?, queries?, limit?)",
+    "infino_find(table?, query?, queries?, limit?, skip?)",
   ],
   "hosted, agent tools": [
     ...bindingTools({
@@ -787,7 +787,7 @@ const PINNED = {
       "if_exists?, dry_run?, notify_email?, options?)",
     "infino_hydrate_status(table, database?)",
     "infino_hydrate_cancel(table, database?)",
-    "infino_find(table, query?, queries?, limit?, question?, database?)",
+    "infino_find(table, query?, queries?, limit?, skip?, question?, database?)",
     "infino_read(table, paths, from?, to?, database?)",
   ],
   "hosted, no agent tools": bindingTools({ sql: ", question?" }),
@@ -795,7 +795,7 @@ const PINNED = {
   // stays offered.
   "hosted, no agent tools, fixed table": [
     ...bindingTools({ table: "table?", sql: ", question?" }),
-    "infino_find(table?, query?, queries?, limit?)",
+    "infino_find(table?, query?, queries?, limit?, skip?)",
     "infino_read(table?, paths, from?, to?)",
   ],
 };
