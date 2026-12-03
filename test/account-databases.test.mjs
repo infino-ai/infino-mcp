@@ -403,7 +403,7 @@ test("find, read, table_card and validate with a database read that database, by
   // The other database's `docs` is searched by its own text column.
   assert.match(
     found.sent.at(-1).body.query,
-    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) LIMIT 5$/,
+    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) ORDER BY _id LIMIT 5$/,
   );
   assert.equal(found.body.database, "archive");
   assert.equal(found.body.column, "body");
