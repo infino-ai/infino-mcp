@@ -13,6 +13,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,9 +22,18 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { connect, IndexSpec } from "@infino-ai/infino";
-import { FUSION_DEPTH, LocalTables, RRF_K, fuseByRank } from "../dist/local.js";
+import {
+  FUSION_DEPTH,
+  LocalTables,
+  RECHECK_WINDOW_MS,
+  RRF_K,
+  catalogConnection,
+  catalogSignature,
+  fuseByRank,
+} from "../dist/local.js";
 
-const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SERVER = join(REPO, "dist", "index.js");
 // The engine's smallest vector width, and one the stub never produces.
 const DIM = 16;
 const OTHER_DIM = 32;
@@ -413,6 +423,115 @@ test("rows another connection adds while the server runs are found", async () =>
   assert.equal(Number(counted.body.rows[0].n), MEMOS.length + 1);
   const ranked = await call("infino_keyword_search", { table: "memos", query: "quokka" });
   assert.equal(ranked.body.results.length, 1);
+
+  // A row another connection deletes is gone from the next call, and a table it makes is there.
+  db.openTable("memos").delete("memo_id = 'm9'");
+  assert.equal((await call("infino_find", { query: "quokka" })).body.total, 0);
+  const fewer = await call("infino_sql", { query: "SELECT COUNT(*) AS n FROM memos" });
+  assert.equal(Number(fewer.body.rows[0].n), MEMOS.length);
+  assert.ok(!(await call("infino_list_tables", {})).body.tables.includes("late"));
+  db.createTable("late", { late_id: "utf8", body: "large_utf8" }, new IndexSpec().fts("body"));
+  db.openTable("late").append([{ late_id: "l1", body: "made while the server ran" }]);
+  assert.ok((await call("infino_list_tables", {})).body.tables.includes("late"));
+  const late = await call("infino_find", { table: "late", query: "server ran" });
+  assert.equal(late.body.total, 1);
+});
+
+test("a row a separate process commits is read by the next call", async () => {
+  const { call } = await serve({ INFINO_MCP_TABLE: "memos" });
+  assert.equal((await call("infino_find", { query: "numbat" })).body.total, 0);
+  const script =
+    'const { connect } = require("@infino-ai/infino");' +
+    'connect(process.argv[1]).openTable("memos").append([' +
+    '{ memo_id: "m10", topic: "burrow", body: "The numbat burrow is mapped." }]);';
+  const wrote = spawnSync(process.execPath, ["-e", script, dir], { cwd: REPO, encoding: "utf8" });
+  assert.equal(wrote.status, 0, wrote.stderr);
+  const found = await call("infino_find", { query: "numbat" });
+  assert.equal(found.body.total, 1);
+  assert.equal(found.body.matches[0].memo_id, "m10");
+});
+
+test("reads with no write between them share one connection, and a commit opens one more", async () => {
+  let opens = 0;
+  const current = catalogConnection(
+    () => (opens++, connect(dir)),
+    () => catalogSignature(dir),
+  );
+  const local = new LocalTables(current(), current);
+  const turns = local.shape("turns");
+  for (let i = 0; i < 200; i++) {
+    assert.equal((await local.find(turns, "wombat")).total, 0);
+    local.shape("memos");
+    local.vectors("memos");
+    await local.querySql("SELECT COUNT(*) AS n FROM memos");
+  }
+  assert.equal(opens, 1);
+  connect(dir)
+    .openTable("turns")
+    .append([{ session_id: "s4", role: "tool", content: "", tool_result: "wombat seen" }]);
+  assert.equal((await local.find(turns, "wombat")).total, 1);
+  assert.equal(opens, 2);
+  for (let i = 0; i < 50; i++) assert.equal((await local.find(turns, "wombat")).total, 1);
+  assert.equal(opens, 2);
+});
+
+test("a catalog's signature changes with every commit and with nothing else", () => {
+  const root = mkdtempSync(join(tmpdir(), "infino-mcp-signature-"));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(catalogSignature(root), null, "a folder with no catalog in it");
+  assert.equal(catalogSignature("s3://bucket/prefix"), null, "not a folder");
+  const db = connect(root);
+  db.createTable("s", { s_id: "utf8", body: "large_utf8" }, new IndexSpec().fts("body"));
+  let last = catalogSignature(root);
+  assert.equal(typeof last, "string");
+  const changed = (what) => {
+    const now = catalogSignature(root);
+    assert.notEqual(now, last, what);
+    last = now;
+  };
+  connect(root)
+    .openTable("s")
+    .append([
+      { s_id: "1", body: "one" },
+      { s_id: "2", body: "two" },
+    ]);
+  changed("an append");
+  connect(root)
+    .openTable("s")
+    .append([{ s_id: "3", body: "three" }]);
+  changed("a second append");
+  connect(root).querySql("SELECT COUNT(*) AS n FROM s");
+  connect(root).openTable("s").bm25Search("body", "one", 3);
+  connect(root).listTables();
+  assert.equal(catalogSignature(root), last, "reads leave it as it was");
+  connect(root).openTable("s").delete("s_id = '2'");
+  changed("a delete");
+  connect(root).openTable("s").optimize();
+  changed("an optimize");
+  connect(root).createTable("made", { made_id: "utf8" }, new IndexSpec());
+  changed("a table made");
+  connect(root).dropTable("made");
+  changed("a table dropped");
+});
+
+test("where no signature can be read a connection is held for the window, then replaced", () => {
+  let opens = 0;
+  let clock = 0;
+  const current = catalogConnection(
+    () => ++opens,
+    () => null,
+    RECHECK_WINDOW_MS,
+    () => clock,
+  );
+  assert.equal(current(), 1);
+  clock = RECHECK_WINDOW_MS - 1;
+  assert.equal(current(), 1);
+  clock = RECHECK_WINDOW_MS;
+  assert.equal(current(), 2);
+  clock = 2 * RECHECK_WINDOW_MS - 1;
+  assert.equal(current(), 2);
+  assert.equal(opens, 2);
+  assert.equal(RECHECK_WINDOW_MS, 2000);
 });
 
 test("rankings fuse by reciprocal rank on the key, ties in the order met", () => {

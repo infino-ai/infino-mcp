@@ -15,6 +15,8 @@
 // table's vectors and returns the text table's rows (`vectors`,
 // `searchBeside`).
 
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { connect, SchemaField as EngineField } from "@infino-ai/infino";
 import type { CheckedRows, RowRecord } from "./platform/client.js";
 import { checkFindQuery, findRows, plainTerms, type RowFindResult, type RowHit } from "./platform/rows.js";
@@ -30,6 +32,82 @@ import {
 } from "./platform/table-shape.js";
 
 type Db = ReturnType<typeof connect>;
+
+// --- one connection, reopened when the catalog changed ---------------------------
+//
+// An open connection keeps each table as it first read it and never sees a
+// later commit of another connection's, and the binding has no way to
+// refresh one. A catalog another process writes is therefore read through a
+// connection that is replaced when the catalog changed, and held otherwise.
+
+/** The most directories of a catalog folder the signature below looks into.
+ * A catalog with more tables is not walked before every call: it is reread
+ * on the clock instead (`RECHECK_WINDOW_MS`). */
+export const CATALOG_DIRS_MAX = 1024;
+
+/** How long a held connection serves a catalog whose changes cannot be seen
+ * cheaply (a bucket, or a folder past `CATALOG_DIRS_MAX`) before the next
+ * call opens a new one. A commit by another process there can take this
+ * long to be read. */
+export const RECHECK_WINDOW_MS = 2_000;
+
+/** Where the engine keeps its commit pointers under a catalog folder: one
+ * for the catalog (the tables it holds) and one in each table's folder (the
+ * table's current manifest). Each is a small file a commit replaces. */
+const CATALOG_POINTER = join("_catalog", "current");
+const TABLE_POINTER = join("_supertable", "current");
+
+/** What says whether the catalog in the folder `root` changed: the identity
+ * of the catalog's pointer (its inode, modification time and size: creating
+ * or dropping a table replaces it) and the text of each table's pointer
+ * (which names the table's manifest and its hash: an append, a delete, an
+ * update and an optimize each replace it). Two readings are equal exactly
+ * when no commit landed between them. It costs one directory listing and
+ * one small read per table, and reads no data.
+ *
+ * null when the catalog cannot be read this way: `root` is not a folder (a
+ * bucket), holds no catalog pointer, or holds more than `CATALOG_DIRS_MAX`
+ * directories. */
+export function catalogSignature(root: string): string | null {
+  try {
+    const dirs = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    if (dirs.length > CATALOG_DIRS_MAX) return null;
+    const catalog = statSync(join(root, CATALOG_POINTER), { bigint: true });
+    const parts = [`${catalog.ino}:${catalog.mtimeNs}:${catalog.size}`];
+    for (const name of dirs.map((entry) => entry.name).sort()) {
+      try {
+        parts.push(`${name}=${readFileSync(join(root, name, TABLE_POINTER), "utf8")}`);
+      } catch {
+        // not a table's folder, or a dropped table's
+      }
+    }
+    return parts.join("\n");
+  } catch {
+    return null;
+  }
+}
+
+/** A catalog's connection, held and reused: each call returns the held one
+ * unless the catalog may have changed since it was opened, and then opens
+ * another. `signature` says whether it changed (`catalogSignature`), read
+ * before a connection is opened, so a connection is never older than the
+ * signature kept beside it; where it answers null, the held connection
+ * serves for `windowMs` and the call after that opens a new one. */
+export function catalogConnection<T>(
+  open: () => T,
+  signature: () => string | null,
+  windowMs: number = RECHECK_WINDOW_MS,
+  now: () => number = () => performance.now(),
+): () => T {
+  let held: { db: T; signature: string | null; at: number } | undefined;
+  return () => {
+    const seen = signature();
+    if (!held || (seen === null ? now() - held.at >= windowMs : seen !== held.signature)) {
+      held = { db: open(), signature: seen, at: now() };
+    }
+    return held.db;
+  };
+}
 
 /** What the name of a table of another table's vectors ends in: the vectors
  * of `notes` are looked for in `notes_vectors`. */
@@ -137,9 +215,8 @@ function withSessions(shape: TableShape): TableShape {
 
 /** The tables of a local catalog, for the tools that read rows by a table's
  * shape. Each read asks `open` for its connection: the one the server opened
- * unless the caller gives another way (index.ts gives a new connection per
- * read, since an open one does not see what another process wrote after
- * it). */
+ * unless the caller gives another way (index.ts gives `catalogConnection`,
+ * since an open one does not see what another process wrote after it). */
 export class LocalTables {
   /** No grader runs here: a find fetches only its limit. */
   readonly reranksOnRead = false;
