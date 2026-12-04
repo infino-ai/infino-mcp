@@ -985,36 +985,46 @@ export function looksLikeHtml(text: string, column = ""): boolean {
  * tags go, since an escaped `&lt;p&gt;` is a tag only once decoded, and once
  * more after, for the `&amp;nbsp;` the first pass turns into an entity.
  * Plain text keeps every character it came with, `<` and `&` included.
- * With `around` (a find's query, then its words), a text whose first match
- * lies past the cut is shown as the window around that match instead. */
+ * With `around` (a find's query, then its words), a text whose match lies
+ * past the cut is shown as the window around it instead (firstMention). */
 export function snippet(text: string, column?: string, around: readonly string[] = []): string {
   const prose = looksLikeHtml(text, column) ? decodeEntities(decodeEntities(text).replace(TAG, " ")) : text;
   const plain = prose.replace(WHITESPACE, " ").trim();
   if (plain.length <= SNIPPET_CHARS) return plain;
   // A find's words past the cut: the snippet is the window around the first
   // of them, so the text a reader is shown holds what matched.
-  const at = firstMention(plain, around);
-  if (at === undefined || at + SNIPPET_AROUND_TAIL <= SNIPPET_CHARS)
-    return `${plain.slice(0, SNIPPET_CHARS)}...`;
+  const at = firstMention(plain, around, SNIPPET_CHARS);
+  if (at === undefined) return `${plain.slice(0, SNIPPET_CHARS)}...`;
   const start = Math.max(0, Math.min(at - SNIPPET_CHARS / 2, plain.length - SNIPPET_CHARS));
   const end = start + SNIPPET_CHARS;
   return `${start > 0 ? "..." : ""}${plain.slice(start, end)}${end < plain.length ? "..." : ""}`;
 }
 
-/** Where a find's words first appear in `text`, ignoring case: the first
- * of `words` (the query as written) where it appears whole, else the
- * earliest of the rest; undefined when none does. */
-function firstMention(text: string, words: readonly string[]): number | undefined {
-  const lower = text.toLowerCase();
-  const whole = words[0] ? lower.indexOf(words[0].toLowerCase()) : -1;
-  if (whole >= 0) return whole;
-  let first: number | undefined;
+/** Where `word` first appears in `text` as a whole word (no letter or
+ * digit either side, as the index tokenizes), ignoring case; -1 when it does
+ * not. Searched on `text` itself, so the position is one in `text`. */
+function wordAt(text: string, word: string): number {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "iu").exec(text);
+  return match ? match.index : -1;
+}
+
+/** Where a find's words are, for its snippet: the query as written (the
+ * first of `words`) where it appears whole; else the deepest of the other
+ * words' first appearances, since a find needs every word and the head shows
+ * the earlier ones. Undefined when every word that appears does so within
+ * `limit` (the head already shows them), or when none appears. */
+function firstMention(text: string, words: readonly string[], limit: number): number | undefined {
+  const shown = (at: number, word: string) => at + word.length + SNIPPET_AROUND_TAIL <= limit;
+  const whole = words[0] ? wordAt(text, words[0]) : -1;
+  if (whole >= 0) return shown(whole, words[0]) ? undefined : whole;
+  let deepest: number | undefined;
   for (const word of words.slice(1)) {
     if (!word) continue;
-    const at = lower.indexOf(word.toLowerCase());
-    if (at >= 0 && (first === undefined || at < first)) first = at;
+    const at = wordAt(text, word);
+    if (at >= 0 && !shown(at, word) && (deepest === undefined || at > deepest)) deepest = at;
   }
-  return first;
+  return deepest;
 }
 
 /** A row as a hit: `score` first, then the key, then the other columns in

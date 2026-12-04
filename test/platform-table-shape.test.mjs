@@ -930,3 +930,24 @@ test("a find's snippet of a long text is the window around its words, not the te
   const early = `ALPHA ${filler}HERON-ALPHA ${filler}`;
   assert.ok(snippet(early, "content", ["HERON-ALPHA", "HERON", "ALPHA"]).includes("HERON-ALPHA"));
 });
+
+test("a find's snippet matches whole words, on the text as written", () => {
+  const pad = (n) => "x ".repeat(n / 2);
+  // "log" inside "catalog" is no match: the window is around the word itself.
+  const text = `${pad(5000)}catalog ${pad(15000)}the log line ${pad(5000)}`;
+  const got = snippet(text, "content", ["log"]);
+  assert.ok(got.includes("the log line"), "the whole word is shown");
+  // A lowercasing that changes length moves nothing: the position is found on the text itself.
+  const dotted = `${"\u0130".repeat(4000)} ${pad(4000)}the HERON-ALPHA mark ${pad(4000)}`;
+  assert.ok(snippet(dotted, "content", ["HERON-ALPHA", "HERON", "ALPHA"]).includes("the HERON-ALPHA mark"));
+});
+
+test("a find's snippet of several words shows the deepest one when the head misses it", () => {
+  const pad = (n) => "x ".repeat(n / 2);
+  const text = `deploy started ${pad(20000)}HERON was seen ${pad(5000)}`;
+  const got = snippet(text, "content", ["deploy HERON", "deploy", "HERON"]);
+  assert.ok(got.includes("HERON was seen"), "the word past the cut is shown");
+  // Every word in the head: the head stands.
+  const early = `deploy HERON-ish but HERON here ${pad(20000)}`;
+  assert.equal(snippet(early, "content", ["deploy HERON", "deploy", "HERON"]), snippet(early));
+});
