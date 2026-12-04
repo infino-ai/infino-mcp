@@ -53,6 +53,24 @@
           "format": "string"
         },
         {
+          "name": "INFINO_MCP_EMBED_WARM",
+          "description": "1 starts loading the local model as the server starts, so the first search by meaning does not wait for its download (about 90 MB, once). No effect with a remote provider.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_EMBED_CACHE",
+          "description": "Where the local model's files are kept (default: transformers.js's own cache, inside its package). Name a folder outside node_modules so a reinstall does not download the model again.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_EMBED_LOAD_WAIT_S",
+          "description": "The longest a call waits for the local model to load before it answers that the model is still loading (default 120). The load goes on; a load that fails is tried again on the next call.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
           "name": "INFINO_MCP_VALIDATE",
           "description": "Set (1/true/yes) to probe the object store at startup, so bad credentials or an unreachable bucket fail then instead of on the first search.",
           "isRequired": false,
