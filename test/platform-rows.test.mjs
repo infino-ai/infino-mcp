@@ -820,3 +820,14 @@ test("a table that holds no documents is refused before anything reaches the ser
   );
   assert.equal(sent.length, 0);
 });
+
+test("a find shows a long cell's text around the words it matched, not the cell's head", async () => {
+  const filler = "the deploy log says worker finished cleanly. ".repeat(200);
+  const content = `${filler}THE-K2-CODEWORD is HERON-ALPHA. ${filler}`;
+  const { db } = service(() => [
+    { __infino_total: 1, __infino_in_0: 1, __infino_in_1: 0, trace_id: "t9", content, tool_result: "" },
+  ]);
+  const result = await findRows(db, TRACES, "HERON-ALPHA", { limit: 1 });
+  assert.ok(result.matches[0].content.includes("HERON-ALPHA"), "the matched words reach the hit");
+  assert.ok(result.matches[0].content.startsWith("..."));
+});

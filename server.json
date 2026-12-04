@@ -53,6 +53,36 @@
           "format": "string"
         },
         {
+          "name": "INFINO_MCP_EMBED_WARM",
+          "description": "1, true, on or yes starts loading the local model as the server starts, so the first search by meaning does not wait for its download (about 90 MB for the default model, once). Has no effect with a remote provider. Default: off.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_EMBED_CACHE",
+          "description": "Where the local model's files are kept: outside the package, so a reinstall or a new npx version does not download it again. An absolute path: ~ is not expanded. Default: $XDG_CACHE_HOME/infino-mcp/models, else ~/.cache/infino-mcp/models.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_EMBED_LOAD_WAIT_S",
+          "description": "The longest a call waits for the local model to load before it answers that the model is still loading; the load goes on. A value that is not a positive number of seconds falls back to the default. Default: 120.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_EMBED_DOWNLOAD_TIMEOUT_S",
+          "description": "The longest one of the local model's files may take to download. A download that stalls is cut there, its partial file removed, and the next call downloads it afresh. Raise it on slow links. Default: 600.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_EMBED_REMOTE_HOST",
+          "description": "Where the local model is downloaded from: a mirror, or a copy inside a network with no internet access. Default: https://huggingface.co/.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
           "name": "INFINO_MCP_VALIDATE",
           "description": "Set (1/true/yes) to probe the object store at startup, so bad credentials or an unreachable bucket fail then instead of on the first search.",
           "isRequired": false,
