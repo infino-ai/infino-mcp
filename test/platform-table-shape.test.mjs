@@ -913,3 +913,20 @@ test("the database's other tables are every one the service lists but the given 
     "the database's tables could not be listed, so transactions is described alone: list_tables: the service answered 503: the database is starting",
   ]);
 });
+
+test("a find's snippet of a long text is the window around its words, not the text's head", () => {
+  const filler = "the deploy log says worker finished batch cleanly. ".repeat(200);
+  const text = `${filler}THE-K2-CODEWORD is HERON-ALPHA and nothing else. ${filler}`;
+  const head = snippet(text);
+  assert.ok(!head.includes("HERON-ALPHA"), "without words, the head as before");
+  const found = snippet(text, "content", ["HERON-ALPHA", "HERON", "ALPHA"]);
+  assert.ok(found.includes("HERON-ALPHA"), "the matched words are in the snippet");
+  assert.ok(found.startsWith("...") && found.endsWith("..."), "both cuts are marked");
+  assert.ok(found.length <= SNIPPET_CHARS + 6);
+  // Words inside the head keep the head; words in no snippet keep it too.
+  assert.equal(snippet(text, "content", ["deploy"]), head);
+  assert.equal(snippet(text, "content", ["absent-word"]), head);
+  // The whole query wins over an earlier lone word.
+  const early = `ALPHA ${filler}HERON-ALPHA ${filler}`;
+  assert.ok(snippet(early, "content", ["HERON-ALPHA", "HERON", "ALPHA"]).includes("HERON-ALPHA"));
+});

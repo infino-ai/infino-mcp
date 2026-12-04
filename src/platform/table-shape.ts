@@ -914,6 +914,10 @@ export async function resolveTableShape(
  * about one to under three thousand characters, and a snippet that shows a
  * fifth of one can cut out the figure a question turns on. */
 export const SNIPPET_CHARS = 3_000;
+/** How much of the text after a find's first matched word a head snippet
+ * must still show for the head to stand: otherwise the snippet is the
+ * window around the word. */
+const SNIPPET_AROUND_TAIL = 200;
 
 /** The named entities HTML text carries most (the five the escaping itself
  * produces, and the typographic ones an editor writes), decoded so a
@@ -980,18 +984,44 @@ export function looksLikeHtml(text: string, column = ""): boolean {
  * stripped and its entities decoded first. Entities are decoded before the
  * tags go, since an escaped `&lt;p&gt;` is a tag only once decoded, and once
  * more after, for the `&amp;nbsp;` the first pass turns into an entity.
- * Plain text keeps every character it came with, `<` and `&` included. */
-export function snippet(text: string, column?: string): string {
+ * Plain text keeps every character it came with, `<` and `&` included.
+ * With `around` (a find's query, then its words), a text whose first match
+ * lies past the cut is shown as the window around that match instead. */
+export function snippet(text: string, column?: string, around: readonly string[] = []): string {
   const prose = looksLikeHtml(text, column) ? decodeEntities(decodeEntities(text).replace(TAG, " ")) : text;
   const plain = prose.replace(WHITESPACE, " ").trim();
-  return plain.length > SNIPPET_CHARS ? `${plain.slice(0, SNIPPET_CHARS)}...` : plain;
+  if (plain.length <= SNIPPET_CHARS) return plain;
+  // A find's words past the cut: the snippet is the window around the first
+  // of them, so the text a reader is shown holds what matched.
+  const at = firstMention(plain, around);
+  if (at === undefined || at + SNIPPET_AROUND_TAIL <= SNIPPET_CHARS)
+    return `${plain.slice(0, SNIPPET_CHARS)}...`;
+  const start = Math.max(0, Math.min(at - SNIPPET_CHARS / 2, plain.length - SNIPPET_CHARS));
+  const end = start + SNIPPET_CHARS;
+  return `${start > 0 ? "..." : ""}${plain.slice(start, end)}${end < plain.length ? "..." : ""}`;
+}
+
+/** Where a find's words first appear in `text`, ignoring case: the first
+ * of `words` (the query as written) where it appears whole, else the
+ * earliest of the rest; undefined when none does. */
+function firstMention(text: string, words: readonly string[]): number | undefined {
+  const lower = text.toLowerCase();
+  const whole = words[0] ? lower.indexOf(words[0].toLowerCase()) : -1;
+  if (whole >= 0) return whole;
+  let first: number | undefined;
+  for (const word of words.slice(1)) {
+    if (!word) continue;
+    const at = lower.indexOf(word.toLowerCase());
+    if (at >= 0 && (first === undefined || at < first)) first = at;
+  }
+  return first;
 }
 
 /** A row as a hit: `score` first, then the key, then the other columns in
  * schema order, then the text columns as snippets, so a reader sees what
  * the row is before what it says, and a long text never buries the columns
  * after it. Cells the service omitted (nulls) stay absent. */
-export function rowHit(row: RowRecord, shape: TableShape): RowRecord {
+export function rowHit(row: RowRecord, shape: TableShape, around: readonly string[] = []): RowRecord {
   const text = new Set(shape.textColumns);
   const out: RowRecord = {};
   if (row[SCORE_COLUMN] !== undefined) out[SCORE_COLUMN] = row[SCORE_COLUMN];
@@ -1004,7 +1034,7 @@ export function rowHit(row: RowRecord, shape: TableShape): RowRecord {
   }
   for (const name of shape.textColumns) {
     const cell = row[name];
-    if (typeof cell === "string") out[name] = snippet(cell, name);
+    if (typeof cell === "string") out[name] = snippet(cell, name, around);
     else if (cell !== undefined) out[name] = cell;
   }
   return out;

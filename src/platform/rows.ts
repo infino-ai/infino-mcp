@@ -279,14 +279,16 @@ export async function findRows(
   const total = rows.length > 0 ? Number(rows[0][FIND_TOTAL_COLUMN]) : skip > 0 ? undefined : 0;
   // A service that did not rerank returns the whole pool: the caller still
   // gets `limit`.
+  // A long cell's snippet is taken around the words it matched (`snippet`).
+  const words = [query.trim(), ...plainTerms(query).split(" ").filter(Boolean)];
   const matches = (question ? rows.slice(skip, skip + limit) : rows.slice(0, limit)).map((found) => {
     const row = { ...found };
     delete row[FIND_TOTAL_COLUMN];
-    if (!several) return rowHit(row, shape);
+    if (!several) return rowHit(row, shape, words);
     // The columns that held the words in this row, by the statement's flags.
     const held = columns.filter((_, at) => Number(row[`${FIND_IN_PREFIX}${at}`]) === 1);
     columns.forEach((_, at) => delete row[`${FIND_IN_PREFIX}${at}`]);
-    return { ...rowHit(row, shape), matched_in: held };
+    return { ...rowHit(row, shape, words), matched_in: held };
   });
   const cut = overPool(rerank);
   return {
