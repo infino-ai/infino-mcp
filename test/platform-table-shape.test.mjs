@@ -913,3 +913,41 @@ test("the database's other tables are every one the service lists but the given 
     "the database's tables could not be listed, so transactions is described alone: list_tables: the service answered 503: the database is starting",
   ]);
 });
+
+test("a find's snippet of a long text is the window around its words, not the text's head", () => {
+  const filler = "the deploy log says worker finished batch cleanly. ".repeat(200);
+  const text = `${filler}THE-K2-CODEWORD is HERON-ALPHA and nothing else. ${filler}`;
+  const head = snippet(text);
+  assert.ok(!head.includes("HERON-ALPHA"), "without words, the head as before");
+  const found = snippet(text, "content", ["HERON-ALPHA", "HERON", "ALPHA"]);
+  assert.ok(found.includes("HERON-ALPHA"), "the matched words are in the snippet");
+  assert.ok(found.startsWith("...") && found.endsWith("..."), "both cuts are marked");
+  assert.ok(found.length <= SNIPPET_CHARS + 6);
+  // Words inside the head keep the head; words in no snippet keep it too.
+  assert.equal(snippet(text, "content", ["deploy"]), head);
+  assert.equal(snippet(text, "content", ["absent-word"]), head);
+  // The whole query wins over an earlier lone word.
+  const early = `ALPHA ${filler}HERON-ALPHA ${filler}`;
+  assert.ok(snippet(early, "content", ["HERON-ALPHA", "HERON", "ALPHA"]).includes("HERON-ALPHA"));
+});
+
+test("a find's snippet matches whole words, on the text as written", () => {
+  const pad = (n) => "x ".repeat(n / 2);
+  // "log" inside "catalog" is no match: the window is around the word itself.
+  const text = `${pad(5000)}catalog ${pad(15000)}the log line ${pad(5000)}`;
+  const got = snippet(text, "content", ["log"]);
+  assert.ok(got.includes("the log line"), "the whole word is shown");
+  // A lowercasing that changes length moves nothing: the position is found on the text itself.
+  const dotted = `${"\u0130".repeat(4000)} ${pad(4000)}the HERON-ALPHA mark ${pad(4000)}`;
+  assert.ok(snippet(dotted, "content", ["HERON-ALPHA", "HERON", "ALPHA"]).includes("the HERON-ALPHA mark"));
+});
+
+test("a find's snippet of several words shows the deepest one when the head misses it", () => {
+  const pad = (n) => "x ".repeat(n / 2);
+  const text = `deploy started ${pad(20000)}HERON was seen ${pad(5000)}`;
+  const got = snippet(text, "content", ["deploy HERON", "deploy", "HERON"]);
+  assert.ok(got.includes("HERON was seen"), "the word past the cut is shown");
+  // Every word in the head: the head stands.
+  const early = `deploy HERON-ish but HERON here ${pad(20000)}`;
+  assert.equal(snippet(early, "content", ["deploy HERON", "deploy", "HERON"]), snippet(early));
+});
