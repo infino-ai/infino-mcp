@@ -52,7 +52,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { connect } from "@infino-ai/infino";
 import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
-import { embedderInfo } from "./embedding.js";
+import { embedderInfo, warmEmbedder } from "./embedding.js";
 import { errText as translate } from "./guards.js";
 import { LocalTables, catalogConnection, catalogSignature } from "./local.js";
 import { DataPlane } from "./platform/data.js";
@@ -438,6 +438,8 @@ registerPlatformTools(server, ctx);
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
+// Once the client is answered, the local model starts loading if asked to.
+warmEmbedder();
 console.error(
   `infino MCP server ready on stdio (uri: ${uri}, mode: ${isHosted ? "hosted" : "embedded"}, ` +
     `embedder: ${embedderInfo()}, agent tools: ${agentTools ? "on" : "off"}, ` +
