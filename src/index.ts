@@ -132,7 +132,13 @@ let db: Db;
 try {
   db = reopened ? reopened() : connect(uri, connectOptions);
 } catch (err) {
-  console.error(`Failed to connect to ${uri}: ${translate(err, { hosted: isHosted })}`);
+  const refusal = translate(err, { hosted: isHosted });
+  // The refusal of a plain http:// address names the SDK's options; here the
+  // way to turn it on is the server's own setting.
+  const hint = /http:\/\/ is only allowed for loopback/.test(refusal)
+    ? " In this server, set INFINO_MCP_ALLOW_HTTP=1 to allow it."
+    : "";
+  console.error(`Failed to connect to ${uri}: ${refusal}${hint}`);
   process.exit(1);
 }
 
