@@ -23,6 +23,9 @@
 // table's stored vectors (and the vector index's dimension), or semantic /
 // hybrid search returns meaningless results (or errors on a dimension mismatch).
 
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 const PROVIDER = (process.env.INFINO_MCP_EMBED_PROVIDER ?? "").toLowerCase();
 const BASE_URL = process.env.INFINO_MCP_EMBED_BASE_URL;
 const API_KEY = process.env.INFINO_MCP_EMBED_API_KEY;
@@ -45,49 +48,60 @@ const MODEL = process.env.INFINO_MCP_EMBED_MODEL ?? (USE_REMOTE ? REMOTE_MODEL_D
 const LOCAL_BATCH = 32;
 const REMOTE_BATCH = 100;
 
-// The local model's files: transformers.js's own cache (inside its package,
-// so a reinstall downloads them again) unless INFINO_MCP_EMBED_CACHE names a
-// folder that outlives the install.
-const CACHE_DIR = process.env.INFINO_MCP_EMBED_CACHE;
-// INFINO_MCP_EMBED_WARM=1 starts loading the local model as the server starts
-// (warmEmbedder), so its first download is not paid by the first search.
-const WARM = ["1", "true", "on", "yes"].includes((process.env.INFINO_MCP_EMBED_WARM ?? "").toLowerCase());
-// The longest a call waits for the local model to load (its first download
-// is about 90 MB): under an MCP client's own call timeout, so a slow or
-// stalled download answers with a reason instead of a timeout. The load goes
-// on, and the next call waits for it again.
-const LOAD_WAIT_MS = Number(process.env.INFINO_MCP_EMBED_LOAD_WAIT_S ?? "120") * 1000;
-// A load still unsettled after this long is taken for stalled (a download
-// that stopped without failing): the next call starts another.
-const LOAD_STALL_MS = 10 * 60 * 1000;
+// A setting in seconds: a positive finite number, else `fallback` (an empty,
+// misspelled, zero or negative value never turns a wait into none).
+export function positiveSeconds(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isFinite(n) && n > 0 ? n : fallback;
+}
 
-// Load the local pipeline once and reuse it. A load that fails is dropped, so
-// the next call tries again; one that stalls is dropped after LOAD_STALL_MS.
+// The local model's files: a per-user cache that outlives the package (so a
+// reinstall or a new `npx` version downloads nothing), unless
+// INFINO_MCP_EMBED_CACHE names another folder (an absolute path; `~` is not
+// expanded).
+const USER_CACHE = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "infino-mcp", "models");
+const CACHE_DIR = process.env.INFINO_MCP_EMBED_CACHE || USER_CACHE;
+// Where the local model is downloaded from (Hugging Face unless set): a
+// mirror, or an air-gapped copy.
+const REMOTE_HOST = process.env.INFINO_MCP_EMBED_REMOTE_HOST;
+// INFINO_MCP_EMBED_WARM=1 (or true, on, yes) starts loading the local model as
+// the server starts (warmEmbedder), so its first download is not paid by the
+// first search.
+const WARM = ["1", "true", "on", "yes"].includes((process.env.INFINO_MCP_EMBED_WARM ?? "").toLowerCase());
+// The longest a call waits for the local model to load: under an MCP client's
+// own call timeout, so a slow load answers with a reason instead of a
+// timeout. The load goes on, and the next call waits for it again.
+const LOAD_WAIT_MS = positiveSeconds(process.env.INFINO_MCP_EMBED_LOAD_WAIT_S, 120) * 1000;
+// The longest one of the model's files may take to download, start to end.
+// A download that stalls is cut there, so its load fails (transformers.js
+// removes the partial file) and the next call downloads it afresh. Generous,
+// for slow links: the model file is about 90 MB.
+const DOWNLOAD_TIMEOUT_MS = positiveSeconds(process.env.INFINO_MCP_EMBED_DOWNLOAD_TIMEOUT_S, 600) * 1000;
+
+// Load the local pipeline once and reuse it. A load that fails (a download cut
+// by DOWNLOAD_TIMEOUT_MS among them) is dropped, so the next call tries again.
 // Never imported when a remote provider is configured.
 type Tensor = { data: ArrayLike<number>; dims: number[] };
 type Extractor = (texts: string[], opts: object) => Promise<Tensor>;
 let pipe: Promise<Extractor> | null = null;
-let pipeStarted = 0;
-let pipeReady = false;
 function startPipe(): Promise<Extractor> {
-  if (pipe && !pipeReady && Date.now() - pipeStarted > LOAD_STALL_MS) pipe = null;
   if (!pipe) {
-    pipeStarted = Date.now();
-    pipeReady = false;
     const loading: Promise<Extractor> = (async () => {
       const { pipeline, env } = await import("@huggingface/transformers");
-      if (CACHE_DIR) env.cacheDir = CACHE_DIR;
+      env.cacheDir = CACHE_DIR;
+      if (REMOTE_HOST) env.remoteHost = REMOTE_HOST;
+      const fetchDefault = env.fetch;
+      env.fetch = ((input: string | URL, init?: RequestInit) =>
+        fetchDefault(input, {
+          ...init,
+          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        })) as typeof env.fetch;
       return (await pipeline("feature-extraction", MODEL)) as never;
     })();
     pipe = loading;
-    loading.then(
-      () => {
-        if (pipe === loading) pipeReady = true;
-      },
-      () => {
-        if (pipe === loading) pipe = null;
-      },
-    );
+    loading.catch(() => {
+      if (pipe === loading) pipe = null;
+    });
   }
   return pipe;
 }
@@ -95,12 +109,13 @@ function startPipe(): Promise<Extractor> {
 async function getPipe(): Promise<Extractor> {
   const loading = startPipe();
   let timer: NodeJS.Timeout | undefined;
+  const size = MODEL === LOCAL_MODEL_DEFAULT ? " (its first download is about 90 MB)" : "";
   const waited = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () =>
         reject(
           new Error(
-            `the local embedding model (${MODEL}) is still loading: its first download is about 90 MB. ` +
+            `the local embedding model (${MODEL}) is still loading${size}. ` +
               "Search by keyword meanwhile, or try again in a minute.",
           ),
         ),
