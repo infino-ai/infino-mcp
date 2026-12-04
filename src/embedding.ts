@@ -45,18 +45,83 @@ const MODEL = process.env.INFINO_MCP_EMBED_MODEL ?? (USE_REMOTE ? REMOTE_MODEL_D
 const LOCAL_BATCH = 32;
 const REMOTE_BATCH = 100;
 
-// Lazily load the local pipeline once and reuse it; the first call downloads +
-// caches the model. Never imported when a remote provider is configured.
+// The local model's files: transformers.js's own cache (inside its package,
+// so a reinstall downloads them again) unless INFINO_MCP_EMBED_CACHE names a
+// folder that outlives the install.
+const CACHE_DIR = process.env.INFINO_MCP_EMBED_CACHE;
+// INFINO_MCP_EMBED_WARM=1 starts loading the local model as the server starts
+// (warmEmbedder), so its first download is not paid by the first search.
+const WARM = ["1", "true", "on", "yes"].includes((process.env.INFINO_MCP_EMBED_WARM ?? "").toLowerCase());
+// The longest a call waits for the local model to load (its first download
+// is about 90 MB): under an MCP client's own call timeout, so a slow or
+// stalled download answers with a reason instead of a timeout. The load goes
+// on, and the next call waits for it again.
+const LOAD_WAIT_MS = Number(process.env.INFINO_MCP_EMBED_LOAD_WAIT_S ?? "120") * 1000;
+// A load still unsettled after this long is taken for stalled (a download
+// that stopped without failing): the next call starts another.
+const LOAD_STALL_MS = 10 * 60 * 1000;
+
+// Load the local pipeline once and reuse it. A load that fails is dropped, so
+// the next call tries again; one that stalls is dropped after LOAD_STALL_MS.
+// Never imported when a remote provider is configured.
 type Tensor = { data: ArrayLike<number>; dims: number[] };
-let pipe: Promise<(texts: string[], opts: object) => Promise<Tensor>> | null = null;
-function getPipe() {
+type Extractor = (texts: string[], opts: object) => Promise<Tensor>;
+let pipe: Promise<Extractor> | null = null;
+let pipeStarted = 0;
+let pipeReady = false;
+function startPipe(): Promise<Extractor> {
+  if (pipe && !pipeReady && Date.now() - pipeStarted > LOAD_STALL_MS) pipe = null;
   if (!pipe) {
-    pipe = (async () => {
-      const { pipeline } = await import("@huggingface/transformers");
+    pipeStarted = Date.now();
+    pipeReady = false;
+    const loading: Promise<Extractor> = (async () => {
+      const { pipeline, env } = await import("@huggingface/transformers");
+      if (CACHE_DIR) env.cacheDir = CACHE_DIR;
       return (await pipeline("feature-extraction", MODEL)) as never;
     })();
+    pipe = loading;
+    loading.then(
+      () => {
+        if (pipe === loading) pipeReady = true;
+      },
+      () => {
+        if (pipe === loading) pipe = null;
+      },
+    );
   }
   return pipe;
+}
+
+async function getPipe(): Promise<Extractor> {
+  const loading = startPipe();
+  let timer: NodeJS.Timeout | undefined;
+  const waited = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `the local embedding model (${MODEL}) is still loading: its first download is about 90 MB. ` +
+              "Search by keyword meanwhile, or try again in a minute.",
+          ),
+        ),
+      LOAD_WAIT_MS,
+    );
+  });
+  try {
+    return await Promise.race([loading, waited]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Start loading the local model now, without waiting for it, when
+ * INFINO_MCP_EMBED_WARM asks for it: the server's first search by meaning
+ * then finds it ready. A failed load is logged and tried again on use. */
+export function warmEmbedder(): void {
+  if (USE_REMOTE || !WARM) return;
+  startPipe().catch((e: unknown) => {
+    console.error(`infino: the local embedding model could not load yet (tried again on use): ${String(e)}`);
+  });
 }
 
 /** Embed up to REMOTE_BATCH texts in one OpenAI-compatible /embeddings call. */
@@ -132,9 +197,18 @@ export async function embed(text: string): Promise<number[]> {
 // The embedder's output width, learned once by embedding a short constant
 // string. Sizes the vector column of a table the server creates, and is
 // compared against the vector column of any table it embeds into.
+// A width that could not be learned (the model still loading, or a load that
+// failed) is dropped, so the next call learns it again rather than failing
+// for the rest of the process.
 let dim: Promise<number> | null = null;
 export function embedderDim(): Promise<number> {
-  if (!dim) dim = embed("infino").then((v) => v.length);
+  if (!dim) {
+    const learning = embed("infino").then((v) => v.length);
+    dim = learning;
+    learning.catch(() => {
+      if (dim === learning) dim = null;
+    });
+  }
   return dim;
 }
 
