@@ -107,6 +107,12 @@
           "format": "string"
         },
         {
+          "name": "INFINO_MCP_ALLOW_HTTP",
+          "description": "Set (1/true/yes/on) to connect to a hosted http:// address on a host other than this machine, such as a service inside a private network with no TLS. The API key and the data are then sent unencrypted.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
           "name": "INFINO_MCP_READ_ONLY",
           "description": "Set (1/true/yes/on) to offer nothing that changes data: the write tools are not listed and infino_sql runs reads only. Applies to local, bucket and Infino Cloud connections.",
           "isRequired": false,

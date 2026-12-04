@@ -228,6 +228,13 @@ export function readConfig(): ServerConfig {
   if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
     // storage, so the object-store credentials don't apply.
+    // A plain http:// address to a host other than this machine is refused
+    // unless asked for, since it sends the API key and the data unencrypted.
+    // INFINO_MCP_ALLOW_HTTP is for a service inside a private network that
+    // has no TLS. A value it does not know is off, the safe side.
+    if (["1", "true", "yes", "on"].includes((process.env.INFINO_MCP_ALLOW_HTTP ?? "").trim().toLowerCase())) {
+      connectOptions.allowHttp = true;
+    }
     if (apiKey) {
       connectOptions.apiKey = apiKey;
     } else {
