@@ -109,6 +109,19 @@ export function autoIndexEnabled(): boolean {
   return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_INDEX ?? "").toLowerCase());
 }
 
+/** Whether a query also brings the index up to date with the files, in the
+ * background (INFINO_MCP_CODE_AUTO_SYNC, default on). */
+export function autoSyncEnabled(): boolean {
+  return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_SYNC ?? "").toLowerCase());
+}
+
+/** The least time between two background syncs of one repository, in
+ * milliseconds (INFINO_MCP_CODE_SYNC_INTERVAL_SECS, default 30). */
+export function syncIntervalMs(): number {
+  const secs = Number(process.env.INFINO_MCP_CODE_SYNC_INTERVAL_SECS ?? 30);
+  return (Number.isFinite(secs) && secs >= 0 ? secs : 30) * 1000;
+}
+
 // --- the index -------------------------------------------------------------------------
 
 /** The one table of a code index. Stable across index stages: the keyword
@@ -167,6 +180,17 @@ export function loadJobMinChunks(): number {
   const n = Number(process.env.INFINO_MCP_CODE_LOAD_JOB_MIN_CHUNKS);
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_LOAD_JOB_MIN_CHUNKS;
 }
+
+/** Default number of search hits (INFINO_MCP_CODE_SEARCH_K). */
+export const DEFAULT_SEARCH_K = Number(process.env.INFINO_MCP_CODE_SEARCH_K ?? 10);
+
+/** The most matching lines one `find` result carries: a page, not a cap on
+ * the find. */
+export const MAX_FIND_LIMIT = 500;
+
+/** Matching lines a `find` returns when the call names no limit
+ * (INFINO_MCP_CODE_FIND_LIMIT). */
+export const DEFAULT_FIND_LIMIT = Number(process.env.INFINO_MCP_CODE_FIND_LIMIT ?? MAX_FIND_LIMIT);
 
 /** Chunks embedded per model call. */
 export const EMBED_BATCH = 32;

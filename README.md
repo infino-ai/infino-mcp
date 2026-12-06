@@ -521,7 +521,7 @@ A text this short stays one chunk; a long one comes back as several, numbered fr
 
 ## Code index
 
-`infino-mcp index [path]` builds a keyword index of a repository's files in `.infino/` under its root, and brings it up to date on later runs by re-reading only the files that changed. `infino-mcp status [path]` says what the index holds. Neither starts the server or needs a connection. The server's tools do not read this index yet.
+`infino-mcp index [path]` builds a keyword index of a repository's files in `.infino/` under its root, and brings it up to date on later runs by re-reading only the files that changed. `infino-mcp status [path]` says what the index holds. Neither starts the server or needs a connection.
 
 ```bash
 npx -y @infino-ai/mcp-server index .      # first run builds, later runs sync
@@ -542,6 +542,40 @@ Files are cut the way [`chunk`](#cutting-text-into-chunks) cuts them. `.gitignor
 | `--json` | | Machine-readable output, on both commands. |
 
 Only one process writes an index at a time. A second `index` on the same repository writes nothing and exits with status 75; run it again when the first is done.
+
+### Code tools
+
+Set `INFINO_MCP_CODE_ROOT` to a repository's root and the server also offers three tools over that repository's index. They read the index on this machine and nothing leaves it.
+
+| Tool | What it does |
+| --- | --- |
+| `infino_code_find` | Every line containing an exact string, as `grep -n` writes it, with the total and the per-file counts. `defines` keeps only where a name is declared; `under` scopes to a subtree. |
+| `infino_code_read` | The numbered lines of the files named, up to 16 in one call, whole or by line range. |
+| `infino_code_sql` | One read-only `SELECT` or `WITH` over `chunks(path, start_line, end_line, lang, symbol, content)`, with `bm25_search` for ranking and `token_match` for complete counts. |
+
+```json
+{
+  "mcpServers": {
+    "infino": {
+      "command": "npx",
+      "args": ["-y", "@infino-ai/mcp-server"],
+      "env": { "INFINO_MCP_CODE_ROOT": "/path/to/repo" }
+    }
+  }
+}
+```
+
+There is no step before the first question: a call on a repository with no index builds it, and later calls re-read the files that changed, in the background, so an edit is in the index a moment after it is saved. Every tool takes `path`, the root of another repository on the machine, which gets its own index in its own `.infino/`. `infino_code_find` and `infino_code_sql` take `queries` to run several at once.
+
+The index ranks by keyword. A statement using `hybrid_search` or `vector_search` is refused.
+
+| Variable | What it does |
+| --- | --- |
+| `INFINO_MCP_CODE_ROOT` | The repository the code tools answer over. Unset, they are not offered. |
+| `INFINO_MCP_CODE_AUTO_INDEX=0` | Do not build an index on the first call; a repository without one is answered with the command that builds it. |
+| `INFINO_MCP_CODE_AUTO_SYNC=0` | Do not re-read changed files in the background; run `infino-mcp index` to bring the index up to date. |
+| `INFINO_MCP_CODE_SYNC_INTERVAL_SECS` | Least time between two background syncs of one repository (default 30). |
+| `INFINO_MCP_CODE_FIND_LIMIT` | Matching lines one `infino_code_find` result carries when the call names no limit (default 500). |
 
 ---
 

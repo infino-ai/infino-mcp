@@ -21,6 +21,8 @@ export {
   type PlatformCallInfo as HostedCallInfo,
   type JsonColumn,
   type RowRecord,
+  type CheckedRows,
+  type ReadChecks,
 } from "../platform/client.js";
 
 /** Every column type spelling the platform's `create_table` accepts, mapped to
