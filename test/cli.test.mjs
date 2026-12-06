@@ -2,11 +2,14 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // The `infino-mcp` command, end to end on the built entry point: `chunk` cuts
-// the text on stdin without starting the server, and a command it does not
-// know is refused rather than taken for a server start.
+// the text on stdin without starting the server, `index` and `status` build
+// and report a repository's code index, and a command it does not know is
+// refused rather than taken for a server start.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -36,6 +39,38 @@ test("chunk exits 1 on a line that is not JSON, naming the line", () => {
   const { status, stderr } = run(["chunk"], "{not json\n");
   assert.equal(status, 1);
   assert.match(stderr, /line 1 of stdin is not JSON/);
+});
+
+test("index builds a repository's index, a second run syncs it, and status reports it", () => {
+  const root = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
+  try {
+    writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+    const built = JSON.parse(run(["index", root, "--json"], "").stdout);
+    assert.equal(built.files, 1);
+    assert.ok(existsSync(join(root, ".infino")));
+
+    writeFileSync(join(root, "b.ts"), "export const b = 2;\n");
+    const synced = JSON.parse(run(["index", root, "--json"], "").stdout);
+    assert.equal(synced.action, "synced");
+    assert.equal(synced.filesAdded, 1);
+
+    const status = run(["status", root, "--json"], "");
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(JSON.parse(status.stdout).files, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("status of a folder with no index exits 1 and says how to build one", () => {
+  const root = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
+  try {
+    const { status, stderr } = run(["status", root], "");
+    assert.equal(status, 1);
+    assert.match(stderr, /no index found under .* run `infino-mcp index` there first/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("an unknown command is refused with exit 2", () => {

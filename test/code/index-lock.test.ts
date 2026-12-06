@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -23,6 +24,8 @@ import {
   tryLockIndex,
   type LockHolder,
 } from "../../src/code/index-lock.js";
+import { indexCmd } from "../../src/code/index-cmd.js";
+import { readManifest } from "../../src/code/manifest.js";
 
 let dir: string;
 
@@ -144,5 +147,25 @@ describe("the index lock", () => {
     plant(lockPath(dir), { pid: process.ppid });
     lock.release();
     expect(held().pid).toBe(process.ppid);
+  });
+});
+
+describe("index under another process's lock", () => {
+  it("throws IndexBusyError and writes no index; goes ahead once the lock is released", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cx-lock-repo-"));
+    try {
+      writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+      const indexDir = join(root, ".infino");
+      mkdirSync(indexDir);
+      plant(lockPath(indexDir), { pid: process.ppid });
+      await expect(indexCmd(root, { json: true })).rejects.toBeInstanceOf(IndexBusyError);
+      expect(readManifest(indexDir)).toBeUndefined();
+      rmSync(lockPath(indexDir));
+      await indexCmd(root, { json: true });
+      expect(readManifest(indexDir)?.files).toBe(1);
+      expect(existsSync(lockPath(indexDir))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

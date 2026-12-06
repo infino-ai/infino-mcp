@@ -34,6 +34,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com
   - [Storage backends](#storage-backends)
 - [Tools](#tools)
 - [Cutting text into chunks](#cutting-text-into-chunks)
+- [Code index](#code-index)
 - [Security & data handling](#security--data-handling)
 - [How retrieval works](#how-retrieval-works)
 - [Troubleshooting](#troubleshooting)
@@ -515,6 +516,32 @@ printf '%s\n' '{"id": 1, "path": "notes.md", "text": "# Cache\n\nWarm it first.\
 A text this short stays one chunk; a long one comes back as several, numbered from 0 by `chunk`, each with the lines it covers.
 
 `path` picks how the text is cut, as a file of that name would be: source code at its definitions, Markdown at its headings, a `.log` at its records, anything else in overlapping line windows. `id` is yours and comes back on every chunk of its text. Text that is only whitespace gives no chunks. A line that is not JSON, or has no string `path` and string `text`, stops the command with exit status 1 and the line's number.
+
+---
+
+## Code index
+
+`infino-mcp index [path]` builds a keyword index of a repository's files in `.infino/` under its root, and brings it up to date on later runs by re-reading only the files that changed. `infino-mcp status [path]` says what the index holds. Neither starts the server or needs a connection. The server's tools do not read this index yet.
+
+```bash
+npx -y @infino-ai/mcp-server index .      # first run builds, later runs sync
+npx -y @infino-ai/mcp-server status .
+```
+
+Files are cut the way [`chunk`](#cutting-text-into-chunks) cuts them. `.gitignore` is honoured; a `.cxignore` file in the same format leaves more out without touching git.
+
+| Flag | Variable | What it does |
+| --- | --- | --- |
+| `--full` | | Rebuild from nothing. |
+| `-w`, `--watch` | | Keep syncing as files change. |
+| `--max-files <n>` | `INFINO_MCP_CODE_MAX_FILES` | Cap on files indexed (default 500000). A tree over it is indexed in part, and every run says so. |
+| | `INFINO_MCP_CODE_MAX_FILE_BYTES` | Largest file indexed (default 1 MiB). |
+| `--no-ignore` | `INFINO_MCP_CODE_NO_IGNORE=1` | Index gitignored files too. |
+| `--include <glob>` | `INFINO_MCP_CODE_INCLUDE` | Re-admit one gitignored path. The flag repeats; the variable is a comma-separated list. |
+| | `INFINO_MCP_CODE_INDEX_DIR` | Keep the index somewhere other than `.infino/` in the repository. |
+| `--json` | | Machine-readable output, on both commands. |
+
+Only one process writes an index at a time. A second `index` on the same repository writes nothing and exits with status 75; run it again when the first is done.
 
 ---
 
