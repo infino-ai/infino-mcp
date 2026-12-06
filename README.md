@@ -33,6 +33,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com
   - [Environment variables](#environment-variables)
   - [Storage backends](#storage-backends)
 - [Tools](#tools)
+- [Cutting text into chunks](#cutting-text-into-chunks)
 - [Security & data handling](#security--data-handling)
 - [How retrieval works](#how-retrieval-works)
 - [Troubleshooting](#troubleshooting)
@@ -494,6 +495,26 @@ By default there is no server-side write gate, and the retired `INFINO_MCP_ENABL
 - The server's instructions say it is read-only and leave out how to write.
 
 Read-only mode is a guard in this server, not a credential. On Infino Cloud pair it with a read-scoped API key, which the service enforces whatever the client sends; locally, anything else that can reach the path or bucket can still write to it.
+
+---
+
+## Cutting text into chunks
+
+`infino-mcp chunk` cuts long text into chunks before you store it, so each piece is indexed whole and nothing past a length limit is dropped. It does not start the server and needs no connection.
+
+It reads JSON lines on stdin, one per text, and writes JSON lines on stdout, one per chunk, in order:
+
+```bash
+printf '%s\n' '{"id": 1, "path": "notes.md", "text": "# Cache\n\nWarm it first.\n\n# Shards\n\nFour per table."}' | npx -y @infino-ai/mcp-server chunk
+```
+
+```json
+{"id":1,"chunk":0,"start_line":1,"end_line":7,"content":"# Cache\n\nWarm it first.\n\n# Shards\n\nFour per table.","symbol":"Cache, Shards","kind":"section"}
+```
+
+A text this short stays one chunk; a long one comes back as several, numbered from 0 by `chunk`, each with the lines it covers.
+
+`path` picks how the text is cut, as a file of that name would be: source code at its definitions, Markdown at its headings, a `.log` at its records, anything else in overlapping line windows. `id` is yours and comes back on every chunk of its text. Text that is only whitespace gives no chunks. A line that is not JSON, or has no string `path` and string `text`, stops the command with exit status 1 and the line's number.
 
 ---
 
