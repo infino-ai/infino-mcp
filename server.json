@@ -29,6 +29,12 @@
           "format": "string"
         },
         {
+          "name": "INFINO_API_KEY_FILE",
+          "description": "Path to a file holding the API key, instead of INFINO_API_KEY: the key alone, or a JSON object with an api_key field. Read again when a call is refused as unauthenticated, so a host that rotates the key and writes the new one to the file needs no restart. Used over INFINO_API_KEY when both are set.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
           "name": "INFINO_MCP_EMBED_PROVIDER",
           "description": "Embedding provider: 'local' (Hugging Face transformers.js, default) or 'openai' (any OpenAI-compatible /embeddings endpoint, including Azure OpenAI's /openai/v1 surface). Inferred as 'openai' when INFINO_MCP_EMBED_BASE_URL is set.",
           "isRequired": false,

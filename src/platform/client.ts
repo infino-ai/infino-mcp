@@ -9,6 +9,7 @@
 // here knows about tools; each call's telemetry (`PlatformCallInfo`) goes to
 // the caller's `onCall`, never into what a model sees.
 
+import { type KeyRef, keyGeneration, keyValue, renewedSince } from "../api-key.js";
 import { jsonify } from "./json.js";
 
 // --- constants ------------------------------------------------------------------
@@ -101,7 +102,8 @@ const ASK_MARGIN_SECS = 60;
 export interface PlatformTarget {
   baseUrl: string;
   database: string;
-  apiKey: string;
+  /** A fixed key, or one read from a file that a 401 reads again (api-key.ts). */
+  apiKey: KeyRef;
 }
 
 /** What one logical call cost: the final status, the round trip of the
@@ -527,7 +529,7 @@ export class PlatformDb {
   private last: PlatformCallInfo | null = null;
 
   constructor(target: PlatformTarget, opts: PlatformOptions = {}) {
-    if (!target.apiKey) {
+    if (!keyValue(target.apiKey)) {
       // Every route is bearer-only; failing here names the problem instead of
       // letting the first call come back as an opaque 401.
       throw new Error("an Infino Cloud database needs an API key");
@@ -1246,7 +1248,9 @@ export class PlatformDb {
    * no request starts after it, the one in flight is abandoned at it, and a
    * wait that would outlive it is not taken. */
   private async call(spec: CallSpec): Promise<Exchange> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.target.apiKey}` };
+    let keyAt = keyGeneration(this.target.apiKey);
+    let renewedKey = false;
+    const headers: Record<string, string> = { authorization: `Bearer ${keyValue(this.target.apiKey)}` };
     if (spec.acceptJson) headers.accept = JSON_CONTENT_TYPE;
     if (spec.contentType) headers["content-type"] = spec.contentType;
     const url = this.url(spec.route ?? spec.op, spec.query, spec.suffix);
@@ -1302,6 +1306,15 @@ export class PlatformDb {
       if (response.ok) {
         this.record(info);
         return { status: response.status, headers: response.headers, text };
+      }
+
+      // A key refused as unauthenticated is tried once more when a newer one
+      // is there to try (the host rotated it, and wrote it to the key file).
+      if (response.status === HTTP_UNAUTHORIZED && !renewedKey && renewedSince(this.target.apiKey, keyAt)) {
+        renewedKey = true;
+        keyAt = keyGeneration(this.target.apiKey);
+        headers.authorization = `Bearer ${keyValue(this.target.apiKey)}`;
+        continue;
       }
 
       const retryAfter = response.headers.get("retry-after");

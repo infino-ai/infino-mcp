@@ -13,6 +13,22 @@ export interface ErrContext {
   hosted?: boolean;
 }
 
+/** HTTP statuses of a refused key: unauthenticated, or not allowed this. */
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+
+/** Whether `err` is the service refusing the key. The hosted transport folds
+ * 401 and 403 into one message with no status, so that text counts too. */
+export function isAuthRefusal(err: unknown): boolean {
+  const e = err as (Error & { status?: number }) | null | undefined;
+  const message = e?.message ?? String(err);
+  return (
+    e?.status === HTTP_UNAUTHORIZED ||
+    e?.status === HTTP_FORBIDDEN ||
+    /unauthorized \(check the API key\)/.test(message)
+  );
+}
+
 /**
  * Translate a raw engine or hosted-transport error into an actionable
  * message. Two sources of signal: the HTTP status a hosted connection attaches
@@ -41,7 +57,7 @@ export function errText(err: unknown, ctx: ErrContext = {}): string {
       "table with a vector index"
     );
   }
-  if (e?.status === 401 || e?.status === 403 || /unauthorized \(check the API key\)/.test(message)) {
+  if (isAuthRefusal(err)) {
     return (
       "the API key was rejected or lacks write capability for this database; " +
       "for writes, mint a key with write capability and restart the server with it"
