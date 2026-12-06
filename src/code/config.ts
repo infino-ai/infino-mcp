@@ -61,6 +61,45 @@ export function configureHosted(settings: HostedSettings | null): void {
   hosted = settings;
 }
 
+/** Install the platform database from the environment. A repository's code
+ * leaves the machine only when INFINO_MCP_CODE_DATABASE names the database of
+ * the account its index is also written to: naming it is the consent, and
+ * with it unset nothing is installed. The account is the one the server is
+ * connected to (INFINO_MCP_URI, INFINO_API_KEY). Returns what is missing when
+ * the database is named and the account is not there to hold it, else null. */
+export function configureHostedFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
+  const database = env.INFINO_MCP_CODE_DATABASE?.trim();
+  if (!database) return null;
+  const apiKey = env.INFINO_API_KEY?.trim();
+  let base: string | undefined;
+  try {
+    const url = new URL(env.INFINO_MCP_URI?.trim() ?? "");
+    // The address names a database of the account as its last segment; the
+    // account's own address is what stands before it.
+    const before = url.pathname
+      .split("/")
+      .filter((s) => s !== "")
+      .slice(0, -1);
+    if (/^https?:$/.test(url.protocol)) base = `${url.origin}${before.map((s) => `/${s}`).join("")}`;
+  } catch {
+    // not an address: reported below
+  }
+  if (!base || !apiKey) {
+    return (
+      `INFINO_MCP_CODE_DATABASE=${database} names the Infino Cloud database the code index is also written to, ` +
+      "which takes INFINO_MCP_URI set to an https:// address of the account and INFINO_API_KEY set to its key"
+    );
+  }
+  configureHosted({
+    target: { baseUrl: base, database, apiKey },
+    account: { baseUrl: base, apiKey },
+    embedProvider: DEFAULT_HOSTED_EMBED_PROVIDER,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    coldStartSecs: DEFAULT_COLD_START_SECS,
+  });
+  return null;
+}
+
 /** The platform target, or null when none is configured. The key travels only
  * inside the returned object; callers log `hostedLabel(target)`, never the
  * target. */

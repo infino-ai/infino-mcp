@@ -545,7 +545,7 @@ Only one process writes an index at a time. A second `index` on the same reposit
 
 ### Code tools
 
-Set `INFINO_MCP_CODE_ROOT` to a repository's root and the server also offers three tools over that repository's index. They read the index on this machine and nothing leaves it.
+Set `INFINO_MCP_CODE_ROOT` to a repository's root and the server also offers three tools over that repository's index. They read the index on this machine, and nothing leaves it unless you [name a Cloud database for it](#search-by-meaning-infino-cloud).
 
 | Tool | What it does |
 | --- | --- |
@@ -567,7 +567,24 @@ Set `INFINO_MCP_CODE_ROOT` to a repository's root and the server also offers thr
 
 There is no step before the first question: a call on a repository with no index builds it, and later calls re-read the files that changed, in the background, so an edit is in the index a moment after it is saved. Every tool takes `path`, the root of another repository on the machine, which gets its own index in its own `.infino/`. `infino_code_find` and `infino_code_sql` take `queries` to run several at once.
 
-The index ranks by keyword. A statement using `hybrid_search` or `vector_search` is refused.
+The index on this machine ranks by keyword. A statement using `hybrid_search` or `vector_search` is refused unless the index is also on Infino Cloud.
+
+### Search by meaning (Infino Cloud)
+
+A repository's code stays on the machine unless you name a database for it. Set `INFINO_MCP_CODE_DATABASE` to a database of the account the server is connected to (`INFINO_MCP_URI`, `INFINO_API_KEY`), and every build and sync also writes the index to a `chunks` table there, where the service embeds it. The database is created if the account does not have it. `infino-mcp index` reads the same setting.
+
+```json
+"env": {
+  "INFINO_MCP_URI": "https://<your-endpoint>/<database>",
+  "INFINO_API_KEY": "inf_...",
+  "INFINO_MCP_CODE_ROOT": "/path/to/repo",
+  "INFINO_MCP_CODE_DATABASE": "my-repo"
+}
+```
+
+With it set, the server adds `infino_code_search`, a ranked search fusing keyword and meaning, and `infino_code_sql` accepts `hybrid_search` and `vector_search` with `{{name}}` placeholders filled from its `embed` argument. Those two run on the service. Find, read and every other statement still run on this machine. A repository named with `path` is never sent anywhere.
+
+Use a database of its own for each repository: a build replaces the `chunks` table of the database it names.
 
 | Variable | What it does |
 | --- | --- |
@@ -576,6 +593,9 @@ The index ranks by keyword. A statement using `hybrid_search` or `vector_search`
 | `INFINO_MCP_CODE_AUTO_SYNC=0` | Do not re-read changed files in the background; run `infino-mcp index` to bring the index up to date. |
 | `INFINO_MCP_CODE_SYNC_INTERVAL_SECS` | Least time between two background syncs of one repository (default 30). |
 | `INFINO_MCP_CODE_FIND_LIMIT` | Matching lines one `infino_code_find` result carries when the call names no limit (default 500). |
+| `INFINO_MCP_CODE_DATABASE` | The Infino Cloud database the index is also written to. Unset, no code leaves the machine. |
+| `INFINO_MCP_CODE_CLOUD_READ_ONLY=1` | Search the Cloud copy without writing it, for a checkout that reads an index another process keeps current. |
+| `INFINO_MCP_CODE_SEARCH_K` | Hits one `infino_code_search` returns when the call names no `k` (default 10). |
 
 ---
 
@@ -585,6 +605,7 @@ This server runs locally, beside the client, and keeps data and credentials on t
 
 - **Local execution, no inbound listener.** It runs as a subprocess of your MCP client over stdio and opens no network listener. In the default local/bucket mode it contacts no remote service. When `INFINO_MCP_URI` is a hosted `https://` endpoint, it makes **outbound** TLS calls to that endpoint to serve searches, SQL, and (if enabled) writes — so the data in those requests reaches the hosted service you configured, and nothing else.
 - **No data sent for embedding, by default.** With the default provider, query and document embedding uses a local model, so text is never sent to a third-party embedding API and there is no embedding API key to provision or leak. In hosted mode only the resulting vector, not the text, reaches the Infino Cloud endpoint. If you configure the OpenAI-compatible provider, the text being embedded is sent to the endpoint you name.
+- **A repository's code is sent only when you name where.** The code index is built and read on this machine. Its contents go to Infino Cloud only with `INFINO_MCP_CODE_DATABASE` set, and then only for the repository named by `INFINO_MCP_CODE_ROOT`.
 - **Credentials stay in the environment.** Storage credentials (`AWS_*`/`AZURE_*`) and the hosted API key (`INFINO_API_KEY`) are read from environment variables and used only to reach the store or endpoint you configured. They are never logged or returned in tool output.
 - **Who can write is decided outside the server, unless you turn on read-only mode.** By default every data tool, writes included, is available to the agent; with `INFINO_MCP_READ_ONLY` set the write tools are not offered and `infino_sql` runs reads only (see [Read-only mode](#read-only-mode)). On Infino Cloud the API key's capabilities bound what the connection may do (a read-scoped key is refused every write). Locally, point the server only at data the agent may change. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) so your client can ask for confirmation on its own terms.
 - **Least privilege.** Point `INFINO_MCP_URI` at the narrowest dataset the task needs, and supply storage credentials scoped to that bucket/prefix.

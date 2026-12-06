@@ -55,6 +55,11 @@ if (command === undefined) {
         json: { type: "boolean" },
       },
     });
+    // The index is also written to Infino Cloud when the environment names
+    // the database for it, as the server's is.
+    const { configureHostedFromEnv } = await import("./code/config.js");
+    const missing = configureHostedFromEnv();
+    if (missing) throw new Error(missing);
     const { indexCmd } = await import("./code/index-cmd.js");
     await indexCmd(positionals[0], {
       full: values.full,
