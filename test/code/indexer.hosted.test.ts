@@ -380,7 +380,7 @@ describe("a build with a platform database (client vectors)", () => {
     expect(created.table_name).toBe(TABLE);
     expect(created.schema).toEqual([...TEXT_COLUMNS, { name: "embedding", type: "vector", dim: DIM }]);
     expect(created.indexes).toEqual({
-      fts: [{ column: "content", analyzer: "ascii_lower" }],
+      fts: [{ column: "content", analyzer: "standard" }],
       vector: [{ column: "embedding", metric: "cosine" }],
     });
 
@@ -424,7 +424,7 @@ describe("a build with a platform database (client vectors)", () => {
     expect(local.chunks).toBe(stats.chunks);
     const remote = readPlatformManifest(dir)!;
     expect(remote.origin).toBe("hosted");
-    expect(remote.analyzer).toBe("ascii_lower");
+    expect(remote.analyzer).toBe("standard");
     expect(remote.vectors).toBe("ready");
     expect(remote.embedder).toEqual({ provider: "fake", model: "fake-16d", dim: DIM });
     expect(remote.chunks).toBe(stats.chunks);
@@ -547,7 +547,7 @@ describe("a build with a platform database (client vectors)", () => {
     // this window waits on it, reading "in progress", never "rebuild".
     const provisional = readPlatformManifest(dir)!;
     expect(provisional.vectors).toBe("building");
-    expect(provisional.analyzer).toBe("ascii_lower");
+    expect(provisional.analyzer).toBe("standard");
     const waiting = await syncRepo({
       root,
       db,
@@ -645,7 +645,7 @@ describe("a build with a platform database (the platform embeds)", () => {
     ]);
     // The platform indexes an embedding column by itself; a vector entry for
     // it would be a 400.
-    expect(created.indexes).toEqual({ fts: [{ column: "content", analyzer: "ascii_lower" }] });
+    expect(created.indexes).toEqual({ fts: [{ column: "content", analyzer: "standard" }] });
 
     // A build's chunks go in one load job from this machine's disk, appended to
     // the table just created (which keeps its columns and indexes); no append.
@@ -733,7 +733,7 @@ describe("a build with a platform database (keyword only)", () => {
     expect(stats.vectors).toBe("none");
     const created = createBody(platform.calls.find((c) => c.op === "create_table")!);
     expect(created.schema).toEqual(TEXT_COLUMNS);
-    expect(created.indexes).toEqual({ fts: [{ column: "content", analyzer: "ascii_lower" }] });
+    expect(created.indexes).toEqual({ fts: [{ column: "content", analyzer: "standard" }] });
     const append = platform.calls.find((c) => c.op === "append")!;
     expect(append.headers["content-type"]).toBe("application/vnd.apache.arrow.stream");
     expect(append.ipc!.schema.fields.map((f) => f.name)).toEqual(TEXT_FIELDS);
@@ -1042,11 +1042,11 @@ describe("a sync with a platform database", () => {
       indexDirPath: dir,
       embedder: fakeEmbedder,
       embedProvider: "local",
-      analyzer: "standard",
+      analyzer: "ascii_lower",
     });
     expect(outcome.action).toBe("rebuild-required");
     expect((outcome as { reason: string }).reason).toMatch(
-      /analyzer changed \(platform table: ascii_lower, current: standard\)/,
+      /analyzer changed \(platform table: standard, current: ascii_lower\)/,
     );
   });
 
