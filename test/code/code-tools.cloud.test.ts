@@ -8,7 +8,7 @@
 // `path` never reaches it. The local side is a real index in a temp dir; a
 // fake answers the service's routes.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -21,6 +21,7 @@ import {
   configureHostedFromEnv,
   hostedAccount,
   hostedTarget,
+  indexDir,
 } from "../../src/code/config.js";
 import { HostedDb } from "../../src/code/hosted.js";
 import { registerCodeTools } from "../../src/tools/code.js";
@@ -229,6 +230,87 @@ describe("the code tools with the index also on Infino Cloud", () => {
     const search = await call("infino_code_search", { query: "wombat", path: other });
     expect(search.isError).toBe(true);
     expect(search.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
-    expect(service.calls.slice(before)).toEqual([]);
+    // The started repository's own background sync may look at its table
+    // meanwhile; nothing of the other repository is written or searched.
+    const since = service.calls.slice(before);
+    expect(since.filter((c) => c.op !== "list_tables")).toEqual([]);
+    expect(JSON.stringify(since)).not.toContain("wombat");
+  });
+
+  it("refuses a search over another repository before building its index", async () => {
+    const fresh = join(tmp, "unindexed-search");
+    mkdirSync(fresh);
+    writeFileSync(join(fresh, "delta.ts"), "export const quoll = 1;\n");
+    const search = await call("infino_code_search", { query: "quoll", path: fresh });
+    expect(search.isError).toBe(true);
+    expect(search.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
+    expect(existsSync(join(fresh, ".infino", "codecontext.json"))).toBe(false);
+  });
+
+  it("refuses a statement embedding a query over another repository before building its index", async () => {
+    const fresh = join(tmp, "unindexed-sql");
+    mkdirSync(fresh);
+    writeFileSync(join(fresh, "delta.ts"), "export const quoll = 1;\n");
+    const refused = await call("infino_code_sql", {
+      query: "SELECT path FROM hybrid_search('chunks','content','quoll','embedding', {{q}}, 5)",
+      embed: { q: "quoll" },
+      path: fresh,
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
+    expect(existsSync(join(fresh, ".infino", "codecontext.json"))).toBe(false);
+
+    // A statement that embeds nothing still builds and reads the local index.
+    const local = await call("infino_code_sql", { query: "SELECT count(*) AS n FROM chunks", path: fresh });
+    expect(local.isError).toBe(false);
+    expect(JSON.parse(local.text).rows).toEqual([{ n: 1 }]);
+    expect(existsSync(join(fresh, ".infino", "codecontext.json"))).toBe(true);
+  });
+});
+
+describe("a checkout that leaves the platform table to another", () => {
+  let tmp: string;
+  let repo: string;
+  let client: Client;
+  const service = fakeService();
+
+  beforeAll(async () => {
+    tmp = mkdtempSync(join(tmpdir(), "infino-mcp-code-read-only-"));
+    repo = join(tmp, "repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(
+      join(repo, "src", "alpha.ts"),
+      "export function countQuokkas(n: number): number {\n  return n + 1;\n}\n",
+    );
+    const server = new McpServer({ name: "code-read-only", version: "0.0.0" });
+    registerCodeTools(server, repo, service.db());
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+  });
+
+  afterAll(async () => {
+    await client.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("builds the local index with INFINO_MCP_CODE_CLOUD_READ_ONLY set, and writes no table", async () => {
+    const saved = process.env.INFINO_MCP_CODE_CLOUD_READ_ONLY;
+    process.env.INFINO_MCP_CODE_CLOUD_READ_ONLY = "1";
+    try {
+      const before = service.calls.length;
+      const found = await client.callTool({
+        name: "infino_code_find",
+        arguments: { query: "countQuokkas", chunks: false },
+      });
+      const text = (found.content as Array<{ text: string }>)[0].text;
+      expect(text).toMatch(/^1 matching line in 1 file/);
+      expect(service.calls.slice(before)).toEqual([]);
+      expect(existsSync(join(indexDir(repo), "codecontext.json"))).toBe(true);
+      expect(existsSync(join(indexDir(repo), "platform.json"))).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.INFINO_MCP_CODE_CLOUD_READ_ONLY;
+      else process.env.INFINO_MCP_CODE_CLOUD_READ_ONLY = saved;
+    }
   });
 });

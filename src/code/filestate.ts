@@ -81,15 +81,16 @@ export function diffFiles(
 
   const seen = new Set<string>();
   for (const c of candidates) {
-    seen.add(c.path);
     const before = prev.files[c.path];
     if (before && before.size === c.size && before.mtimeMs === c.mtimeMs) {
       next.files[c.path] = before;
       unchanged++;
+      seen.add(c.path);
       continue;
     }
     const buf = readFile(c.path);
     if (buf === undefined) continue; // racing delete - drops out of the index
+    seen.add(c.path);
     const hash = hashContent(buf);
     if (before && before.hash === hash) {
       // touched but identical - refresh the stat fingerprint only

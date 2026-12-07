@@ -578,7 +578,7 @@ The index on this machine ranks by keyword. A statement using `hybrid_search` or
 
 ### Search by meaning (Infino Cloud)
 
-A repository's code stays on the machine unless you name a database for it. Set `INFINO_MCP_CODE_DATABASE` to a database of the account the server is connected to (`INFINO_MCP_URI`, `INFINO_API_KEY`), and every build and sync also writes the index to a `chunks` table there, where the service embeds it. The database is created if the account does not have it. `infino-mcp index` reads the same setting.
+A repository's code stays on the machine unless you name a database for it. Set `INFINO_MCP_CODE_DATABASE` to a database of the account the server is connected to (`INFINO_MCP_URI`, `INFINO_API_KEY`), and every build and sync also writes the index to a `chunks` table there, where the service embeds it. The database is created if the account does not have it. `infino-mcp index` reads the same setting for that repository; a different path given to it is indexed on this machine only.
 
 ```json
 "env": {

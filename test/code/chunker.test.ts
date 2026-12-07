@@ -366,6 +366,21 @@ describe("chunkFile", () => {
     }
   });
 
+  it("does not rescan extent-less records for a long log's continuation chunks", async () => {
+    // One-record-per-line logs give `logDefs` a def per record, and a record
+    // over MAX_LINES is split into fixed windows. None of those defs carries
+    // an `endRow`, so the enclosing walk could only scan every earlier record
+    // for every continuation window. Keep this shape large enough that doing
+    // so again takes seconds rather than passing unnoticed.
+    const content = "INFO\n".repeat(100_000) + "x\n".repeat(1_000_000);
+    const t0 = performance.now();
+    const chunks = await chunkFile("huge.log", content);
+    const elapsed = performance.now() - t0;
+    expect(chunks.length).toBeGreaterThan(20_000);
+    expect(chunks.at(-1)?.symbol).toBeUndefined();
+    expect(elapsed, "continuation chunks skip the enclosing walk for log records").toBeLessThan(2_000);
+  });
+
   it("falls back to fixed windows for a log with no recognisable records", async () => {
     const content = Array.from({ length: 150 }, (_, i) => `unstructured blather ${i}`).join("\n");
     const chunks = await chunkFile("weird.log", content);

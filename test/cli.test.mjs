@@ -7,8 +7,8 @@
 // refused rather than taken for a server start.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -62,6 +62,40 @@ test("index builds a repository's index, a second run syncs it, and status repor
   }
 });
 
+test("index of a repository the Cloud database was not named for stays on this machine", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
+  try {
+    const [named, other] = [join(tmp, "named"), join(tmp, "other")];
+    for (const dir of [named, other]) {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+    }
+    // An address nothing answers on: a build that reached for it would fail.
+    const env = {
+      ...process.env,
+      INFINO_MCP_CODE_ROOT: named,
+      INFINO_MCP_CODE_DATABASE: "named-repo",
+      INFINO_MCP_URI: "http://127.0.0.1:9/main",
+      INFINO_API_KEY: "k",
+    };
+    const there = spawnSync(process.execPath, [CLI, "index", other, "--json"], { encoding: "utf8", env });
+    assert.equal(there.status, 0, there.stderr);
+    const built = JSON.parse(there.stdout);
+    assert.equal(built.files, 1);
+    assert.equal(built.hostedError, undefined);
+    assert.match(
+      there.stderr,
+      /INFINO_MCP_CODE_DATABASE holds the index of .*named: .*other is indexed on this machine only/,
+    );
+
+    // The named repository's own build does reach for the database.
+    const here = spawnSync(process.execPath, [CLI, "index", "--json"], { encoding: "utf8", env });
+    assert.match(JSON.parse(here.stdout).hostedError, /request failed/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("status of a folder with no index exits 1 and says how to build one", () => {
   const root = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
   try {
@@ -77,4 +111,35 @@ test("an unknown command is refused with exit 2", () => {
   const { status, stderr } = run(["serve-please"], "");
   assert.equal(status, 2);
   assert.match(stderr, /unknown command "serve-please"/);
+});
+
+// The path every `npx -y @infino-ai/mcp-server` client takes: no subcommand,
+// the CLI imports the server, which announces itself on stderr and serves on
+// stdio until the client goes away.
+test("no command starts the MCP server on stdio", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
+  const child = spawn(process.execPath, [CLI], {
+    env: { ...process.env, INFINO_MCP_URI: dir },
+    stdio: ["pipe", "ignore", "pipe"],
+  });
+  let stderr = "";
+  try {
+    await new Promise((resolve) => {
+      // A server that starts but never announces itself would otherwise hang
+      // the run; the kill turns that into a failed assertion below.
+      const timer = setTimeout(() => child.kill(), 15_000);
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+        if (/ready on stdio/.test(stderr)) child.kill();
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    assert.match(stderr, /ready on stdio/);
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

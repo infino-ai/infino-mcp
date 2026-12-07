@@ -172,6 +172,23 @@ export function codeRootFromEnv(env: NodeJS.ProcessEnv = process.env): string | 
   return resolve(root);
 }
 
+/** Whether the walk honours `.gitignore`: not when INFINO_MCP_CODE_NO_IGNORE
+ * is set (to anything). The command and the server both read it here, so a
+ * tree indexed with its ignored files is not diffed away by the server's
+ * next sync. */
+export function respectGitignoreFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !env.INFINO_MCP_CODE_NO_IGNORE;
+}
+
+/** Patterns that re-admit gitignored paths (INFINO_MCP_CODE_INCLUDE, a
+ * comma-separated list), read by the command and the server alike. */
+export function includeFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.INFINO_MCP_CODE_INCLUDE ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p !== "");
+}
+
 /** Whether a query also brings the index up to date with the files, in the
  * background (INFINO_MCP_CODE_AUTO_SYNC, default on). */
 export function autoSyncEnabled(): boolean {
@@ -218,14 +235,24 @@ export interface IndexCaps {
   maxFileBytes: number;
 }
 
+const DEFAULT_MAX_FILES = 500_000;
+const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
+
+/** A positive finite number setting, else `fallback`: an empty, misspelled,
+ * zero or negative value must not turn a cap into "index nothing". */
+function positiveNumber(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 /** The file cap is not a memory bound: chunks and vectors spool to disk, so
  * no stage holds the tree at once. It is a stop on the wrong target: an
  * `index` aimed at a home directory would otherwise read everything it can
  * reach, for hours, and only say so afterwards. A tree that reaches the cap
  * says so on every build and every sync, with the number to raise. */
 export const DEFAULT_CAPS: IndexCaps = {
-  maxFiles: Number(process.env.INFINO_MCP_CODE_MAX_FILES ?? 500_000),
-  maxFileBytes: Number(process.env.INFINO_MCP_CODE_MAX_FILE_BYTES ?? 1024 * 1024),
+  maxFiles: positiveNumber(process.env.INFINO_MCP_CODE_MAX_FILES, DEFAULT_MAX_FILES),
+  maxFileBytes: positiveNumber(process.env.INFINO_MCP_CODE_MAX_FILE_BYTES, DEFAULT_MAX_FILE_BYTES),
 };
 
 /** Rows per engine append. Each append is one atomic commit, so the table
@@ -252,8 +279,15 @@ export const DEFAULT_SEARCH_K = Number(process.env.INFINO_MCP_CODE_SEARCH_K ?? 1
 export const MAX_FIND_LIMIT = 500;
 
 /** Matching lines a `find` returns when the call names no limit
- * (INFINO_MCP_CODE_FIND_LIMIT). */
-export const DEFAULT_FIND_LIMIT = Number(process.env.INFINO_MCP_CODE_FIND_LIMIT ?? MAX_FIND_LIMIT);
+ * (INFINO_MCP_CODE_FIND_LIMIT). The tool schema takes this as its default and
+ * requires a positive integer up to MAX_FIND_LIMIT, so an empty, non-numeric
+ * or out-of-range value falls back rather than failing every call. */
+export const DEFAULT_FIND_LIMIT = findLimitFromEnv();
+
+function findLimitFromEnv(): number {
+  const n = Number(process.env.INFINO_MCP_CODE_FIND_LIMIT);
+  return Number.isInteger(n) && n > 0 && n <= MAX_FIND_LIMIT ? n : MAX_FIND_LIMIT;
+}
 
 /** Chunks embedded per model call. */
 export const EMBED_BATCH = 32;
@@ -263,4 +297,4 @@ export const EMBED_BATCH = 32;
  * characters never influences the vector, but it does size the tokenizer's
  * buffers. Capping here bounds their growth on pathological inputs (minified
  * bundles, single-line data files) without changing retrieval. */
-export const EMBED_MAX_CHARS = Number(process.env.INFINO_MCP_CODE_EMBED_MAX_CHARS ?? 8000);
+export const EMBED_MAX_CHARS = Number(process.env.INFINO_MCP_CODE_EMBED_MAX_CHARS || 8000);
