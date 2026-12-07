@@ -34,6 +34,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com
   - [Storage backends](#storage-backends)
 - [Tools](#tools)
 - [Cutting text into chunks](#cutting-text-into-chunks)
+- [Code index](#code-index)
 - [Security & data handling](#security--data-handling)
 - [How retrieval works](#how-retrieval-works)
 - [Troubleshooting](#troubleshooting)
@@ -93,7 +94,11 @@ For [Claude Code](https://claude.com/claude-code), this repo is also a plugin ma
 /plugin install infino@infino-ai
 ```
 
-On enable you'll be asked for an **Infino data URI** (`INFINO_MCP_URI`) and, for Infino Cloud, an **API key**. Both are optional: leave the URI blank to keep data in `~/.infino/mcp`. You then have the `infino_*` tools, the `using-infino` skill (how to call those tools), the `search-with-infino` skill (how to add Infino search to your own Python, Node.js or Rust code), and `/infino-search <query>`. (Other clients: use the [Client setup](#client-setup) configs below.)
+On enable you'll be asked for an **Infino data URI** (`INFINO_MCP_URI`) and, for Infino Cloud, an **API key**. Both are optional: leave the URI blank to keep data in `~/.infino/mcp`. You then have the `infino_*` tools, the `using-infino` skill (how to call those tools), the `search-with-infino` skill (how to add Infino search to your own Python, Node.js or Rust code), and `/infino-search <query>`.
+
+To search the code of the project you open, turn on **Code search** in the plugin's settings. It is off by default. It adds the [code tools](#code-tools) over an index of the project's files, kept in `.infino/` at the project root, and the `searching-code` skill says how to use them. Naming an **Infino Cloud database for code** as well adds [search by meaning](#search-by-meaning-infino-cloud); leave it blank and your code stays on your machine.
+
+(Other clients: use the [Client setup](#client-setup) configs below.)
 
 ---
 
@@ -239,6 +244,9 @@ All configuration is via environment variables — there are no config files and
 | `INFINO_MCP_SCOPE` | No | `account` | How much of an Infino Cloud account with the agent tools on the server reaches. `account`: the connected database, and any other the key may see when a call names it in `database`. `database`: the connected database only, so no tool takes `database` and `infino_list_databases` is not listed. `table`: the fixed table (`INFINO_MCP_TABLE`, required with it) only; see [A fixed table](#a-fixed-table). Any other value stops the server at startup. `account` and `database` have no effect on a local or bucket connection, or on an account without the agent tools; `table` holds each of those to its fixed table too. |
 | `INFINO_MCP_TABLE` | No | — | The one table of the connected database the server is for, on Infino Cloud (with or without the agent tools) or on a local catalog (a path or a bucket). The tools that read a table by its shape then read it when a call names no `table`, and the descriptions of `infino_sql`, `infino_find` and `infino_hybrid_search` and the server's instructions are written from its columns (and, on an Infino Cloud account with the agent tools on, its card). Ignored, with a line on stderr, on the in-process catalog (`memory://`). See [A fixed table](#a-fixed-table). |
 | `INFINO_MCP_TEXT_COLUMN` | No | _unset_ | With `INFINO_MCP_TABLE`: the column of the fixed table that a search, count, match or find reads when a call names no column, in place of the one the server would pick (the one the table's card names on Infino Cloud, else one chosen by its name). It must be a full-text indexed column of that table, and the tool descriptions name it. Naming a column the table does not have or does not index for full text, or set without `INFINO_MCP_TABLE`, it stops the server at startup. See [A fixed table](#a-fixed-table). |
+| `INFINO_MCP_CODE_ROOT` | No | _unset_ | The root of a repository on this machine to answer code questions over. Adds `infino_code_find`, `infino_code_read` and `infino_code_sql` over an index of its files. See [Code tools](#code-tools), which lists the other code settings. |
+| `INFINO_MCP_CODE_TOOLS` | No | _unset_ | A switch for a host that always passes `INFINO_MCP_CODE_ROOT`, as the Claude Code plugin does with the project folder: set to `1`, `true` or `yes` the code tools are offered, set to anything else they are not. Unset, `INFINO_MCP_CODE_ROOT` alone decides. |
+| `INFINO_MCP_CODE_DATABASE` | No | _unset_ | With `INFINO_MCP_CODE_ROOT` and an Infino Cloud connection: the database the code index is also written to, which adds `infino_code_search`. Unset, no code leaves the machine. See [Search by meaning](#search-by-meaning-infino-cloud). |
 
 Cloud credentials are read from the standard provider environment variables — the server maps them to the store's config and introduces no credential vars of its own. Omit them entirely to use ambient cloud identity (an IAM instance role or Azure managed identity).
 
@@ -518,12 +526,93 @@ A text this short stays one chunk; a long one comes back as several, numbered fr
 
 ---
 
+## Code index
+
+`infino-mcp index [path]` builds a keyword index of a repository's files in `.infino/` under its root, and brings it up to date on later runs by re-reading only the files that changed. `infino-mcp status [path]` says what the index holds. Neither starts the server or needs a connection.
+
+```bash
+npx -y @infino-ai/mcp-server index .      # first run builds, later runs sync
+npx -y @infino-ai/mcp-server status .
+```
+
+Files are cut the way [`chunk`](#cutting-text-into-chunks) cuts them. `.gitignore` is honoured; a `.cxignore` file in the same format leaves more out without touching git.
+
+| Flag | Variable | What it does |
+| --- | --- | --- |
+| `--full` | | Rebuild from nothing. |
+| `-w`, `--watch` | | Keep syncing as files change. |
+| `--max-files <n>` | `INFINO_MCP_CODE_MAX_FILES` | Cap on files indexed (default 500000). A tree over it is indexed in part, and every run says so. |
+| | `INFINO_MCP_CODE_MAX_FILE_BYTES` | Largest file indexed (default 1 MiB). |
+| `--no-ignore` | `INFINO_MCP_CODE_NO_IGNORE=1` | Index gitignored files too. |
+| `--include <glob>` | `INFINO_MCP_CODE_INCLUDE` | Re-admit one gitignored path. The flag repeats; the variable is a comma-separated list. |
+| | `INFINO_MCP_CODE_INDEX_DIR` | Keep the index somewhere other than `.infino/` in the repository. |
+| `--json` | | Machine-readable output, on both commands. |
+
+Only one process writes an index at a time. A second `index` on the same repository writes nothing and exits with status 75; run it again when the first is done.
+
+### Code tools
+
+Set `INFINO_MCP_CODE_ROOT` to a repository's root and the server also offers three tools over that repository's index. They read the index on this machine, and nothing leaves it unless you [name a Cloud database for it](#search-by-meaning-infino-cloud).
+
+| Tool | What it does |
+| --- | --- |
+| `infino_code_find` | Every line containing an exact string, as `grep -n` writes it, with the total and the per-file counts. `defines` keeps only where a name is declared; `under` scopes to a subtree. |
+| `infino_code_read` | The numbered lines of the files named, up to 16 in one call, whole or by line range. |
+| `infino_code_sql` | One read-only `SELECT` or `WITH` over `chunks(path, start_line, end_line, lang, symbol, content)`, with `bm25_search` for ranking and `token_match` for complete counts. |
+
+```json
+{
+  "mcpServers": {
+    "infino": {
+      "command": "npx",
+      "args": ["-y", "@infino-ai/mcp-server"],
+      "env": { "INFINO_MCP_CODE_ROOT": "/path/to/repo" }
+    }
+  }
+}
+```
+
+There is no step before the first question: a call on a repository with no index builds it, and later calls re-read the files that changed, in the background, so an edit is in the index a moment after it is saved. Every tool takes `path`, the root of another repository on the machine, which gets its own index in its own `.infino/`. `infino_code_find` and `infino_code_sql` take `queries` to run several at once.
+
+The index on this machine ranks by keyword. A statement using `hybrid_search` or `vector_search` is refused unless the index is also on Infino Cloud.
+
+### Search by meaning (Infino Cloud)
+
+A repository's code stays on the machine unless you name a database for it. Set `INFINO_MCP_CODE_DATABASE` to a database of the account the server is connected to (`INFINO_MCP_URI`, `INFINO_API_KEY`), and every build and sync also writes the index to a `chunks` table there, where the service embeds it. The database is created if the account does not have it. `infino-mcp index` reads the same setting for that repository; a different path given to it is indexed on this machine only.
+
+```json
+"env": {
+  "INFINO_MCP_URI": "https://<your-endpoint>/<database>",
+  "INFINO_API_KEY": "inf_...",
+  "INFINO_MCP_CODE_ROOT": "/path/to/repo",
+  "INFINO_MCP_CODE_DATABASE": "my-repo"
+}
+```
+
+With it set, the server adds `infino_code_search`, a ranked search fusing keyword and meaning, and `infino_code_sql` accepts `hybrid_search` and `vector_search` with `{{name}}` placeholders filled from its `embed` argument. Those two run on the service. Find, read and every other statement still run on this machine. A repository named with `path` is never sent anywhere.
+
+Use a database of its own for each repository: a build replaces the `chunks` table of the database it names.
+
+| Variable | What it does |
+| --- | --- |
+| `INFINO_MCP_CODE_ROOT` | The repository the code tools answer over. Unset, they are not offered. |
+| `INFINO_MCP_CODE_AUTO_INDEX=0` | Do not build an index on the first call; a repository without one is answered with the command that builds it. |
+| `INFINO_MCP_CODE_AUTO_SYNC=0` | Do not re-read changed files in the background; run `infino-mcp index` to bring the index up to date. |
+| `INFINO_MCP_CODE_SYNC_INTERVAL_SECS` | Least time between two background syncs of one repository (default 30). |
+| `INFINO_MCP_CODE_FIND_LIMIT` | Matching lines one `infino_code_find` result carries when the call names no limit (default 500). |
+| `INFINO_MCP_CODE_DATABASE` | The Infino Cloud database the index is also written to. Unset, no code leaves the machine. |
+| `INFINO_MCP_CODE_CLOUD_READ_ONLY=1` | Search the Cloud copy without writing it, for a checkout that reads an index another process keeps current. |
+| `INFINO_MCP_CODE_SEARCH_K` | Hits one `infino_code_search` returns when the call names no `k` (default 10). |
+
+---
+
 ## Security & data handling
 
 This server runs locally, beside the client, and keeps data and credentials on the user's machine.
 
 - **Local execution, no inbound listener.** It runs as a subprocess of your MCP client over stdio and opens no network listener. In the default local/bucket mode it contacts no remote service. When `INFINO_MCP_URI` is a hosted `https://` endpoint, it makes **outbound** TLS calls to that endpoint to serve searches, SQL, and (if enabled) writes — so the data in those requests reaches the hosted service you configured, and nothing else.
 - **No data sent for embedding, by default.** With the default provider, query and document embedding uses a local model, so text is never sent to a third-party embedding API and there is no embedding API key to provision or leak. In hosted mode only the resulting vector, not the text, reaches the Infino Cloud endpoint. If you configure the OpenAI-compatible provider, the text being embedded is sent to the endpoint you name.
+- **A repository's code is sent only when you name where.** The code index is built and read on this machine. Its contents go to Infino Cloud only with `INFINO_MCP_CODE_DATABASE` set, and then only for the repository named by `INFINO_MCP_CODE_ROOT`.
 - **Credentials stay in the environment.** Storage credentials (`AWS_*`/`AZURE_*`) and the hosted API key (`INFINO_API_KEY`) are read from environment variables and used only to reach the store or endpoint you configured. They are never logged or returned in tool output.
 - **Who can write is decided outside the server, unless you turn on read-only mode.** By default every data tool, writes included, is available to the agent; with `INFINO_MCP_READ_ONLY` set the write tools are not offered and `infino_sql` runs reads only (see [Read-only mode](#read-only-mode)). On Infino Cloud the API key's capabilities bound what the connection may do (a read-scoped key is refused every write). Locally, point the server only at data the agent may change. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) so your client can ask for confirmation on its own terms.
 - **Least privilege.** Point `INFINO_MCP_URI` at the narrowest dataset the task needs, and supply storage credentials scoped to that bucket/prefix.

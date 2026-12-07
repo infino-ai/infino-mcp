@@ -83,7 +83,7 @@ function jsonOrAsIs(value: unknown): unknown {
 /** A line number or a list of them, for a read's from and to. A list sent
  * as its JSON text (`from: "[559, 592, 623]"`, which some models send) is
  * read as the list: a schema that refused it would cost the call a turn. */
-const lineOrLines = z.preprocess(
+export const lineOrLines = z.preprocess(
   jsonOrAsIs,
   z.union([z.number().int().positive(), z.array(z.number().int().positive()).min(1)]),
 );
