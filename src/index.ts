@@ -59,6 +59,8 @@ import { DataPlane } from "./platform/data.js";
 import { TextColumnError } from "./platform/table-shape.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
+import { CODE_INSTRUCTIONS, registerCodeTools } from "./tools/code.js";
+import { resolveRoot } from "./code/config.js";
 import {
   agentErrFor,
   heldTable,
@@ -358,6 +360,9 @@ const held = heldTable(ctx);
 const ask = askTool && held === undefined;
 if (askTool && !ask) console.error("INFINO_MCP_ASK is ignored in the table scope: an ask reads any table.");
 
+// The repository whose code the code tools answer over, when the host named one.
+const codeRoot = process.env.INFINO_MCP_CODE_ROOT?.trim();
+
 const server = new McpServer(
   { name: "infino", version },
   {
@@ -388,6 +393,7 @@ const server = new McpServer(
           "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
           "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
           "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n") +
+      (codeRoot ? CODE_INSTRUCTIONS + "\n\n" : "") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly
         ? "This server is read-only: it offers no tool that creates, changes, loads or deletes data, and " +
@@ -437,6 +443,11 @@ if (ctx.data) {
 // infino_find and infino_read, over the service or a local catalog, and
 // beside them, when asked for, infino_table_card and infino_validate.
 registerPlatformTools(server, ctx);
+
+// The code tools, over the index of a repository on this machine, when the
+// host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of
+// the connected catalog.
+if (codeRoot) registerCodeTools(server, resolveRoot(codeRoot));
 
 // --- transport -------------------------------------------------------------
 // stdio for desktop/CLI clients (Claude Desktop/Code, Cursor). Logs go to

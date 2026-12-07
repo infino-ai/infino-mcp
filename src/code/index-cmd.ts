@@ -21,7 +21,9 @@ import {
   hostedAnalyzer,
   hostedLabel,
   hostedTarget,
+  includeFromEnv,
   platformReadOnly,
+  respectGitignoreFromEnv,
   type EmbedProvider,
 } from "./config.js";
 import { HOSTED_DEFAULT_ANALYZER, analyzerOf } from "./analyzer.js";
@@ -208,12 +210,13 @@ export function ignoreWarning(ignoredDirs: string[]): string {
  * otherwise `INFINO_MCP_CODE_NO_IGNORE` (set to anything).
  *
  * The environment variable is not a convenience. A server that re-syncs the
- * same index takes no such flag, so without it a tree indexed under
- * `--no-ignore` would be diffed away again by the server's next sync - the
- * files read as deleted, because the walk stopped being able to see them. */
+ * same index takes no such flag and reads the variable, so without it a tree
+ * indexed under `--no-ignore` would be diffed away again by the server's next
+ * sync - the files read as deleted, because the walk stopped being able to
+ * see them. */
 function respectGitignore(opts: IndexCmdOptions): boolean {
   if (opts.ignore === false) return false;
-  return !process.env.INFINO_MCP_CODE_NO_IGNORE;
+  return respectGitignoreFromEnv();
 }
 
 /** Patterns that re-admit gitignored paths: `--include`, repeatable, else
@@ -226,11 +229,7 @@ function respectGitignore(opts: IndexCmdOptions): boolean {
  * the server read it. */
 function includePatterns(opts: IndexCmdOptions): string[] {
   if (opts.include && opts.include.length > 0) return opts.include;
-  const env = process.env.INFINO_MCP_CODE_INCLUDE ?? "";
-  return env
-    .split(",")
-    .map((p) => p.trim())
-    .filter((p) => p !== "");
+  return includeFromEnv();
 }
 
 export async function indexCmd(path: string | undefined, opts: IndexCmdOptions): Promise<void> {

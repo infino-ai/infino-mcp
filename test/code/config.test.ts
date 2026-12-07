@@ -66,3 +66,25 @@ describe("EMBED_MAX_CHARS", () => {
     expect(await embedMaxChars("1234")).toBe(1234);
   });
 });
+
+// The find tool's schema takes DEFAULT_FIND_LIMIT as its default: a value the
+// schema rejects would fail every call, so config falls back to MAX_FIND_LIMIT.
+describe("DEFAULT_FIND_LIMIT", () => {
+  const KEY = "INFINO_MCP_CODE_FIND_LIMIT";
+  const loadDefaultFindLimit = async (value: string | undefined): Promise<number> => {
+    vi.resetModules();
+    vi.stubEnv(KEY, value);
+    return (await import("../../src/code/config.js")).DEFAULT_FIND_LIMIT;
+  };
+
+  it("uses the env value when it is a positive integer within the cap", async () => {
+    expect(await loadDefaultFindLimit("25")).toBe(25);
+    expect(await loadDefaultFindLimit("500")).toBe(500);
+  });
+
+  it("falls back to MAX_FIND_LIMIT for a value the find schema would reject", async () => {
+    for (const bad of [undefined, "", "abc", "0", "-3", "1.5", "501", "1000"]) {
+      expect(await loadDefaultFindLimit(bad), `INFINO_MCP_CODE_FIND_LIMIT=${JSON.stringify(bad)}`).toBe(500);
+    }
+  });
+});

@@ -109,6 +109,36 @@ export function autoIndexEnabled(): boolean {
   return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_INDEX ?? "").toLowerCase());
 }
 
+/** Whether the walk honours `.gitignore`: not when INFINO_MCP_CODE_NO_IGNORE
+ * is set (to anything). The command and the server both read it here, so a
+ * tree indexed with its ignored files is not diffed away by the server's
+ * next sync. */
+export function respectGitignoreFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !env.INFINO_MCP_CODE_NO_IGNORE;
+}
+
+/** Patterns that re-admit gitignored paths (INFINO_MCP_CODE_INCLUDE, a
+ * comma-separated list), read by the command and the server alike. */
+export function includeFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.INFINO_MCP_CODE_INCLUDE ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p !== "");
+}
+
+/** Whether a query also brings the index up to date with the files, in the
+ * background (INFINO_MCP_CODE_AUTO_SYNC, default on). */
+export function autoSyncEnabled(): boolean {
+  return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_SYNC ?? "").toLowerCase());
+}
+
+/** The least time between two background syncs of one repository, in
+ * milliseconds (INFINO_MCP_CODE_SYNC_INTERVAL_SECS, default 30). */
+export function syncIntervalMs(): number {
+  const secs = Number(process.env.INFINO_MCP_CODE_SYNC_INTERVAL_SECS ?? 30);
+  return (Number.isFinite(secs) && secs >= 0 ? secs : 30) * 1000;
+}
+
 // --- the index -------------------------------------------------------------------------
 
 /** The one table of a code index. Stable across index stages: the keyword
@@ -176,6 +206,24 @@ export const DEFAULT_LOAD_JOB_MIN_CHUNKS = 700;
 export function loadJobMinChunks(): number {
   const n = Number(process.env.INFINO_MCP_CODE_LOAD_JOB_MIN_CHUNKS);
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_LOAD_JOB_MIN_CHUNKS;
+}
+
+/** Default number of search hits (INFINO_MCP_CODE_SEARCH_K). */
+export const DEFAULT_SEARCH_K = Number(process.env.INFINO_MCP_CODE_SEARCH_K ?? 10);
+
+/** The most matching lines one `find` result carries: a page, not a cap on
+ * the find. */
+export const MAX_FIND_LIMIT = 500;
+
+/** Matching lines a `find` returns when the call names no limit
+ * (INFINO_MCP_CODE_FIND_LIMIT). The tool schema takes this as its default and
+ * requires a positive integer up to MAX_FIND_LIMIT, so an empty, non-numeric
+ * or out-of-range value falls back rather than failing every call. */
+export const DEFAULT_FIND_LIMIT = findLimitFromEnv();
+
+function findLimitFromEnv(): number {
+  const n = Number(process.env.INFINO_MCP_CODE_FIND_LIMIT);
+  return Number.isInteger(n) && n > 0 && n <= MAX_FIND_LIMIT ? n : MAX_FIND_LIMIT;
 }
 
 /** Chunks embedded per model call. */
