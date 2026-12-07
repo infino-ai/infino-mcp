@@ -137,6 +137,23 @@ test("a code database set with the switch off says the switch, not the root", as
   }
 });
 
+test("a code database with no Infino Cloud account to hold it leaves the server up and the code local", async () => {
+  const env = { INFINO_MCP_CODE_ROOT: repo, INFINO_MCP_CODE_DATABASE: "my-repo" };
+  const { stderr } = await startCaptured(env);
+  assert.match(stderr, /INFINO_MCP_CODE_DATABASE=my-repo names .*\. The code index stays on this machine\./);
+  assert.match(stderr, /ready on stdio/);
+
+  const c = await start(env);
+  try {
+    const names = (await c.listTools()).tools.map((t) => t.name);
+    for (const tool of [...CODE_TOOLS, "infino_semantic_search"])
+      assert.ok(names.includes(tool), `${tool} is listed`);
+    assert.ok(!names.includes("infino_code_search"), "search by meaning needs the database");
+  } finally {
+    await c.close();
+  }
+});
+
 test("a code database set with no code root still names the root", async () => {
   for (const root of ["", "${CLAUDE_PROJECT_DIR}"]) {
     const { stderr } = await startCaptured({

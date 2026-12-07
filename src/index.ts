@@ -366,15 +366,13 @@ const codeRoot = codeRootFromEnv();
 const codeDatabase = codeDatabaseFromEnv();
 // The Infino Cloud database its index is also written to, when the host
 // named one (INFINO_MCP_CODE_DATABASE): only then does code leave the
-// machine. A database named with no account to hold it stops the server,
-// as a guard setting with a value it does not know does.
+// machine. A database named with no account to hold it is said and left
+// out: the code stays on this machine, which is the safe side of the
+// setting, and every other tool is still served.
 let codeCloud: ReturnType<typeof hostedDbFor> | undefined;
 if (codeRoot) {
   const missing = configureHostedFromEnv();
-  if (missing) {
-    console.error(`${missing}. The server did not start.`);
-    process.exit(1);
-  }
+  if (missing) console.error(`${missing}. The code index stays on this machine.`);
   const target = hostedTarget();
   if (target) codeCloud = hostedDbFor(target);
 } else if (codeDatabase) {
