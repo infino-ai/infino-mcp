@@ -49,3 +49,20 @@ describe("DEFAULT_CAPS", () => {
     });
   });
 });
+
+describe("EMBED_MAX_CHARS", () => {
+  const ENV = "INFINO_MCP_CODE_EMBED_MAX_CHARS";
+  const embedMaxChars = async (value: string): Promise<number> => {
+    vi.resetModules();
+    vi.stubEnv(ENV, value);
+    return (await import("../../src/code/config.js")).EMBED_MAX_CHARS;
+  };
+
+  it("keeps the default when the environment variable is empty", async () => {
+    expect(await embedMaxChars("")).toBe(8000);
+  });
+
+  it("uses a non-empty environment value", async () => {
+    expect(await embedMaxChars("1234")).toBe(1234);
+  });
+});
