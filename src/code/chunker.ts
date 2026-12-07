@@ -737,6 +737,23 @@ function partOf(name: string, def: DefSite): string {
   return `${name} (${def.row + 1}-${(def.endRow ?? def.row) + 1}, part)`;
 }
 
+/** First index whose def starts on or after `startLine`. Every def builder
+ * yields rows in order (`logDefs` and `markdownDefs` push as they walk,
+ * `syntacticDefs` sorts), so this bounds a chunk's lookups to its own defs
+ * instead of scanning the whole file for every chunk: a one-record-per-line
+ * log is 100,000 defs and ~1,700 chunks, and the old filter ran all 100,000
+ * predicates in every one of them. */
+function firstDefAtOrAfter(defs: DefSite[], startLine: number): number {
+  let lo = 0;
+  let hi = defs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (defs[mid].row + 1 < startLine) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** The primary symbol/kind/scope for a chunk.
  *
  * A chunk where definitions START is named by them, as before. A chunk that is
@@ -753,7 +770,10 @@ function partOf(name: string, def: DefSite): string {
  * marked as a part and carrying that definition's true span — which is also
  * exactly what a reassembly query needs in order to ask for the rest. */
 function spanMeta(defs: DefSite[], startLine: number, endLine: number): Partial<Chunk> | undefined {
-  const inSpan = defs.filter((d) => d.row + 1 >= startLine && d.row + 1 <= endLine);
+  const first = firstDefAtOrAfter(defs, startLine);
+  let end = first;
+  while (end < defs.length && defs[end].row + 1 <= endLine) end++;
+  const inSpan = defs.slice(first, end);
   if (inSpan.length > 0) {
     const names = [
       ...new Set(
@@ -770,11 +790,17 @@ function spanMeta(defs: DefSite[], startLine: number, endLine: number): Partial<
   }
   // Nothing starts here: the innermost definition that spans the chunk. Sorted
   // by start row so the last match is the innermost — an `impl` encloses the
-  // `fn` that encloses the window, and the `fn` is what a citation needs.
-  const enclosing = defs
-    .filter((d) => d.endRow != null && d.row + 1 < startLine && d.endRow + 1 >= endLine && d.name)
-    .sort((a, b) => a.row - b.row)
-    .at(-1);
+  // `fn` that encloses the window, and the `fn` is what a citation needs. Every
+  // index below `first` starts before the chunk, so walking back from there and
+  // taking the first match is the last match in row order.
+  let enclosing: DefSite | undefined;
+  for (let i = first - 1; i >= 0; i--) {
+    const d = defs[i];
+    if (d.endRow != null && d.endRow + 1 >= endLine && d.name) {
+      enclosing = d;
+      break;
+    }
+  }
   if (!enclosing) return undefined;
   return {
     symbol: partOf(enclosing.name, enclosing).slice(0, SYMBOL_CHARS),
