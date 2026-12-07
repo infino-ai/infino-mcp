@@ -739,10 +739,11 @@ function partOf(name: string, def: DefSite): string {
 
 /** First index whose def starts on or after `startLine`. Every def builder
  * yields rows in order (`logDefs` and `markdownDefs` push as they walk,
- * `syntacticDefs` sorts), so this bounds a chunk's lookups to its own defs
- * instead of scanning the whole file for every chunk: a one-record-per-line
- * log is 100,000 defs and ~1,700 chunks, and the old filter ran all 100,000
- * predicates in every one of them. */
+ * `syntacticDefs` sorts), so the forward walk below starts at the chunk's own
+ * first def instead of filtering the whole file for every chunk: a
+ * one-record-per-line log is 100,000 defs and ~1,700 chunks, and the old
+ * filter ran all 100,000 predicates in every one of them. This bounds only
+ * the forward walk; the enclosing fallback can still walk earlier defs. */
 function firstDefAtOrAfter(defs: DefSite[], startLine: number): number {
   let lo = 0;
   let hi = defs.length;
@@ -769,7 +770,12 @@ function firstDefAtOrAfter(defs: DefSite[], startLine: number): number {
  * So a continuation is named by the innermost definition that encloses it,
  * marked as a part and carrying that definition's true span — which is also
  * exactly what a reassembly query needs in order to ask for the rest. */
-function spanMeta(defs: DefSite[], startLine: number, endLine: number): Partial<Chunk> | undefined {
+function spanMeta(
+  defs: DefSite[],
+  startLine: number,
+  endLine: number,
+  hasEnclosing: boolean,
+): Partial<Chunk> | undefined {
   const first = firstDefAtOrAfter(defs, startLine);
   let end = first;
   while (end < defs.length && defs[end].row + 1 <= endLine) end++;
@@ -794,11 +800,13 @@ function spanMeta(defs: DefSite[], startLine: number, endLine: number): Partial<
   // index below `first` starts before the chunk, so walking back from there and
   // taking the first match is the last match in row order.
   let enclosing: DefSite | undefined;
-  for (let i = first - 1; i >= 0; i--) {
-    const d = defs[i];
-    if (d.endRow != null && d.endRow + 1 >= endLine && d.name) {
-      enclosing = d;
-      break;
+  if (hasEnclosing) {
+    for (let i = first - 1; i >= 0; i--) {
+      const d = defs[i];
+      if (d.endRow != null && d.endRow + 1 >= endLine && d.name) {
+        enclosing = d;
+        break;
+      }
     }
   }
   if (!enclosing) return undefined;
@@ -886,11 +894,17 @@ export async function chunkFile(path: string, content: string): Promise<Chunk[]>
         : fixedWindows(lines, 1);
   }
 
+  // A chunk where no def starts can be named only by a def with an extent.
+  // Logs and markdown have none, so that fact is established once per file
+  // rather than rediscovered by a backward walk through every earlier def in
+  // every continuation chunk.
+  const hasEnclosing = defs?.some((d) => d.endRow != null) ?? false;
+
   const chunks: Chunk[] = [];
   for (const [startLine, endLine] of spans) {
     const text = lines.slice(startLine - 1, endLine).join("\n");
     if (!text.trim()) continue;
-    const meta = defs ? spanMeta(defs, startLine, endLine) : undefined;
+    const meta = defs ? spanMeta(defs, startLine, endLine, hasEnclosing) : undefined;
     chunks.push({ path, startLine, endLine, lang, content: text, ...meta });
   }
   return chunks;
