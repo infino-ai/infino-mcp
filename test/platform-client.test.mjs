@@ -447,7 +447,9 @@ test("a 429's Retry-After is not waited out past the deadline, which is named as
 
 test("the cold-start retries end at the deadline", async () => {
   const t0 = Date.now();
-  const { db, calls } = client(stillStarting(10_000), { coldStartSecs: 120, deadlineMs: t0 + 50 });
+  // 300 ms, not less: on a slow runner the first attempt alone has taken more
+  // than 50 ms, which left no room for the retry this test counts.
+  const { db, calls } = client(stillStarting(10_000), { coldStartSecs: 120, deadlineMs: t0 + 300 });
   const err = await rejection(db.querySql("SELECT 1"));
   has(err, { pastDeadline: true });
   assert.ok(calls.length > 1);
