@@ -6,7 +6,9 @@
 // know is refused rather than taken for a server start.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -42,4 +44,35 @@ test("an unknown command is refused with exit 2", () => {
   const { status, stderr } = run(["serve-please"], "");
   assert.equal(status, 2);
   assert.match(stderr, /unknown command "serve-please"/);
+});
+
+// The path every `npx -y @infino-ai/mcp-server` client takes: no subcommand,
+// the CLI imports the server, which announces itself on stderr and serves on
+// stdio until the client goes away.
+test("no command starts the MCP server on stdio", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
+  const child = spawn(process.execPath, [CLI], {
+    env: { ...process.env, INFINO_MCP_URI: dir },
+    stdio: ["pipe", "ignore", "pipe"],
+  });
+  let stderr = "";
+  try {
+    await new Promise((resolve) => {
+      // A server that starts but never announces itself would otherwise hang
+      // the run; the kill turns that into a failed assertion below.
+      const timer = setTimeout(() => child.kill(), 15_000);
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+        if (/ready on stdio/.test(stderr)) child.kill();
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    assert.match(stderr, /ready on stdio/);
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
