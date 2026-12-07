@@ -12,24 +12,40 @@ import { existsSync } from "node:fs";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { connect } from "@infino-ai/infino";
-import { builtByEarlierVersion } from "../code/analyzer.js";
+import { analyzerOf, builtByEarlierVersion } from "../code/analyzer.js";
 import {
   autoIndexEnabled,
   autoSyncEnabled,
   DEFAULT_CAPS,
   DEFAULT_FIND_LIMIT,
+  DEFAULT_SEARCH_K,
+  embedProvider,
   includeFromEnv,
   MAX_FIND_LIMIT,
+  platformReadOnly,
   respectGitignoreFromEnv,
   syncIntervalMs,
   TABLE,
 } from "../code/config.js";
-import { localDb, type IndexHandle } from "../code/context.js";
+import {
+  localDb,
+  newHostedMemo,
+  platformLabel,
+  platformTableReady,
+  type IndexHandle,
+} from "../code/context.js";
 import { ensureIndexed, type EnsureResult } from "../code/ensure.js";
 import { renderFind } from "../code/find-text.js";
+import type { HostedDb } from "../code/hosted.js";
 import { otherHolder, tryLockIndex, type IndexLock, type LockAttempt } from "../code/index-lock.js";
-import { indexRepoStaged, syncRepo, type IndexStats, type StagedIndexRun } from "../code/indexer.js";
-import { readManifest } from "../code/manifest.js";
+import {
+  indexRepoStaged,
+  syncRepo,
+  type IndexOptions,
+  type IndexStats,
+  type StagedIndexRun,
+} from "../code/indexer.js";
+import { readManifest, readPlatformManifest } from "../code/manifest.js";
 import { RepoRegistry, type RepoCtx } from "../code/repos.js";
 import {
   AUTO_CHUNK_CONTEXT,
@@ -38,6 +54,7 @@ import {
   guardSql,
   MAX_FIND_CONTEXT,
   MAX_FIND_PAGES,
+  normalizeQueryPlaceholders,
   numberRowLines,
   partialIndex,
   READ_LINES_CAP,
@@ -46,6 +63,8 @@ import {
   readNextCalls,
   readRanges,
   runSql,
+  runSqlRows,
+  searchHosted,
   withoutComments,
 } from "../code/searcher.js";
 import { budgetSqlRows, rankRows, sqlBudgetHint } from "../platform/facts.js";
@@ -56,6 +75,7 @@ import { lineOrLines } from "./platform.js";
 const FIND = "infino_code_find";
 const READ = "infino_code_read";
 const SQL = "infino_code_sql";
+const SEARCH = "infino_code_search";
 
 // The index is on this machine and a call changes no file of the repository:
 // what it may write is the index itself, which the tools keep current.
@@ -222,8 +242,6 @@ const SQL_DESCRIPTION =
   `complete - a count a reader can check: SELECT count(*) FROM token_match('${TABLE}','content','<the words>','and'). ` +
   "Its unit is the word: in_bulk is the two words in and bulk. An identifier, an error text, an exact phrase " +
   `is ${FIND}'s, never token_match's. ` +
-  "This index ranks by keyword alone: hybrid_search and vector_search, and the {{name}} placeholders they " +
-  "take, are refused. " +
   "A total over a search relation is over its top k rows - the lines that ranked for the topic - and never a " +
   "file's length or the repository's count. A question with no topic in it - a file's length, the largest " +
   `files, a count over everything - comes from ${TABLE} with no search function: SELECT path, MAX(end_line) ` +
@@ -234,12 +252,41 @@ const SQL_DESCRIPTION =
   `ORDER BY start_line; whole files go through ${READ}, several in one call. Rows overlap by a few lines, so a ` +
   "per-line count runs a little high. Several statements at once: pass queries.";
 
-/** The paragraph of the server's instructions that routes code questions. */
-export const CODE_INSTRUCTIONS =
+/** What the SQL tool says of ranking by meaning: refused on the index of this
+ * machine alone, and the way to rank where the index is also on Infino Cloud. */
+const SQL_KEYWORD_ONLY =
+  " This index ranks by keyword alone: hybrid_search and vector_search, and the {{name}} placeholders they " +
+  "take, are refused.";
+
+const SQL_WITH_CLOUD =
+  ` For the code about a concept, rank with hybrid_search('${TABLE}','content','terms','embedding', {{q}}, k), ` +
+  "which fuses exact terms with meaning and so reaches the code whether or not the question's words are the " +
+  "code's: SELECT path, SUM(end_line - start_line + 1) AS ranked_lines FROM " +
+  `hybrid_search('${TABLE}','content','merge small files','embedding', {{q}}, 300) WHERE lang = 'rs' GROUP BY ` +
+  'path ORDER BY ranked_lines DESC LIMIT 15, with embed {"q":"how small files are merged into larger ones"}. ' +
+  `vector_search('${TABLE}','embedding', {{q}}, k) is meaning alone. The {{name}} placeholders are filled from ` +
+  "the embed map by the service. A statement with one runs on the copy of the index in Infino Cloud, for the " +
+  "repository the server was started for; any other runs on this machine.";
+
+const SEARCH_DESCRIPTION =
+  "Ranked code search fusing exact keyword matching with meaning, so it works whether or not you know the " +
+  "words. Use it for 'how does X work', 'where is Y handled', code by meaning, context before a change, " +
+  "similar implementations. Each hit carries path, line range and the block's content, each line under its " +
+  "number in the file: answer from the hits, and cite from those numbers, not the hit's whole range. Set " +
+  "lines to get each hit as only the lines carrying your query's words, with two lines of context, for logs " +
+  `and other long records. For every occurrence of an exact string use ${FIND}; for counts and rankings ` +
+  `${SQL}; for the whole files the hits name ${READ}. Several searches at once: pass queries. It runs on the ` +
+  "copy of the index in Infino Cloud, for the repository the server was started for.";
+
+/** The paragraph of the server's instructions that routes code questions;
+ * `cloud` when the index is also on Infino Cloud and the search tool is offered. */
+export const codeInstructions = (cloud: boolean): string =>
   "The code of the repository this server was started for is indexed on this machine: every file's lines are " +
   "in the index, so begin a code question with these tools, not with ls, cat, Grep or Read.\n" +
   `- ${FIND} - every line containing an exact string, where you would grep.\n` +
-  `- ${SQL} - counts, rankings and aggregates across the repository, and the code about a topic through bm25_search.\n` +
+  (cloud ? `- ${SEARCH} - how does X work, where is Y handled, code by meaning.\n` : "") +
+  `- ${SQL} - counts, rankings and aggregates across the repository` +
+  (cloud ? ".\n" : ", and the code about a topic through bm25_search.\n") +
   `- ${READ} - the numbered lines of the files the index named, several paths in one call.\n` +
   "Independent calls go in one reply: several finds or statements as one call with queries, and every file " +
   "in one read. Cite a place as path:line from the numbers a result shows. A 'partial' marker means files " +
@@ -250,7 +297,7 @@ type ToolResult = Ok | ReturnType<typeof fail>;
 
 /** The code tools, over the repository at `defaultRoot` and any other a call
  * names with `path`. */
-export function registerCodeTools(server: McpServer, defaultRoot: string): void {
+export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?: HostedDb): void {
   const registry = new RepoRegistry(defaultRoot, { connect: (dir) => connect(dir) });
   const autoIndex = autoIndexEnabled();
   const autoSync = autoSyncEnabled();
@@ -335,24 +382,45 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
     return p;
   };
 
-  const targets = (ctx: RepoCtx) => ({
-    root: ctx.root,
-    db: localDb(ctx),
-    indexDirPath: ctx.dir,
-    caps: DEFAULT_CAPS,
-    embedder: null,
-    // The same walk `infino-mcp index` takes, or a sync here reads the files
-    // that command admitted as deleted.
-    respectGitignore: respectGitignoreFromEnv(),
-    include: includeFromEnv(),
-  });
+  /** The Infino Cloud database a repository's index is also written to: the
+   * configured one for the repository the server was started for, none for
+   * one a call names with `path`, since the database holds one chunks table. */
+  const cloudOf = (ctx: RepoCtx): HostedDb | undefined => (ctx.root === defaultRoot ? cloud : undefined);
+  const cloudMemo = newHostedMemo();
 
-  /** Hold the lock until the rest of a build is done, on `ctx.completion`, so
-   * no sync starts under it. Nothing on this chain may reject: an unhandled
-   * rejection would stop the server. */
+  /** What a build or sync of a repository writes: the local index always,
+   * and the Cloud table with it unless this checkout leaves that to another. */
+  const targets = (ctx: RepoCtx): IndexOptions => {
+    const hosted = platformReadOnly() ? undefined : cloudOf(ctx);
+    return {
+      root: ctx.root,
+      db: localDb(ctx),
+      indexDirPath: ctx.dir,
+      caps: DEFAULT_CAPS,
+      embedder: null,
+      // The same walk `infino-mcp index` takes, or a sync here reads the files
+      // that command admitted as deleted.
+      respectGitignore: respectGitignoreFromEnv(),
+      include: includeFromEnv(),
+      ...(hosted ? { hosted, embedProvider: embedProvider(), registerDatabase: true } : {}),
+    };
+  };
+
+  /** Hold the lock until the rest of a build is done (the Cloud table's
+   * load, when there is one), on `ctx.completion`, so no sync starts under
+   * it. Nothing on this chain may reject: an unhandled rejection would stop
+   * the server. A failed load is logged, and the next sync asks for the
+   * build that retries it. */
   const finishInBackground = (ctx: RepoCtx, run: StagedIndexRun, lock: IndexLock) => {
     lock.retain();
     const held: Promise<unknown> = run.completion
+      .then((stats) => {
+        if (stats.hostedError) {
+          console.error(
+            `loading the code index of ${ctx.root} into Infino Cloud failed: ${stats.hostedError}`,
+          );
+        }
+      })
       .catch(() => undefined)
       .finally(() => {
         if (ctx.completion === held) ctx.completion = null;
@@ -408,17 +476,26 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
       : fail(`no index for ${ctx.root} yet - run \`infino-mcp index ${ctx.root}\` once.`);
   };
 
+  /** The repository a call names, or the failure to hand back: a path that is
+   * not a directory. */
+  const ctxFor = (path: string | undefined): { ctx: RepoCtx } | { failed: ToolResult } => {
+    try {
+      return { ctx: registry.get(path) };
+    } catch (err) {
+      return { failed: fail((err as Error).message) };
+    }
+  };
+
   /** The index a call runs over, built on this call when there is none, with
    * a background sync started when it was already there. */
   const indexFor = async (
     path: string | undefined,
-  ): Promise<{ handle: IndexHandle; built?: ReturnType<typeof builtNote> } | { failed: ToolResult }> => {
-    let ctx: RepoCtx;
-    try {
-      ctx = registry.get(path);
-    } catch (err) {
-      return { failed: fail((err as Error).message) };
-    }
+  ): Promise<
+    { ctx: RepoCtx; handle: IndexHandle; built?: ReturnType<typeof builtNote> } | { failed: ToolResult }
+  > => {
+    const resolved = ctxFor(path);
+    if ("failed" in resolved) return resolved;
+    const { ctx } = resolved;
     const before = existsSync(ctx.dir) ? readManifest(ctx.dir) : null;
     let ensured: EnsureResult;
     try {
@@ -430,10 +507,55 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
     const { handle, autoIndexed } = ensured;
     if (!autoIndexed) {
       maybeAutoSync(ctx); // a fresh build is already current
-      return { handle };
+      return { ctx, handle };
     }
     if (before && builtByEarlierVersion(before)) replaced.add(autoIndexed);
-    return { handle, built: builtNote(autoIndexed) };
+    return { ctx, handle, built: builtNote(autoIndexed) };
+  };
+
+  /** Why a call that runs on the Cloud copy cannot: the repository is not the
+   * one the server was started for, or no Cloud database is configured. */
+  const cloudUnavailable = (tool: string, ctx: RepoCtx): ToolResult =>
+    fail(
+      cloud
+        ? `${tool}: only the repository the server was started for is also on Infino Cloud; over ${ctx.root}, ` +
+            `rank by keyword with ${SQL} and bm25_search`
+        : `${tool}: this statement embeds a query (hybrid_search or vector_search), and the code index on ` +
+            "this machine has no vectors. Rank by keyword with bm25_search, or count with token_match. " +
+            "Setting INFINO_MCP_CODE_DATABASE also writes the index to Infino Cloud, which ranks by meaning.",
+    );
+
+  /** The same refusal before a call builds anything: null when the Cloud copy
+   * serves the repository the call names. */
+  const cloudRefusalBeforeBuild = (tool: string, path: string | undefined): ToolResult | null => {
+    const resolved = ctxFor(path);
+    if ("failed" in resolved) return resolved.failed;
+    return cloudOf(resolved.ctx) ? null : cloudUnavailable(tool, resolved.ctx);
+  };
+
+  /** The Cloud copy of a repository's index, for a call that runs there, or
+   * why there is none to ask: the repository is not the one the server was
+   * started for, or its table is not loaded yet. */
+  const cloudFor = async (tool: string, ctx: RepoCtx): Promise<{ db: HostedDb } | { failed: ToolResult }> => {
+    const db = cloudOf(ctx);
+    if (!db) return { failed: cloudUnavailable(tool, ctx) };
+    try {
+      if (await platformTableReady(db, cloudMemo)) return { db };
+    } catch (err) {
+      return { failed: fail(`${tool} failed: ${(err as Error).message}`) };
+    }
+    const label = platformLabel(db);
+    return {
+      failed: fail(
+        ctx.mutation || ctx.completion
+          ? `${tool}: the ${TABLE} table at ${label} is being loaded by the index build in progress - retry when it finishes`
+          : platformReadOnly()
+            ? `${tool}: no ${TABLE} table at ${label} yet, and this server leaves it to whatever keeps that ` +
+              "database current (INFINO_MCP_CODE_CLOUD_READ_ONLY); check that INFINO_MCP_CODE_DATABASE names it"
+            : `${tool}: no ${TABLE} table at ${label} yet - the background sync loads it; retry shortly, or run ` +
+              `\`infino-mcp index ${ctx.root}\``,
+      ),
+    };
   };
 
   const took = (t0: number) => Math.round((performance.now() - t0) * 1000) / 1000;
@@ -630,7 +752,7 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
     {
       title: "SQL over the code index (counts, rankings, aggregates)",
       annotations: READ_ONLY,
-      description: SQL_DESCRIPTION,
+      description: SQL_DESCRIPTION + (cloud ? SQL_WITH_CLOUD : SQL_KEYWORD_ONLY),
       inputSchema: {
         query: z.string().optional().describe("A single read-only SELECT or WITH statement."),
         queries: z
@@ -641,11 +763,24 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
             "Several statements in one call, run at the same time; the results come back in the same order, " +
               "each under its statement. Use it in place of one call per statement.",
           ),
+        ...(cloud
+          ? {
+              embed: z
+                .record(z.string(), z.string())
+                .optional()
+                .describe(
+                  'Map of placeholder name to query text, embedded by the service: {"q":"vector indexing"} fills {{q}}.',
+                ),
+            }
+          : {}),
         path: z.string().optional().describe(`${PATH_ARG}.`),
       },
     },
-    (args) =>
-      batched(SQL, args, async ({ query, path }) => {
+    (args: { query?: string; queries?: string[]; path?: string; embed?: Record<string, string> }) =>
+      batched(SQL, args, async ({ query: written, path, embed }) => {
+        // Where the index is also on Infino Cloud, a placeholder may be
+        // written in more than one form; the service takes one.
+        const query = cloud ? normalizeQueryPlaceholders(written) : written;
         const code = withoutComments(query);
         try {
           guardSql(query);
@@ -654,30 +789,93 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
         }
         const topK = topKAggregateRefusal(SQL, code);
         if (topK) return fail(topK);
-        if (embedsAQuery(query)) {
-          return fail(
-            `${SQL}: this statement embeds a query (hybrid_search or vector_search), and the code index on ` +
-              "this machine has no vectors. Rank by keyword with bm25_search, or count with token_match.",
-          );
+        const embeds = embedsAQuery(query);
+        // A statement that embeds a query runs on the Cloud copy, which serves
+        // only the repository the server was started for: refuse any other
+        // before building its index.
+        if (embeds) {
+          const refusal = cloudRefusalBeforeBuild(SQL, path);
+          if (refusal) return refusal;
         }
         const index = await indexFor(path);
         if ("failed" in index) return index.failed;
-        try {
-          const t0 = performance.now();
-          const raw = await runSql(index.handle, null, query);
-          const rows = rankRows(raw.map(numberRowLines), code);
-          const partial = partialIndex(index.handle.manifest);
-          const held = budgetSqlRows(rows, (row) => toText(row).length);
-          const hint = sqlBudgetHint(rows.length, held.budget);
+        const partial = partialIndex(index.handle.manifest);
+        const result = (rows: Array<Record<string, unknown>>, t0: number, onCloud: boolean) => {
+          const ranked = rankRows(rows.map(numberRowLines), code);
+          const held = budgetSqlRows(ranked, (row) => toText(row).length);
+          const hint = sqlBudgetHint(ranked.length, held.budget);
           return ok({
             rows: held.rows,
             ...(hint ? { hint } : {}),
+            ...(onCloud ? { index: "cloud" } : {}),
             ...(partial ? { partial } : {}),
             ...(index.built ? { auto_indexed: index.built } : {}),
             took_ms: took(t0),
           });
+        };
+        try {
+          // A statement that embeds a query runs where the vectors are.
+          if (embeds) {
+            const there = await cloudFor(SQL, index.ctx);
+            if ("failed" in there) return there.failed;
+            const t0 = performance.now();
+            return result((await runSqlRows(there.db, query, embed)).rows, t0, true);
+          }
+          const t0 = performance.now();
+          return result(await runSql(index.handle, null, query), t0, false);
         } catch (err) {
           return fail(`${SQL} failed: ${(err as Error).message}`);
+        }
+      }),
+  );
+
+  // Ranking by meaning needs the vectors, which only the Cloud copy has.
+  if (!cloud) return;
+  server.registerTool(
+    SEARCH,
+    {
+      title: "Search the code by keyword and meaning (ranked)",
+      annotations: { ...READ_ONLY, openWorldHint: true },
+      description: SEARCH_DESCRIPTION,
+      inputSchema: {
+        query: z.string().optional().describe("What you're looking for - terms, a phrase, or a description."),
+        queries: queriesArg(
+          "Several queries in one call, run at the same time; the results come back in the same order, each " +
+            "under its query. Use it in place of one call per query.",
+        ),
+        k: z.number().int().positive().max(50).default(DEFAULT_SEARCH_K).describe("Maximum hits."),
+        lines: z
+          .boolean()
+          .optional()
+          .describe(
+            "Return each hit as only the lines of its block that carry one of the query's words, with two lines " +
+              "of context. A hit reporting matchedLines 0 ranked on meaning alone and comes back whole.",
+          ),
+        path: z.string().optional().describe(`${PATH_ARG}, which this tool does not reach.`),
+      },
+    },
+    (args) =>
+      batched(SEARCH, args, async ({ query, k, lines, path }) => {
+        // The Cloud copy serves only the repository the server was started
+        // for: refuse any other before building its index.
+        const refusal = cloudRefusalBeforeBuild(SEARCH, path);
+        if (refusal) return refusal;
+        const index = await indexFor(path);
+        if ("failed" in index) return index.failed;
+        const there = await cloudFor(SEARCH, index.ctx);
+        if ("failed" in there) return there.failed;
+        try {
+          const t0 = performance.now();
+          const analyzer = analyzerOf(readPlatformManifest(index.ctx.dir) ?? { origin: "hosted" });
+          const found = await searchHosted(there.db, query, k, { lines, analyzer });
+          return ok({
+            ...found,
+            index: "cloud",
+            ...(index.built ? { auto_indexed: index.built } : {}),
+            took_ms: took(t0),
+          });
+        } catch (err) {
+          return fail(`${SEARCH} failed: ${(err as Error).message}`);
         }
       }),
   );

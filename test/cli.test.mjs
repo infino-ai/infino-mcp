@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -59,6 +59,40 @@ test("index builds a repository's index, a second run syncs it, and status repor
     assert.equal(JSON.parse(status.stdout).files, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("index of a repository the Cloud database was not named for stays on this machine", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "infino-mcp-cli-"));
+  try {
+    const [named, other] = [join(tmp, "named"), join(tmp, "other")];
+    for (const dir of [named, other]) {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+    }
+    // An address nothing answers on: a build that reached for it would fail.
+    const env = {
+      ...process.env,
+      INFINO_MCP_CODE_ROOT: named,
+      INFINO_MCP_CODE_DATABASE: "named-repo",
+      INFINO_MCP_URI: "http://127.0.0.1:9/main",
+      INFINO_API_KEY: "k",
+    };
+    const there = spawnSync(process.execPath, [CLI, "index", other, "--json"], { encoding: "utf8", env });
+    assert.equal(there.status, 0, there.stderr);
+    const built = JSON.parse(there.stdout);
+    assert.equal(built.files, 1);
+    assert.equal(built.hostedError, undefined);
+    assert.match(
+      there.stderr,
+      /INFINO_MCP_CODE_DATABASE holds the index of .*named: .*other is indexed on this machine only/,
+    );
+
+    // The named repository's own build does reach for the database.
+    const here = spawnSync(process.execPath, [CLI, "index", "--json"], { encoding: "utf8", env });
+    assert.match(JSON.parse(here.stdout).hostedError, /request failed/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 

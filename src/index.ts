@@ -59,8 +59,9 @@ import { DataPlane } from "./platform/data.js";
 import { TextColumnError } from "./platform/table-shape.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
-import { CODE_INSTRUCTIONS, registerCodeTools } from "./tools/code.js";
-import { resolveRoot } from "./code/config.js";
+import { codeInstructions, registerCodeTools } from "./tools/code.js";
+import { configureHostedFromEnv, hostedTarget, resolveRoot } from "./code/config.js";
+import { hostedDbFor } from "./code/context.js";
 import {
   agentErrFor,
   heldTable,
@@ -362,6 +363,22 @@ if (askTool && !ask) console.error("INFINO_MCP_ASK is ignored in the table scope
 
 // The repository whose code the code tools answer over, when the host named one.
 const codeRoot = process.env.INFINO_MCP_CODE_ROOT?.trim();
+// The Infino Cloud database its index is also written to, when the host
+// named one (INFINO_MCP_CODE_DATABASE): only then does code leave the
+// machine. A database named with no account to hold it stops the server,
+// as a guard setting with a value it does not know does.
+let codeCloud: ReturnType<typeof hostedDbFor> | undefined;
+if (codeRoot) {
+  const missing = configureHostedFromEnv();
+  if (missing) {
+    console.error(`${missing}. The server did not start.`);
+    process.exit(1);
+  }
+  const target = hostedTarget();
+  if (target) codeCloud = hostedDbFor(target);
+} else if (process.env.INFINO_MCP_CODE_DATABASE?.trim()) {
+  console.error("INFINO_MCP_CODE_DATABASE is ignored: INFINO_MCP_CODE_ROOT names no repository.");
+}
 
 const server = new McpServer(
   { name: "infino", version },
@@ -393,7 +410,7 @@ const server = new McpServer(
           "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
           "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
           "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n") +
-      (codeRoot ? CODE_INSTRUCTIONS + "\n\n" : "") +
+      (codeRoot ? codeInstructions(codeCloud !== undefined) + "\n\n" : "") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly
         ? "This server is read-only: it offers no tool that creates, changes, loads or deletes data, and " +
@@ -447,7 +464,7 @@ registerPlatformTools(server, ctx);
 // The code tools, over the index of a repository on this machine, when the
 // host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of
 // the connected catalog.
-if (codeRoot) registerCodeTools(server, resolveRoot(codeRoot));
+if (codeRoot) registerCodeTools(server, resolveRoot(codeRoot), codeCloud);
 
 // --- transport -------------------------------------------------------------
 // stdio for desktop/CLI clients (Claude Desktop/Code, Cursor). Logs go to

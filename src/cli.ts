@@ -55,6 +55,20 @@ if (command === undefined) {
         json: { type: "boolean" },
       },
     });
+    // The index is also written to Infino Cloud when the environment names
+    // the database for it, as the server's is: for the repository the
+    // database was named for (INFINO_MCP_CODE_ROOT, else this directory) and
+    // no other, since the database holds one chunks table and a second
+    // repository would replace the first's.
+    const { configureHostedFromEnv, resolveRoot } = await import("./code/config.js");
+    if (resolveRoot(positionals[0]) === resolveRoot()) {
+      const missing = configureHostedFromEnv();
+      if (missing) throw new Error(missing);
+    } else if (process.env.INFINO_MCP_CODE_DATABASE?.trim()) {
+      console.error(
+        `INFINO_MCP_CODE_DATABASE holds the index of ${resolveRoot()}: ${resolveRoot(positionals[0])} is indexed on this machine only.`,
+      );
+    }
     const { indexCmd } = await import("./code/index-cmd.js");
     await indexCmd(positionals[0], {
       full: values.full,
