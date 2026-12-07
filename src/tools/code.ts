@@ -18,7 +18,9 @@ import {
   autoSyncEnabled,
   DEFAULT_CAPS,
   DEFAULT_FIND_LIMIT,
+  includeFromEnv,
   MAX_FIND_LIMIT,
+  respectGitignoreFromEnv,
   syncIntervalMs,
   TABLE,
 } from "../code/config.js";
@@ -339,6 +341,10 @@ export function registerCodeTools(server: McpServer, defaultRoot: string): void 
     indexDirPath: ctx.dir,
     caps: DEFAULT_CAPS,
     embedder: null,
+    // The same walk `infino-mcp index` takes, or a sync here reads the files
+    // that command admitted as deleted.
+    respectGitignore: respectGitignoreFromEnv(),
+    include: includeFromEnv(),
   });
 
   /** Hold the lock until the rest of a build is done, on `ctx.completion`, so

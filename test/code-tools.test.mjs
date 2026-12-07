@@ -160,6 +160,33 @@ test("path names another repository, with its own index; a path that is not a di
   assert.match(missing.text, /path does not exist/);
 });
 
+test("the server walks gitignored files when the environment says to, as `infino-mcp index` does", async () => {
+  const ignoring = join(tmp, "ignoring");
+  mkdirSync(join(ignoring, "gen"), { recursive: true });
+  writeFileSync(join(ignoring, ".gitignore"), "gen/\nbuilt/\n");
+  writeFileSync(join(ignoring, "gen", "made.ts"), "export const bilby = 1;\n");
+  mkdirSync(join(ignoring, "built"));
+  writeFileSync(join(ignoring, "built", "out.ts"), "export const bilby = 2;\n");
+  const find = async (env) => {
+    rmSync(join(ignoring, ".infino"), { recursive: true, force: true });
+    const c = await start({ INFINO_MCP_CODE_ROOT: ignoring, ...env });
+    try {
+      const result = await c.callTool({
+        name: "infino_code_find",
+        arguments: { query: "bilby", chunks: false },
+      });
+      return result.content[0].text;
+    } finally {
+      await c.close();
+    }
+  };
+  assert.match(await find({}), /^0 matching lines/);
+  assert.match(await find({ INFINO_MCP_CODE_NO_IGNORE: "1" }), /^2 matching lines in 2 files/);
+  const included = await find({ INFINO_MCP_CODE_INCLUDE: "gen/" });
+  assert.match(included, /^1 matching line in 1 file/);
+  assert.match(included, /gen\/made\.ts:1:/);
+});
+
 test("with auto-index off, a repository with no index says how to build one", async () => {
   const bare = join(tmp, "bare");
   mkdirSync(bare);

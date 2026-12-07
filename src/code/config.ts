@@ -109,6 +109,23 @@ export function autoIndexEnabled(): boolean {
   return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_INDEX ?? "").toLowerCase());
 }
 
+/** Whether the walk honours `.gitignore`: not when INFINO_MCP_CODE_NO_IGNORE
+ * is set (to anything). The command and the server both read it here, so a
+ * tree indexed with its ignored files is not diffed away by the server's
+ * next sync. */
+export function respectGitignoreFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !env.INFINO_MCP_CODE_NO_IGNORE;
+}
+
+/** Patterns that re-admit gitignored paths (INFINO_MCP_CODE_INCLUDE, a
+ * comma-separated list), read by the command and the server alike. */
+export function includeFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.INFINO_MCP_CODE_INCLUDE ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p !== "");
+}
+
 /** Whether a query also brings the index up to date with the files, in the
  * background (INFINO_MCP_CODE_AUTO_SYNC, default on). */
 export function autoSyncEnabled(): boolean {
