@@ -78,6 +78,23 @@ test("the code tools are offered with a code root, and not without one", async (
   }
 });
 
+test("a code root with the switch off lists no code tools", async () => {
+  for (const off of ["0", "${user_config.code_search}"]) {
+    const c = await start({ INFINO_MCP_CODE_ROOT: repo, INFINO_MCP_CODE_TOOLS: off });
+    try {
+      const names = (await c.listTools()).tools.map((t) => t.name);
+      assert.deepEqual(
+        names.filter((name) => name.startsWith("infino_code_")),
+        [],
+        `no code tool is listed with INFINO_MCP_CODE_TOOLS=${off}`,
+      );
+      assert.doesNotMatch(c.getInstructions(), /infino_code_find/);
+    } finally {
+      await c.close();
+    }
+  }
+});
+
 test("the first call builds the index and says so, then finds every line", async () => {
   assert.equal(existsSync(join(repo, ".infino")), false);
   const first = await call("infino_code_find", { query: "countQuokkas", chunks: false });
