@@ -20,8 +20,10 @@ import {
   DEFAULT_FIND_LIMIT,
   DEFAULT_SEARCH_K,
   embedProvider,
+  includeFromEnv,
   MAX_FIND_LIMIT,
   platformReadOnly,
+  respectGitignoreFromEnv,
   syncIntervalMs,
   TABLE,
 } from "../code/config.js";
@@ -396,6 +398,10 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
       indexDirPath: ctx.dir,
       caps: DEFAULT_CAPS,
       embedder: null,
+      // The same walk `infino-mcp index` takes, or a sync here reads the files
+      // that command admitted as deleted.
+      respectGitignore: respectGitignoreFromEnv(),
+      include: includeFromEnv(),
       ...(hosted ? { hosted, embedProvider: embedProvider(), registerDatabase: true } : {}),
     };
   };

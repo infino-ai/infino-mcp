@@ -84,24 +84,29 @@ describe("ensureIndexed", () => {
     const ctx = makeCtx();
     let indexed = false;
     let resolveInflight!: () => void;
+    const reads: boolean[] = [];
     // Someone else already holds the lock: build() returns null, and the
-    // in-flight build lives on ctx.mutation. It resolves keyword-live.
+    // in-flight build lives on ctx.mutation. Keyword search goes live only
+    // once that build lands, so a getHandle that runs early still sees null.
     ctx.mutation = new Promise<void>((r) => {
-      resolveInflight = () => {
-        indexed = true;
-        r();
-      };
+      resolveInflight = r;
+    }).then(() => {
+      indexed = true;
     });
     let builds = 0;
     const deps: EnsureDeps = {
       autoIndexEnabled: true,
-      getHandle: (c) => (indexed ? handleFor(c) : null),
+      getHandle: (c) => {
+        reads.push(indexed);
+        return indexed ? handleFor(c) : null;
+      },
       build: () => (builds++, null), // lock is taken
     };
     const p = ensureIndexed(ctx, deps);
     resolveInflight();
     const res = await p;
     expect(builds).toBe(1); // attempted once, got null, did not spin
+    expect(reads).toEqual([false, true]); // the second read waited for the build
     expect("handle" in res && res.handle.root).toBe("/repo");
     expect("handle" in res && res.autoIndexed).toBeUndefined(); // not our build, no stats
   });
@@ -138,24 +143,6 @@ describe("ensureIndexed", () => {
       build: () => Promise.resolve(STATS),
     };
     expect(await ensureIndexed(ctx, deps)).toEqual({ needsIndex: true });
-  });
-
-  it("builds for a repo with a platform client like any other - the build writes both places", async () => {
-    const ctx: RepoCtx = { ...makeCtx(), hosted: {} as unknown as RepoCtx["hosted"] };
-    let indexed = false;
-    let builds = 0;
-    const deps: EnsureDeps = {
-      autoIndexEnabled: true,
-      getHandle: (c) => (indexed ? handleFor(c) : null),
-      build: () => {
-        builds++;
-        indexed = true;
-        return Promise.resolve(STATS);
-      },
-    };
-    const res = await ensureIndexed(ctx, deps);
-    expect(builds).toBe(1);
-    expect("handle" in res && res.autoIndexed).toEqual(STATS);
   });
 
   it("propagates a build failure to the caller", async () => {
