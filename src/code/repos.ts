@@ -87,7 +87,9 @@ export class RepoRegistry {
       root,
       dir,
       db: this.connect(dir),
-      lastSyncCheck: 0,
+      // Before any point on the performance clock, so the first call to
+      // maybeAutoSync is never inside the first interval.
+      lastSyncCheck: -Infinity,
       mutation: null,
       completion: null,
     };

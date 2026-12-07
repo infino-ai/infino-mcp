@@ -79,8 +79,16 @@ describe("RepoRegistry.get", () => {
     expect(a.db).not.toBe(b.db);
     a.lastSyncCheck = 123;
     a.mutation = Promise.resolve();
-    expect(b.lastSyncCheck).toBe(0);
+    expect(b.lastSyncCheck).toBe(-Infinity);
     expect(b.mutation).toBeNull();
+  });
+
+  it("starts the sync clock before the performance clock, so the first call always syncs", () => {
+    const { registry } = makeRegistry(A);
+    const ctx = registry.get(A);
+    expect(ctx.lastSyncCheck).toBe(-Infinity);
+    // The interval gate in maybeAutoSync: performance.now() - lastSyncCheck < syncEvery.
+    expect(performance.now() - ctx.lastSyncCheck).toBeGreaterThanOrEqual(30_000);
   });
 
   it("throws a clear error for a missing path", () => {
