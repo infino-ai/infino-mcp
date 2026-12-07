@@ -135,6 +135,24 @@
           "description": "With INFINO_MCP_TABLE: the full-text indexed column of the fixed table that a search, count, match or find reads when a call names no column, in place of the one the server would pick. A column the table cannot search by, or the setting without INFINO_MCP_TABLE, stops the server at startup.",
           "isRequired": false,
           "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_CODE_ROOT",
+          "description": "The root of a repository on this machine to answer code questions over. With it set the server also offers infino_code_find, infino_code_read and infino_code_sql over an index of the repository's files, kept in .infino/ under the root, built on the first call and kept current afterwards. Unset, the code tools are not offered.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_CODE_TOOLS",
+          "description": "A switch for a host that always passes INFINO_MCP_CODE_ROOT, such as a plugin handing over the project folder: set to 1, true or yes the code tools are offered, set to anything else they are not. Unset, INFINO_MCP_CODE_ROOT alone decides.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_MCP_CODE_DATABASE",
+          "description": "With INFINO_MCP_CODE_ROOT and an Infino Cloud connection: the database of the account the code index is also written to, which adds infino_code_search and ranking by meaning. Unset, no code leaves the machine. A database named with no hosted INFINO_MCP_URI or no INFINO_API_KEY stops the server at startup.",
+          "isRequired": false,
+          "format": "string"
         }
       ]
     }

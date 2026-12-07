@@ -69,7 +69,9 @@ export function configureHosted(settings: HostedSettings | null): void {
  * the database is named and the account is not there to hold it, else null. */
 export function configureHostedFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
   const database = env.INFINO_MCP_CODE_DATABASE?.trim();
-  if (!database) return null;
+  // A placeholder a host left unfilled (`${...}`) names no database: code
+  // must not leave the machine on a setting nobody made.
+  if (!database || database.startsWith("${")) return null;
   const apiKey = env.INFINO_API_KEY?.trim();
   let base: string | undefined;
   try {
@@ -146,6 +148,20 @@ export function platformReadOnly(env: NodeJS.ProcessEnv = process.env): boolean 
  * (INFINO_MCP_CODE_AUTO_INDEX, default on). */
 export function autoIndexEnabled(): boolean {
   return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_INDEX ?? "").toLowerCase());
+}
+
+/** The repository the code tools answer over, or undefined when they are not
+ * offered: INFINO_MCP_CODE_ROOT names it. INFINO_MCP_CODE_TOOLS is the switch
+ * for a host that always passes a root, such as a plugin handing over the
+ * project folder: set to anything but an on value it turns the tools off, so
+ * a setting the host could not fill in reads as off. Unset, the root alone
+ * decides. */
+export function codeRootFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const root = env.INFINO_MCP_CODE_ROOT?.trim();
+  if (!root || root.startsWith("${")) return undefined;
+  const tools = env.INFINO_MCP_CODE_TOOLS?.trim().toLowerCase();
+  if (tools && !ON_VALUES.includes(tools)) return undefined;
+  return resolve(root);
 }
 
 /** Whether a query also brings the index up to date with the files, in the

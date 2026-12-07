@@ -60,7 +60,7 @@ import { TextColumnError } from "./platform/table-shape.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { codeInstructions, registerCodeTools } from "./tools/code.js";
-import { configureHostedFromEnv, hostedTarget, resolveRoot } from "./code/config.js";
+import { codeRootFromEnv, configureHostedFromEnv, hostedTarget } from "./code/config.js";
 import { hostedDbFor } from "./code/context.js";
 import {
   agentErrFor,
@@ -362,7 +362,7 @@ const ask = askTool && held === undefined;
 if (askTool && !ask) console.error("INFINO_MCP_ASK is ignored in the table scope: an ask reads any table.");
 
 // The repository whose code the code tools answer over, when the host named one.
-const codeRoot = process.env.INFINO_MCP_CODE_ROOT?.trim();
+const codeRoot = codeRootFromEnv();
 // The Infino Cloud database its index is also written to, when the host
 // named one (INFINO_MCP_CODE_DATABASE): only then does code leave the
 // machine. A database named with no account to hold it stops the server,
@@ -464,7 +464,7 @@ registerPlatformTools(server, ctx);
 // The code tools, over the index of a repository on this machine, when the
 // host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of
 // the connected catalog.
-if (codeRoot) registerCodeTools(server, resolveRoot(codeRoot), codeCloud);
+if (codeRoot) registerCodeTools(server, codeRoot, codeCloud);
 
 // --- transport -------------------------------------------------------------
 // stdio for desktop/CLI clients (Claude Desktop/Code, Cursor). Logs go to
