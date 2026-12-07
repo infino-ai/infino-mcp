@@ -126,7 +126,7 @@ describe("the database the code index is also written to", () => {
     for (const off of ["false", "0", "${user_config.code_search}"]) {
       expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo", INFINO_MCP_CODE_TOOLS: off })).toBeUndefined();
     }
-    expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo", INFINO_MCP_CODE_TOOLS: " " })).toBe("/repo");
+    expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo", INFINO_MCP_CODE_TOOLS: " " })).toBeUndefined();
   });
 
   it("says what is missing when there is no account to hold it, and installs nothing", () => {

@@ -160,7 +160,7 @@ export function codeRootFromEnv(env: NodeJS.ProcessEnv = process.env): string | 
   const root = env.INFINO_MCP_CODE_ROOT?.trim();
   if (!root || root.startsWith("${")) return undefined;
   const tools = env.INFINO_MCP_CODE_TOOLS?.trim().toLowerCase();
-  if (tools && !ON_VALUES.includes(tools)) return undefined;
+  if (tools !== undefined && !ON_VALUES.includes(tools)) return undefined;
   return resolve(root);
 }
 
