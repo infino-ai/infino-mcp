@@ -48,6 +48,43 @@ import {
   type TableShape,
 } from "./table-shape.js";
 import { jsonify } from "./json.js";
+import {
+  READ_LINES_CAP,
+  READ_PATHS_MAX,
+  READ_RANGE_GAP,
+  readHits,
+  readNextCalls,
+  readPages,
+  readRanges,
+  serializedBytes,
+  type ReadCall,
+  type ReadFileMiss,
+  type ReadFileResult,
+  type ReadMore,
+  type ReadOptions,
+  type ReadRange,
+} from "../platform/rows.js";
+
+// The read path is one implementation, shared with the platform's row doors:
+// the local index and a hosted table both hand `readPages` a map of line
+// number to text per file. Re-exported here for the code tools, so the two
+// doors cannot drift.
+export {
+  READ_LINES_CAP,
+  READ_PATHS_MAX,
+  READ_RANGE_GAP,
+  readHits,
+  readNextCalls,
+  readPages,
+  readRanges,
+  serializedBytes,
+  type ReadCall,
+  type ReadFileMiss,
+  type ReadFileResult,
+  type ReadMore,
+  type ReadOptions,
+  type ReadRange,
+};
 
 // The analyzer mirror is re-exported from the door that uses it: `find`
 // decides what the index can look up with `analyzerOf(handle.manifest)`, and
@@ -1567,231 +1604,6 @@ export async function runSql(
 // as passages, in place of paging each document through `sql`. Both kinds of
 // index come down to one map of line number to text per file, which one
 // pager cuts to the ranges asked for, the line cap and the result's budget.
-
-/** The most lines one file returns in one read; past it the result says
- * where the next page starts. Four hundred is a whole source file most of
- * the time and a bounded page of a long one. */
-export const READ_LINES_CAP = 400;
-
-/** The most files or documents one read names. */
-export const READ_PATHS_MAX = 16;
-
-/** Stands between two ranges of one file in a read of several: grep's group
- * separator, as a trimmed find block writes it, so the numbers on either
- * side say what was left out. */
-const READ_RANGE_GAP = "--";
-
-/** What a file past the result's budget says in place of its lines; its
- * `more` says where to start, as a page cut short does. */
-const READ_PAST_BUDGET = "past the result budget - read it again from the line more names";
-
-/** One line range of a read, 1-based and inclusive. */
-export interface ReadRange {
-  from: number;
-  to: number;
-}
-
-/** Where the next page of a read starts: the line after the last one
- * returned, or - for a read of several ranges - the ranges still to come,
- * the first cut to start after that line, in the same paired form they were
- * asked for. */
-export type ReadMore = { from: number; to?: number } | { from: number[]; to: number[] };
-
-export interface ReadFileResult {
-  path: string;
-  /** The first and last line returned. */
-  from: number;
-  to: number;
-  /** The lines, each numbered with its line in the file; in a read of
-   * several ranges, READ_RANGE_GAP between two that do not meet. Empty past
-   * the result budget, with `note` saying so. */
-  lines: string;
-  /** The file's last line as the index holds it. */
-  total: number;
-  /** Set when the ranges asked for go past the page: where to read next. */
-  more?: ReadMore;
-  note?: string;
-}
-
-export interface ReadFileMiss {
-  path: string;
-  error: string;
-}
-
-/** The files of a read that came back, without the misses. */
-export function readHits(files: ReadonlyArray<ReadFileResult | ReadFileMiss>): ReadFileResult[] {
-  return files.filter((f): f is ReadFileResult => !("error" in f));
-}
-
-/** One read call's arguments: the paths and where to start them. */
-export interface ReadCall {
-  paths: string[];
-  from: number | number[];
-  to?: number | number[];
-}
-
-/** The read calls that fetch the rest of every file a read cut short - by
- * the line cap or by the result's budget - one call per distinct `more`, so
- * files that resume at the same line share a call. Empty when every file
- * came back whole. Said on the result because `from` applies to every path
- * of a call: a caller handed several cut documents would otherwise have to
- * work out the calls itself, and one holding a cut document tends to go back
- * to paging it through sql. */
-export function readNextCalls(files: ReadonlyArray<ReadFileResult | ReadFileMiss>): ReadCall[] {
-  const calls = new Map<string, ReadCall>();
-  for (const file of readHits(files)) {
-    if (!file.more) continue;
-    const key = JSON.stringify(file.more);
-    const call = calls.get(key);
-    if (call) call.paths.push(file.path);
-    else calls.set(key, { paths: [file.path], ...file.more });
-  }
-  return [...calls.values()];
-}
-
-/** The ranges a read's `from` and `to` name. Plain numbers are one range
- * (either end left open); lists pair up in order, one range per pair -
- * `from [559, 1938], to [610, 1975]` is lines 559-610 and 1938-1975 - so the
- * windows around several places in a file come back in one call - what a
- * caller writes after a find has named several sites in one file. Undefined
- * when neither end is given: the whole file. */
-export function readRanges(
-  from: number | number[] | undefined,
-  to: number | number[] | undefined,
-): ReadRange[] | undefined {
-  if (from === undefined && to === undefined) return undefined;
-  if (!Array.isArray(from) && !Array.isArray(to)) {
-    return [{ from: Math.max(1, from ?? 1), to: to ?? Number.MAX_SAFE_INTEGER }];
-  }
-  if (!Array.isArray(from) || !Array.isArray(to) || from.length !== to.length) {
-    throw new Error(
-      "several ranges are lists of the same length in from and to, paired in order: from [10, 200], to [40, 230] " +
-        "reads lines 10-40 and 200-230",
-    );
-  }
-  return from.map((f, i) => ({ from: Math.max(1, f), to: to[i] }));
-}
-
-/** Where a read cut at `last` resumes: the next line, with the same end, for
- * one range - an end the caller named is kept, so following `more` stops
- * where the caller asked; for several, every range not yet finished, the
- * first starting after `last`. */
-function moreAfter(ranges: readonly ReadRange[], last: number): ReadMore {
-  if (ranges.length === 1) {
-    const { to } = ranges[0];
-    return to === Number.MAX_SAFE_INTEGER ? { from: last + 1 } : { from: last + 1, to };
-  }
-  const rest = [...ranges]
-    .sort((a, b) => a.from - b.from)
-    .filter((r) => r.to > last)
-    .map((r) => ({ from: Math.max(r.from, last + 1), to: r.to }));
-  return { from: rest.map((r) => r.from), to: rest.map((r) => r.to) };
-}
-
-/** What every read takes: the ranges to cut each file to (the whole file
- * when absent) and the bytes the numbered lines of the whole result may take
- * as the result is sent - JSON-escaped and UTF-8 encoded (`serializedBytes`)
- * - which the caller, knowing the cap on one tool result, sets. */
-export interface ReadOptions {
-  ranges?: ReadRange[];
-  budget: number;
-}
-
-/** The bytes `text` takes inside a JSON string, UTF-8 encoded: what a line
- * costs the result it is sent in. Escaping inflates text past its length - a
- * quote or a backslash doubles, a control character becomes six, a line
- * break two - and a character past ASCII is two to four bytes, so a page of
- * 60,000 characters can go out as 64 KB. */
-function serializedBytes(text: string): number {
-  return Buffer.byteLength(JSON.stringify(text)) - JSON_QUOTES_BYTES;
-}
-
-/** The two quotes JSON.stringify puts around a string, which a line inside
- * the page's one string does not bring with it. */
-const JSON_QUOTES_BYTES = 2;
-
-/** A line break between two lines of a page, as the result sends it: `\n`. */
-const SERIALIZED_LINE_BREAK_BYTES = serializedBytes("\n");
-
-/** The gap marker between two ranges, with the line break before it. */
-const SERIALIZED_GAP_BYTES = serializedBytes(READ_RANGE_GAP) + SERIALIZED_LINE_BREAK_BYTES;
-
-/** Each file's lines, by number, read into pages: the ranges asked for,
- * merged where they meet, at most READ_LINES_CAP lines a page, and the
- * budget shared across the files in order - a page ends where its lines
- * would pass what is left of it, the first file to carry lines carrying at
- * least one, and a file none of whose lines fit keeps its count and a note. A
- * page cut short - or not started - names where the next starts (`more`).
- * `files` holds a null for a path the index does not hold, which comes back
- * as a miss beside the others, never a failure of the call; a file's `note`,
- * when it has one, rides on its result. */
-function readPages(
-  files: ReadonlyArray<{ path: string; byLine: Map<number, string> | null; note?: string }>,
-  opts: ReadOptions,
-  missing: string,
-): Array<ReadFileResult | ReadFileMiss> {
-  const ranges = opts.ranges ?? [{ from: 1, to: Number.MAX_SAFE_INTEGER }];
-  for (const r of ranges) {
-    if (r.to < r.from) throw new Error(`to (${r.to}) is before from (${r.from})`);
-  }
-  const several = ranges.length > 1;
-  const first = Math.min(...ranges.map((r) => r.from));
-  let used = 0;
-  // Whether a file has carried lines yet: the first to do so takes its first
-  // line whatever its length, so a read never comes back with nothing.
-  let carried = false;
-  return files.map(({ path, byLine, note }): ReadFileResult | ReadFileMiss => {
-    if (!byLine || byLine.size === 0) return { path, error: missing };
-    const numbers = [...byLine.keys()].sort((a, b) => a - b);
-    const total = numbers[numbers.length - 1];
-    const wanted = numbers.filter((n) => ranges.some((r) => n >= r.from && n <= r.to));
-    const room = opts.budget - used;
-    const numbered: string[] = [];
-    let bytes = 0;
-    let taken = 0;
-    for (const n of wanted) {
-      if (taken === READ_LINES_CAP) break;
-      const line = `${n}${LINE_NUMBER_SEPARATOR}${byLine.get(n)}`;
-      const gap = several && taken > 0 && n !== wanted[taken - 1] + 1;
-      // What the line adds to the page as the result sends it: itself, the
-      // line break before it, and the gap marker's line where a range is
-      // skipped - all as JSON-escaped UTF-8 bytes.
-      const cost =
-        serializedBytes(line) +
-        (taken > 0 ? SERIALIZED_LINE_BREAK_BYTES : 0) +
-        (gap ? SERIALIZED_GAP_BYTES : 0);
-      if ((taken > 0 || carried) && bytes + cost > room) break;
-      if (gap) numbered.push(READ_RANGE_GAP);
-      numbered.push(line);
-      bytes += cost;
-      taken++;
-    }
-    if (taken === 0 && wanted.length > 0) {
-      const notes = [READ_PAST_BUDGET, ...(note ? [note] : [])].join("; ");
-      return {
-        path,
-        from: wanted[0],
-        to: wanted[0],
-        lines: "",
-        total,
-        more: moreAfter(ranges, wanted[0] - 1),
-        note: notes,
-      };
-    }
-    used += bytes;
-    if (taken > 0) carried = true;
-    const last = wanted[taken - 1] ?? first;
-    return {
-      path,
-      from: wanted[0] ?? first,
-      to: last,
-      lines: numbered.join("\n"),
-      total,
-      ...(wanted.length > taken ? { more: moreAfter(ranges, last) } : {}),
-      ...(note ? { note } : {}),
-    };
-  });
-}
 
 /** The lines of the files named, from the local index rather than the disk -
  * the same numbered lines a search hit carries, for whole files at once.

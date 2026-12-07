@@ -328,7 +328,7 @@ const LINE_NUMBER_SEPARATOR = ": ";
 
 /** Stands between two ranges of one document in a read of several: grep's
  * group separator, so the numbers on either side say what was left out. */
-const READ_RANGE_GAP = "--";
+export const READ_RANGE_GAP = "--";
 
 /** What a document past the result's budget says in place of its lines; its
  * `more` says where to start, as a page cut short does. */
@@ -453,7 +453,7 @@ const JSON_QUOTES_BYTES = 2;
  * costs the result it is sent in. Escaping inflates text past its length (a
  * quote or a backslash doubles, a control character becomes six, a line
  * break two) and a character past ASCII is two to four bytes. */
-function serializedBytes(text: string): number {
+export function serializedBytes(text: string): number {
   return Buffer.byteLength(JSON.stringify(text)) - JSON_QUOTES_BYTES;
 }
 
@@ -472,7 +472,7 @@ const SERIALIZED_GAP_BYTES = serializedBytes(READ_RANGE_GAP) + SERIALIZED_LINE_B
  * starts (`more`). `files` holds a null for a path the table does not hold,
  * which comes back as a miss beside the others, never a failure of the
  * call; a document's `note`, when it has one, rides on its result. */
-function readPages(
+export function readPages(
   files: ReadonlyArray<{ path: string; byLine: Map<number, string> | null; note?: string }>,
   opts: ReadOptions,
   missing: string,
