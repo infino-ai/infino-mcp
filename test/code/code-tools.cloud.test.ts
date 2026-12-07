@@ -208,7 +208,11 @@ describe("the code tools with the index also on Infino Cloud", () => {
     const search = await call("infino_code_search", { query: "wombat", path: other });
     expect(search.isError).toBe(true);
     expect(search.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
-    expect(service.calls.slice(before)).toEqual([]);
+    // The started repository's own background sync may look at its table
+    // meanwhile; nothing of the other repository is written or searched.
+    const since = service.calls.slice(before);
+    expect(since.filter((c) => c.op !== "list_tables")).toEqual([]);
+    expect(JSON.stringify(since)).not.toContain("wombat");
   });
 
   it("refuses a search over another repository before building its index", async () => {
