@@ -61,6 +61,16 @@ export function configureHosted(settings: HostedSettings | null): void {
   hosted = settings;
 }
 
+/** The Infino Cloud database named by INFINO_MCP_CODE_DATABASE, or undefined
+ * when it is unset or a placeholder the host did not fill in. */
+export function codeDatabaseFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const database = env.INFINO_MCP_CODE_DATABASE?.trim();
+  // A placeholder a host left unfilled (`${...}`) names no database: code
+  // must not leave the machine on a setting nobody made.
+  if (!database || database.startsWith("${")) return undefined;
+  return database;
+}
+
 /** Install the platform database from the environment. A repository's code
  * leaves the machine only when INFINO_MCP_CODE_DATABASE names the database of
  * the account its index is also written to: naming it is the consent, and
@@ -68,10 +78,8 @@ export function configureHosted(settings: HostedSettings | null): void {
  * connected to (INFINO_MCP_URI, INFINO_API_KEY). Returns what is missing when
  * the database is named and the account is not there to hold it, else null. */
 export function configureHostedFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
-  const database = env.INFINO_MCP_CODE_DATABASE?.trim();
-  // A placeholder a host left unfilled (`${...}`) names no database: code
-  // must not leave the machine on a setting nobody made.
-  if (!database || database.startsWith("${")) return null;
+  const database = codeDatabaseFromEnv(env);
+  if (!database) return null;
   const apiKey = env.INFINO_API_KEY?.trim();
   let base: string | undefined;
   try {

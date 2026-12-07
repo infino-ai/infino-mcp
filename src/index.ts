@@ -60,7 +60,7 @@ import { TextColumnError } from "./platform/table-shape.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { codeInstructions, registerCodeTools } from "./tools/code.js";
-import { codeRootFromEnv, configureHostedFromEnv, hostedTarget } from "./code/config.js";
+import { codeDatabaseFromEnv, codeRootFromEnv, configureHostedFromEnv, hostedTarget } from "./code/config.js";
 import { hostedDbFor } from "./code/context.js";
 import {
   agentErrFor,
@@ -363,6 +363,7 @@ if (askTool && !ask) console.error("INFINO_MCP_ASK is ignored in the table scope
 
 // The repository whose code the code tools answer over, when the host named one.
 const codeRoot = codeRootFromEnv();
+const codeDatabase = codeDatabaseFromEnv();
 // The Infino Cloud database its index is also written to, when the host
 // named one (INFINO_MCP_CODE_DATABASE): only then does code leave the
 // machine. A database named with no account to hold it stops the server,
@@ -376,8 +377,13 @@ if (codeRoot) {
   }
   const target = hostedTarget();
   if (target) codeCloud = hostedDbFor(target);
-} else if (process.env.INFINO_MCP_CODE_DATABASE?.trim()) {
-  console.error("INFINO_MCP_CODE_DATABASE is ignored: INFINO_MCP_CODE_ROOT names no repository.");
+} else if (codeDatabase) {
+  const root = process.env.INFINO_MCP_CODE_ROOT?.trim();
+  const reason =
+    root && !root.startsWith("${")
+      ? "INFINO_MCP_CODE_TOOLS is off"
+      : "INFINO_MCP_CODE_ROOT names no repository";
+  console.error(`INFINO_MCP_CODE_DATABASE is ignored: ${reason}.`);
 }
 
 const server = new McpServer(

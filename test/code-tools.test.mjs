@@ -9,6 +9,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -36,6 +37,23 @@ async function start(env) {
     }),
   );
   return c;
+}
+
+/** Start the server with `env` over the test's catalog, and resolve with its
+ * stderr once it is ready. */
+function startCaptured(env) {
+  const child = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, INFINO_MCP_URI: join(tmp, "catalog"), ...env },
+    stdio: ["pipe", "ignore", "pipe"],
+  });
+  let stderr = "";
+  return new Promise((resolve) => {
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      if (/ready on stdio/.test(stderr)) child.kill();
+    });
+    child.on("close", (code) => resolve({ code, stderr }));
+  });
 }
 
 const call = async (name, args) => {
@@ -92,6 +110,41 @@ test("a code root with the switch off lists no code tools", async () => {
     } finally {
       await c.close();
     }
+  }
+});
+
+test("an unfilled code database is not reported as ignored", async () => {
+  for (const off of ["0", "${user_config.code_search}"]) {
+    const { stderr } = await startCaptured({
+      INFINO_MCP_CODE_ROOT: repo,
+      INFINO_MCP_CODE_TOOLS: off,
+      INFINO_MCP_CODE_DATABASE: "${user_config.code_database}",
+    });
+    assert.match(stderr, /ready on stdio/);
+    assert.doesNotMatch(stderr, /INFINO_MCP_CODE_DATABASE/);
+  }
+});
+
+test("a code database set with the switch off says the switch, not the root", async () => {
+  for (const off of ["0", "${user_config.code_search}"]) {
+    const { stderr } = await startCaptured({
+      INFINO_MCP_CODE_ROOT: repo,
+      INFINO_MCP_CODE_TOOLS: off,
+      INFINO_MCP_CODE_DATABASE: "my-repo",
+    });
+    assert.match(stderr, /INFINO_MCP_CODE_DATABASE is ignored: INFINO_MCP_CODE_TOOLS is off\./);
+    assert.doesNotMatch(stderr, /INFINO_MCP_CODE_ROOT names no repository/);
+  }
+});
+
+test("a code database set with no code root still names the root", async () => {
+  for (const root of ["", "${CLAUDE_PROJECT_DIR}"]) {
+    const { stderr } = await startCaptured({
+      INFINO_MCP_CODE_ROOT: root,
+      INFINO_MCP_CODE_TOOLS: "1",
+      INFINO_MCP_CODE_DATABASE: "my-repo",
+    });
+    assert.match(stderr, /INFINO_MCP_CODE_DATABASE is ignored: INFINO_MCP_CODE_ROOT names no repository\./);
   }
 });
 
