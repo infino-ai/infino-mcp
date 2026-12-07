@@ -1,11 +1,185 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
-// Settings of the code index: the walk, the chunker and the lock read them
-// from here.
+// Settings of the code index: paths, caps and tuning constants, and the
+// Infino Cloud database an index is also written to when one is configured.
+
+import { join, resolve } from "node:path";
+import { DEFAULT_COLD_START_SECS, DEFAULT_TIMEOUT_MS, type HostedTarget } from "./hosted.js";
+import type { Analyzer } from "./analyzer.js";
 
 /** Directory name of the on-disk code index, created in the repository root. */
 export const INDEX_DIR_NAME = ".infino";
+
+/** Spellings that turn a default-on setting off. */
+const OFF_VALUES = ["0", "false", "no"];
+/** Spellings that turn a default-off setting on. */
+const ON_VALUES = ["1", "true", "yes"];
+
+// --- the platform database -----------------------------------------------------------
+//
+// A platform database holds the same repository's chunks table beside the
+// local index, reached over HTTPS: every build and sync then writes both.
+// Whoever starts the process installs the settings once with
+// configureHosted(); every layer below reads them through the accessors.
+// With none installed there is the local index alone.
+
+/** Who fills the platform table's vectors: `platform` (its embedding column
+ * is filled and queried server-side with the platform's own model) or `local`
+ * (the in-process model's vectors, shipped with the rows). */
+export type EmbedProvider = "local" | "platform";
+
+/** The default provider for the platform table. */
+export const DEFAULT_HOSTED_EMBED_PROVIDER: EmbedProvider = "platform";
+
+/** The account a platform target came from, when the database was derived
+ * from it and not named: the base URL every repository's database hangs off,
+ * and the key. */
+export interface AccountSettings {
+  baseUrl: string;
+  apiKey: string;
+}
+
+/** Everything the platform database is configured with. */
+export interface HostedSettings {
+  target: HostedTarget;
+  /** Set when the database was derived from the account, so a build registers it. */
+  account?: AccountSettings;
+  embedProvider: EmbedProvider;
+  /** Per-request wall clock, in milliseconds. */
+  timeoutMs: number;
+  /** How long retryable "not ready yet" answers are re-issued, in seconds. */
+  coldStartSecs: number;
+  /** The analyzer the platform table's content index is created with, when
+   * one was asked for. Absent, a build keeps the analyzer the table has. */
+  analyzer?: Analyzer;
+}
+
+let hosted: HostedSettings | null = null;
+
+export function configureHosted(settings: HostedSettings | null): void {
+  hosted = settings;
+}
+
+/** The platform target, or null when none is configured. The key travels only
+ * inside the returned object; callers log `hostedLabel(target)`, never the
+ * target. */
+export function hostedTarget(): HostedTarget | null {
+  return hosted?.target ?? null;
+}
+
+/** The account the platform target came from, or null. */
+export function hostedAccount(): AccountSettings | null {
+  return hosted?.account ?? null;
+}
+
+/** Who fills the platform table's embedding column. */
+export function embedProvider(): EmbedProvider {
+  return hosted?.embedProvider ?? DEFAULT_HOSTED_EMBED_PROVIDER;
+}
+
+/** The loggable name of a platform database: `https://host/<database>`, no key. */
+export function hostedLabel(target: { baseUrl: string; database: string }): string {
+  return `${target.baseUrl.replace(/\/+$/, "")}/${target.database}`;
+}
+
+/** The platform client's tuning, in the shape its options take. */
+export function hostedClientOptions(): { timeoutMs: number; coldStartSecs: number } {
+  return {
+    timeoutMs: hosted?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    coldStartSecs: hosted?.coldStartSecs ?? DEFAULT_COLD_START_SECS,
+  };
+}
+
+/** The analyzer asked for the platform table's `content` index, or undefined. */
+export function hostedAnalyzer(): Analyzer | undefined {
+  return hosted?.analyzer;
+}
+
+/** Whether this process leaves the platform table as it is and writes only
+ * its local index (INFINO_MCP_CODE_CLOUD_READ_ONLY): for a checkout that
+ * reads an index another process keeps current. */
+export function platformReadOnly(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ON_VALUES.includes((env.INFINO_MCP_CODE_CLOUD_READ_ONLY ?? "").trim().toLowerCase());
+}
+
+/** Whether a first query on an unindexed repository builds the index
+ * (INFINO_MCP_CODE_AUTO_INDEX, default on). */
+export function autoIndexEnabled(): boolean {
+  return !OFF_VALUES.includes((process.env.INFINO_MCP_CODE_AUTO_INDEX ?? "").toLowerCase());
+}
+
+// --- the index -------------------------------------------------------------------------
+
+/** The one table of a code index. Stable across index stages: the keyword
+ * build and the build with vectors use the same name, so SQL written against
+ * `chunks` keeps working as vectors arrive. */
+export const TABLE = "chunks";
+
+/** Manifest file inside the index dir: the record of what the local index
+ * holds (the engine ignores foreign files in its catalog root). */
+export const MANIFEST_NAME = "codecontext.json";
+
+/** The platform table's manifest, beside the local one: what the chunks table
+ * on the configured database holds, as loaded from this machine. Two files
+ * because the two tables share nothing but the directory. */
+export const PLATFORM_MANIFEST_NAME = "platform.json";
+
+/** Resolve the repository root a command operates on. */
+export function resolveRoot(path?: string): string {
+  return resolve(path ?? process.env.INFINO_MCP_CODE_ROOT ?? process.cwd());
+}
+
+/** Index directory for a repository root (override with INFINO_MCP_CODE_INDEX_DIR). */
+export function indexDir(root: string): string {
+  return process.env.INFINO_MCP_CODE_INDEX_DIR ?? join(root, INDEX_DIR_NAME);
+}
+
+export interface IndexCaps {
+  /** Max indexable files per repository. */
+  maxFiles: number;
+  /** Max size of a single file, in bytes. */
+  maxFileBytes: number;
+}
+
+const DEFAULT_MAX_FILES = 500_000;
+const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
+
+/** A positive finite number setting, else `fallback`: an empty, misspelled,
+ * zero or negative value must not turn a cap into "index nothing". */
+function positiveNumber(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** The file cap is not a memory bound: chunks and vectors spool to disk, so
+ * no stage holds the tree at once. It is a stop on the wrong target: an
+ * `index` aimed at a home directory would otherwise read everything it can
+ * reach, for hours, and only say so afterwards. A tree that reaches the cap
+ * says so on every build and every sync, with the number to raise. */
+export const DEFAULT_CAPS: IndexCaps = {
+  maxFiles: positiveNumber(process.env.INFINO_MCP_CODE_MAX_FILES, DEFAULT_MAX_FILES),
+  maxFileBytes: positiveNumber(process.env.INFINO_MCP_CODE_MAX_FILE_BYTES, DEFAULT_MAX_FILE_BYTES),
+};
+
+/** Rows per engine append. Each append is one atomic commit, so the table
+ * becomes searchable as soon as the first batch lands. */
+export const APPEND_BATCH = 512;
+
+/** The fewest chunks a write to a platform-embedded table sends by one load
+ * job and not by appends (INFINO_MCP_CODE_LOAD_JOB_MIN_CHUNKS). An append
+ * answers at once but embeds a batch at a time; a load job takes longer to
+ * start, then embeds across the platform's hosts. They cross at about 700
+ * chunks. */
+export const DEFAULT_LOAD_JOB_MIN_CHUNKS = 700;
+
+export function loadJobMinChunks(): number {
+  const n = Number(process.env.INFINO_MCP_CODE_LOAD_JOB_MIN_CHUNKS);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_LOAD_JOB_MIN_CHUNKS;
+}
+
+/** Chunks embedded per model call. */
+export const EMBED_BATCH = 32;
 
 /** Character cap on the text handed to the embedding model per chunk. The
  * model truncates to its token window anyway, so anything past a few thousand
