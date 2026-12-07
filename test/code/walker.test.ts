@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { walkRepo } from "../../src/code/walker.js";
+import { walkAdmits, walkRepo } from "../../src/code/walker.js";
 
 let root: string;
 
@@ -190,5 +190,41 @@ describe("walkRepo", () => {
     file("node_modules/pkg/index.js");
     const again = walkRepo(root, { respectGitignore: false });
     expect(again.files.some((f) => f.path.startsWith("node_modules/"))).toBe(false);
+  });
+});
+
+describe("walkAdmits", () => {
+  it("agrees with walkRepo on symlinks, ignored paths, and include re-admits", () => {
+    file(".gitignore", "ignored/\nengine/\nplatform/\n");
+    file(".cxignore", "fixtures/\n");
+    file("src/app.ts");
+    file("real/target.ts");
+    file("ignored/git.ts");
+    file("fixtures/data.json");
+    file("engine/src/lib.rs");
+    file("platform/gateway.rs");
+    file("node_modules/pkg/index.js");
+    symlinkSync(join(root, "real/target.ts"), join(root, "link.ts"));
+    symlinkSync(join(root, "real"), join(root, "link"));
+
+    const cases: { rel: string; options?: { include?: string[] }; expected: boolean }[] = [
+      { rel: "src/app.ts", expected: true },
+      { rel: "real/target.ts", expected: true },
+      { rel: "link.ts", expected: false },
+      { rel: "link/target.ts", expected: false },
+      { rel: "ignored/git.ts", expected: false },
+      { rel: "fixtures/data.json", expected: false },
+      { rel: "node_modules/pkg/index.js", expected: false },
+      { rel: "engine/src/lib.rs", options: { include: ["engine/"] }, expected: true },
+      { rel: "platform/gateway.rs", options: { include: ["engine/"] }, expected: false },
+      { rel: "fixtures/data.json", options: { include: ["fixtures/"] }, expected: false },
+      { rel: "node_modules/pkg/index.js", options: { include: ["node_modules/"] }, expected: false },
+    ];
+
+    for (const { rel, options, expected } of cases) {
+      const listed = walkRepo(root, options).files.some((f) => f.path === rel);
+      expect(listed, `${rel} listed by walkRepo`).toBe(expected);
+      expect(walkAdmits(root, rel, options), rel).toBe(listed);
+    }
   });
 });
