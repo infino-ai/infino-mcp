@@ -33,7 +33,7 @@
   ],
   "type": "module",
   "bin": {
-    "infino-mcp": "dist/index.js"
+    "infino-mcp": "dist/cli.js"
   },
   "main": "dist/index.js",
   "files": [
@@ -50,25 +50,29 @@
     "watch": "tsc --watch",
     "start": "node dist/index.js",
     "pretest": "npm run build",
-    "test": "node --test",
+    "test": "node --test \"test/*.test.mjs\" && vitest run",
     "lint": "eslint . --max-warnings 0",
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.mjs\" \"scripts/**/*.mjs\" eslint.config.js",
-    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.mjs\" \"scripts/**/*.mjs\" eslint.config.js",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.mjs\" \"test/**/*.ts\" \"scripts/**/*.mjs\" eslint.config.js vitest.config.ts",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.mjs\" \"test/**/*.ts\" \"scripts/**/*.mjs\" eslint.config.js vitest.config.ts",
     "audit:gate": "node scripts/audit-gate.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
     "@infino-ai/infino": "^0.13.4",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@vscode/tree-sitter-wasm": "^0.3.1",
+    "apache-arrow": "^17.0.0",
+    "ignore": "^7.0.17",
     "zod": "^4.6.5"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0",
-    "prettier": "^3.10.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   }
 }

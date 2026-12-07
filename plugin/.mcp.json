@@ -5,7 +5,10 @@
       "args": ["-y", "@infino-ai/mcp-server"],
       "env": {
         "INFINO_MCP_URI": "${user_config.infino_uri}",
-        "INFINO_API_KEY": "${user_config.infino_api_key}"
+        "INFINO_API_KEY": "${user_config.infino_api_key}",
+        "INFINO_MCP_CODE_ROOT": "${CLAUDE_PROJECT_DIR}",
+        "INFINO_MCP_CODE_TOOLS": "${user_config.code_search}",
+        "INFINO_MCP_CODE_DATABASE": "${user_config.code_database}"
       }
     }
   }
