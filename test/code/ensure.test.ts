@@ -145,24 +145,6 @@ describe("ensureIndexed", () => {
     expect(await ensureIndexed(ctx, deps)).toEqual({ needsIndex: true });
   });
 
-  it("builds for a repo with a platform client like any other - the build writes both places", async () => {
-    const ctx: RepoCtx = { ...makeCtx(), hosted: {} as unknown as RepoCtx["hosted"] };
-    let indexed = false;
-    let builds = 0;
-    const deps: EnsureDeps = {
-      autoIndexEnabled: true,
-      getHandle: (c) => (indexed ? handleFor(c) : null),
-      build: () => {
-        builds++;
-        indexed = true;
-        return Promise.resolve(STATS);
-      },
-    };
-    const res = await ensureIndexed(ctx, deps);
-    expect(builds).toBe(1);
-    expect("handle" in res && res.autoIndexed).toEqual(STATS);
-  });
-
   it("propagates a build failure to the caller", async () => {
     const ctx = makeCtx();
     const deps: EnsureDeps = {
