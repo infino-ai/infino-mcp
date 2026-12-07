@@ -12,4 +12,4 @@ export const INDEX_DIR_NAME = ".infino";
  * characters never influences the vector, but it does size the tokenizer's
  * buffers. Capping here bounds their growth on pathological inputs (minified
  * bundles, single-line data files) without changing retrieval. */
-export const EMBED_MAX_CHARS = Number(process.env.INFINO_MCP_CODE_EMBED_MAX_CHARS ?? 8000);
+export const EMBED_MAX_CHARS = Number(process.env.INFINO_MCP_CODE_EMBED_MAX_CHARS || 8000);
