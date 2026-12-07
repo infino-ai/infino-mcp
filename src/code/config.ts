@@ -172,14 +172,24 @@ export interface IndexCaps {
   maxFileBytes: number;
 }
 
+const DEFAULT_MAX_FILES = 500_000;
+const DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
+
+/** A positive finite number setting, else `fallback`: an empty, misspelled,
+ * zero or negative value must not turn a cap into "index nothing". */
+function positiveNumber(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 /** The file cap is not a memory bound: chunks and vectors spool to disk, so
  * no stage holds the tree at once. It is a stop on the wrong target: an
  * `index` aimed at a home directory would otherwise read everything it can
  * reach, for hours, and only say so afterwards. A tree that reaches the cap
  * says so on every build and every sync, with the number to raise. */
 export const DEFAULT_CAPS: IndexCaps = {
-  maxFiles: Number(process.env.INFINO_MCP_CODE_MAX_FILES ?? 500_000),
-  maxFileBytes: Number(process.env.INFINO_MCP_CODE_MAX_FILE_BYTES ?? 1024 * 1024),
+  maxFiles: positiveNumber(process.env.INFINO_MCP_CODE_MAX_FILES, DEFAULT_MAX_FILES),
+  maxFileBytes: positiveNumber(process.env.INFINO_MCP_CODE_MAX_FILE_BYTES, DEFAULT_MAX_FILE_BYTES),
 };
 
 /** Rows per engine append. Each append is one atomic commit, so the table
@@ -224,4 +234,4 @@ export const EMBED_BATCH = 32;
  * characters never influences the vector, but it does size the tokenizer's
  * buffers. Capping here bounds their growth on pathological inputs (minified
  * bundles, single-line data files) without changing retrieval. */
-export const EMBED_MAX_CHARS = Number(process.env.INFINO_MCP_CODE_EMBED_MAX_CHARS ?? 8000);
+export const EMBED_MAX_CHARS = Number(process.env.INFINO_MCP_CODE_EMBED_MAX_CHARS || 8000);
