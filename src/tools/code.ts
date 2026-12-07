@@ -470,6 +470,16 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
       : fail(`no index for ${ctx.root} yet - run \`infino-mcp index ${ctx.root}\` once.`);
   };
 
+  /** The repository a call names, or the failure to hand back: a path that is
+   * not a directory. */
+  const ctxFor = (path: string | undefined): { ctx: RepoCtx } | { failed: ToolResult } => {
+    try {
+      return { ctx: registry.get(path) };
+    } catch (err) {
+      return { failed: fail((err as Error).message) };
+    }
+  };
+
   /** The index a call runs over, built on this call when there is none, with
    * a background sync started when it was already there. */
   const indexFor = async (
@@ -477,12 +487,9 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
   ): Promise<
     { ctx: RepoCtx; handle: IndexHandle; built?: ReturnType<typeof builtNote> } | { failed: ToolResult }
   > => {
-    let ctx: RepoCtx;
-    try {
-      ctx = registry.get(path);
-    } catch (err) {
-      return { failed: fail((err as Error).message) };
-    }
+    const resolved = ctxFor(path);
+    if ("failed" in resolved) return resolved;
+    const { ctx } = resolved;
     const before = existsSync(ctx.dir) ? readManifest(ctx.dir) : null;
     let ensured: EnsureResult;
     try {
@@ -500,23 +507,32 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
     return { ctx, handle, built: builtNote(autoIndexed) };
   };
 
+  /** Why a call that runs on the Cloud copy cannot: the repository is not the
+   * one the server was started for, or no Cloud database is configured. */
+  const cloudUnavailable = (tool: string, ctx: RepoCtx): ToolResult =>
+    fail(
+      cloud
+        ? `${tool}: only the repository the server was started for is also on Infino Cloud; over ${ctx.root}, ` +
+            `rank by keyword with ${SQL} and bm25_search`
+        : `${tool}: this statement embeds a query (hybrid_search or vector_search), and the code index on ` +
+            "this machine has no vectors. Rank by keyword with bm25_search, or count with token_match. " +
+            "Setting INFINO_MCP_CODE_DATABASE also writes the index to Infino Cloud, which ranks by meaning.",
+    );
+
+  /** The same refusal before a call builds anything: null when the Cloud copy
+   * serves the repository the call names. */
+  const cloudRefusalBeforeBuild = (tool: string, path: string | undefined): ToolResult | null => {
+    const resolved = ctxFor(path);
+    if ("failed" in resolved) return resolved.failed;
+    return cloudOf(resolved.ctx) ? null : cloudUnavailable(tool, resolved.ctx);
+  };
+
   /** The Cloud copy of a repository's index, for a call that runs there, or
    * why there is none to ask: the repository is not the one the server was
    * started for, or its table is not loaded yet. */
   const cloudFor = async (tool: string, ctx: RepoCtx): Promise<{ db: HostedDb } | { failed: ToolResult }> => {
     const db = cloudOf(ctx);
-    if (!db) {
-      return {
-        failed: fail(
-          cloud
-            ? `${tool}: only the repository the server was started for is also on Infino Cloud; over ${ctx.root}, ` +
-                `rank by keyword with ${SQL} and bm25_search`
-            : `${tool}: this statement embeds a query (hybrid_search or vector_search), and the code index on ` +
-                "this machine has no vectors. Rank by keyword with bm25_search, or count with token_match. " +
-                "Setting INFINO_MCP_CODE_DATABASE also writes the index to Infino Cloud, which ranks by meaning.",
-        ),
-      };
-    }
+    if (!db) return { failed: cloudUnavailable(tool, ctx) };
     try {
       if (await platformTableReady(db, cloudMemo)) return { db };
     } catch (err) {
@@ -767,6 +783,14 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
         }
         const topK = topKAggregateRefusal(SQL, code);
         if (topK) return fail(topK);
+        const embeds = embedsAQuery(query);
+        // A statement that embeds a query runs on the Cloud copy, which serves
+        // only the repository the server was started for: refuse any other
+        // before building its index.
+        if (embeds) {
+          const refusal = cloudRefusalBeforeBuild(SQL, path);
+          if (refusal) return refusal;
+        }
         const index = await indexFor(path);
         if ("failed" in index) return index.failed;
         const partial = partialIndex(index.handle.manifest);
@@ -785,7 +809,7 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
         };
         try {
           // A statement that embeds a query runs where the vectors are.
-          if (embedsAQuery(query)) {
+          if (embeds) {
             const there = await cloudFor(SQL, index.ctx);
             if ("failed" in there) return there.failed;
             const t0 = performance.now();
@@ -826,6 +850,10 @@ export function registerCodeTools(server: McpServer, defaultRoot: string, cloud?
     },
     (args) =>
       batched(SEARCH, args, async ({ query, k, lines, path }) => {
+        // The Cloud copy serves only the repository the server was started
+        // for: refuse any other before building its index.
+        const refusal = cloudRefusalBeforeBuild(SEARCH, path);
+        if (refusal) return refusal;
         const index = await indexFor(path);
         if ("failed" in index) return index.failed;
         const there = await cloudFor(SEARCH, index.ctx);

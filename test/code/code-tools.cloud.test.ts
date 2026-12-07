@@ -8,7 +8,7 @@
 // `path` never reaches it. The local side is a real index in a temp dir; a
 // fake answers the service's routes.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -208,5 +208,35 @@ describe("the code tools with the index also on Infino Cloud", () => {
     expect(search.isError).toBe(true);
     expect(search.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
     expect(service.calls.slice(before)).toEqual([]);
+  });
+
+  it("refuses a search over another repository before building its index", async () => {
+    const fresh = join(tmp, "unindexed-search");
+    mkdirSync(fresh);
+    writeFileSync(join(fresh, "delta.ts"), "export const quoll = 1;\n");
+    const search = await call("infino_code_search", { query: "quoll", path: fresh });
+    expect(search.isError).toBe(true);
+    expect(search.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
+    expect(existsSync(join(fresh, ".infino", "codecontext.json"))).toBe(false);
+  });
+
+  it("refuses a statement embedding a query over another repository before building its index", async () => {
+    const fresh = join(tmp, "unindexed-sql");
+    mkdirSync(fresh);
+    writeFileSync(join(fresh, "delta.ts"), "export const quoll = 1;\n");
+    const refused = await call("infino_code_sql", {
+      query: "SELECT path FROM hybrid_search('chunks','content','quoll','embedding', {{q}}, 5)",
+      embed: { q: "quoll" },
+      path: fresh,
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/only the repository the server was started for is also on Infino Cloud/);
+    expect(existsSync(join(fresh, ".infino", "codecontext.json"))).toBe(false);
+
+    // A statement that embeds nothing still builds and reads the local index.
+    const local = await call("infino_code_sql", { query: "SELECT count(*) AS n FROM chunks", path: fresh });
+    expect(local.isError).toBe(false);
+    expect(JSON.parse(local.text).rows).toEqual([{ n: 1 }]);
+    expect(existsSync(join(fresh, ".infino", "codecontext.json"))).toBe(true);
   });
 });
