@@ -16,6 +16,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  codeRootFromEnv,
   configureHosted,
   configureHostedFromEnv,
   hostedAccount,
@@ -106,6 +107,27 @@ describe("the database the code index is also written to", () => {
       apiKey: "k",
     });
     expect(hostedAccount()).toEqual({ baseUrl: "https://api.example.test/tenant", apiKey: "k" });
+  });
+
+  it("is none for a placeholder the host left unfilled", () => {
+    const env = { INFINO_MCP_URI: "https://api.example.test/main", INFINO_API_KEY: "k" };
+    expect(
+      configureHostedFromEnv({ ...env, INFINO_MCP_CODE_DATABASE: "${user_config.code_database}" }),
+    ).toBeNull();
+    expect(hostedTarget()).toBeNull();
+  });
+
+  it("goes with a code root, which a host that always passes one switches on or off", () => {
+    expect(codeRootFromEnv({})).toBeUndefined();
+    expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo" })).toBe("/repo");
+    expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "${CLAUDE_PROJECT_DIR}" })).toBeUndefined();
+    for (const on of ["1", "true", "YES"]) {
+      expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo", INFINO_MCP_CODE_TOOLS: on })).toBe("/repo");
+    }
+    for (const off of ["false", "0", "${user_config.code_search}"]) {
+      expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo", INFINO_MCP_CODE_TOOLS: off })).toBeUndefined();
+    }
+    expect(codeRootFromEnv({ INFINO_MCP_CODE_ROOT: "/repo", INFINO_MCP_CODE_TOOLS: " " })).toBeUndefined();
   });
 
   it("says what is missing when there is no account to hold it, and installs nothing", () => {

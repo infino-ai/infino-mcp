@@ -60,7 +60,7 @@ import { TextColumnError } from "./platform/table-shape.js";
 import { registerAgentTools } from "./tools/agent.js";
 import { registerCatalogTools } from "./tools/catalog.js";
 import { codeInstructions, registerCodeTools } from "./tools/code.js";
-import { configureHostedFromEnv, hostedTarget, resolveRoot } from "./code/config.js";
+import { codeDatabaseFromEnv, codeRootFromEnv, configureHostedFromEnv, hostedTarget } from "./code/config.js";
 import { hostedDbFor } from "./code/context.js";
 import {
   agentErrFor,
@@ -362,22 +362,26 @@ const ask = askTool && held === undefined;
 if (askTool && !ask) console.error("INFINO_MCP_ASK is ignored in the table scope: an ask reads any table.");
 
 // The repository whose code the code tools answer over, when the host named one.
-const codeRoot = process.env.INFINO_MCP_CODE_ROOT?.trim();
+const codeRoot = codeRootFromEnv();
+const codeDatabase = codeDatabaseFromEnv();
 // The Infino Cloud database its index is also written to, when the host
 // named one (INFINO_MCP_CODE_DATABASE): only then does code leave the
-// machine. A database named with no account to hold it stops the server,
-// as a guard setting with a value it does not know does.
+// machine. A database named with no account to hold it is said and left
+// out: the code stays on this machine, which is the safe side of the
+// setting, and every other tool is still served.
 let codeCloud: ReturnType<typeof hostedDbFor> | undefined;
 if (codeRoot) {
   const missing = configureHostedFromEnv();
-  if (missing) {
-    console.error(`${missing}. The server did not start.`);
-    process.exit(1);
-  }
+  if (missing) console.error(`${missing}. The code index stays on this machine.`);
   const target = hostedTarget();
   if (target) codeCloud = hostedDbFor(target);
-} else if (process.env.INFINO_MCP_CODE_DATABASE?.trim()) {
-  console.error("INFINO_MCP_CODE_DATABASE is ignored: INFINO_MCP_CODE_ROOT names no repository.");
+} else if (codeDatabase) {
+  const root = process.env.INFINO_MCP_CODE_ROOT?.trim();
+  const reason =
+    root && !root.startsWith("${")
+      ? "INFINO_MCP_CODE_TOOLS is off"
+      : "INFINO_MCP_CODE_ROOT names no repository";
+  console.error(`INFINO_MCP_CODE_DATABASE is ignored: ${reason}.`);
 }
 
 const server = new McpServer(
@@ -464,7 +468,7 @@ registerPlatformTools(server, ctx);
 // The code tools, over the index of a repository on this machine, when the
 // host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of
 // the connected catalog.
-if (codeRoot) registerCodeTools(server, resolveRoot(codeRoot), codeCloud);
+if (codeRoot) registerCodeTools(server, codeRoot, codeCloud);
 
 // --- transport -------------------------------------------------------------
 // stdio for desktop/CLI clients (Claude Desktop/Code, Cursor). Logs go to

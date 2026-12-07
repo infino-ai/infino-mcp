@@ -94,7 +94,11 @@ For [Claude Code](https://claude.com/claude-code), this repo is also a plugin ma
 /plugin install infino@infino-ai
 ```
 
-On enable you'll be asked for an **Infino data URI** (`INFINO_MCP_URI`) and, for Infino Cloud, an **API key**. Both are optional: leave the URI blank to keep data in `~/.infino/mcp`. You then have the `infino_*` tools, the `using-infino` skill (how to call those tools), the `search-with-infino` skill (how to add Infino search to your own Python, Node.js or Rust code), and `/infino-search <query>`. (Other clients: use the [Client setup](#client-setup) configs below.)
+On enable you'll be asked for an **Infino data URI** (`INFINO_MCP_URI`) and, for Infino Cloud, an **API key**. Both are optional: leave the URI blank to keep data in `~/.infino/mcp`. You then have the `infino_*` tools, the `using-infino` skill (how to call those tools), the `search-with-infino` skill (how to add Infino search to your own Python, Node.js or Rust code), and `/infino-search <query>`.
+
+To search the code of the project you open, turn on **Code search** in the plugin's settings. It is off by default. It adds the [code tools](#code-tools) over an index of the project's files, kept in `.infino/` at the project root, and the `searching-code` skill says how to use them. Naming an **Infino Cloud database for code** as well adds [search by meaning](#search-by-meaning-infino-cloud); leave it blank and your code stays on your machine.
+
+(Other clients: use the [Client setup](#client-setup) configs below.)
 
 ---
 
@@ -240,6 +244,9 @@ All configuration is via environment variables — there are no config files and
 | `INFINO_MCP_SCOPE` | No | `account` | How much of an Infino Cloud account with the agent tools on the server reaches. `account`: the connected database, and any other the key may see when a call names it in `database`. `database`: the connected database only, so no tool takes `database` and `infino_list_databases` is not listed. `table`: the fixed table (`INFINO_MCP_TABLE`, required with it) only; see [A fixed table](#a-fixed-table). Any other value stops the server at startup. `account` and `database` have no effect on a local or bucket connection, or on an account without the agent tools; `table` holds each of those to its fixed table too. |
 | `INFINO_MCP_TABLE` | No | — | The one table of the connected database the server is for, on Infino Cloud (with or without the agent tools) or on a local catalog (a path or a bucket). The tools that read a table by its shape then read it when a call names no `table`, and the descriptions of `infino_sql`, `infino_find` and `infino_hybrid_search` and the server's instructions are written from its columns (and, on an Infino Cloud account with the agent tools on, its card). Ignored, with a line on stderr, on the in-process catalog (`memory://`). See [A fixed table](#a-fixed-table). |
 | `INFINO_MCP_TEXT_COLUMN` | No | _unset_ | With `INFINO_MCP_TABLE`: the column of the fixed table that a search, count, match or find reads when a call names no column, in place of the one the server would pick (the one the table's card names on Infino Cloud, else one chosen by its name). It must be a full-text indexed column of that table, and the tool descriptions name it. Naming a column the table does not have or does not index for full text, or set without `INFINO_MCP_TABLE`, it stops the server at startup. See [A fixed table](#a-fixed-table). |
+| `INFINO_MCP_CODE_ROOT` | No | _unset_ | The root of a repository on this machine to answer code questions over. Adds `infino_code_find`, `infino_code_read` and `infino_code_sql` over an index of its files. See [Code tools](#code-tools), which lists the other code settings. |
+| `INFINO_MCP_CODE_TOOLS` | No | _unset_ | A switch for a host that always passes `INFINO_MCP_CODE_ROOT`, as the Claude Code plugin does with the project folder: set to `1`, `true` or `yes` the code tools are offered, set to anything else they are not. Unset, `INFINO_MCP_CODE_ROOT` alone decides. |
+| `INFINO_MCP_CODE_DATABASE` | No | _unset_ | With `INFINO_MCP_CODE_ROOT` and an Infino Cloud connection: the database the code index is also written to, which adds `infino_code_search`. Unset, no code leaves the machine. See [Search by meaning](#search-by-meaning-infino-cloud). |
 
 Cloud credentials are read from the standard provider environment variables — the server maps them to the store's config and introduces no credential vars of its own. Omit them entirely to use ambient cloud identity (an IAM instance role or Azure managed identity).
 

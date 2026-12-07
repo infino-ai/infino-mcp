@@ -8,8 +8,8 @@
     {
       "name": "infino",
       "source": "./plugin",
-      "description": "Retrieval over your data on object storage. Bundles the Infino MCP server (keyword / vector / hybrid / SQL search), a skill for using its tools, a skill for adding Infino search to your own code, and a /infino-search command.",
-      "version": "0.4.0",
+      "description": "Retrieval over your data on object storage. Bundles the Infino MCP server (keyword / vector / hybrid / SQL search), a skill for using its tools, a skill for adding Infino search to your own code, a /infino-search command, and optional code search over the project you open.",
+      "version": "0.5.0",
       "author": {
         "name": "Infino"
       },

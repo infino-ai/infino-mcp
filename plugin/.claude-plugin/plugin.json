@@ -2,7 +2,7 @@
   "name": "infino",
   "displayName": "Infino",
   "description": "Keyword, semantic, hybrid, and SQL retrieval for AI agents: RAG, persistent agent memory, and search over your own data, stored as plain Parquet on object storage. Local embeddings, no API key; point it at a path, a bucket, or Infino Cloud.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": {
     "name": "Infino",
     "url": "https://github.com/infino-ai"
@@ -33,6 +33,19 @@
       "type": "string",
       "title": "Infino Cloud API key",
       "description": "API key for a hosted https:// endpoint. Leave blank for a local path or bucket URI. The key's capabilities decide what the agent may do; the server itself has no write gate.",
+      "required": false
+    },
+    "code_search": {
+      "type": "boolean",
+      "title": "Code search",
+      "description": "Turn on to search the code of the project you open: adds the infino_code_* tools over an index of its files, kept in .infino/ at the project root and built on the first question. Off by default.",
+      "default": false,
+      "required": false
+    },
+    "code_database": {
+      "type": "string",
+      "title": "Infino Cloud database for code",
+      "description": "Optional, with code search on and a hosted endpoint above. Names the database of your account the code index is also written to, which adds search by meaning. Leave blank to keep your code on this machine. Use a database of its own for each project.",
       "required": false
     }
   }
