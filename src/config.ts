@@ -7,6 +7,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ConnectOptions } from "@infino-ai/infino";
+import { ApiKey } from "./api-key.js";
 import { errText as translate } from "./guards.js";
 
 // --- connection (env-configured, opened once at startup) -------------------
@@ -18,7 +19,8 @@ import { errText as translate } from "./guards.js";
 //     (AWS S3 uses the default endpoint; for an S3-compatible store — Cloudflare
 //     R2, MinIO, Backblaze B2 — set AWS_ENDPOINT_URL alongside the AWS_* keys);
 //   - an https://<host>/<database> URI       → the hosted Infino Cloud service,
-//     authenticated with an API key (INFINO_API_KEY).
+//     authenticated with an API key (INFINO_API_KEY, or a file holding it
+//     named by INFINO_API_KEY_FILE, which is read again when the key is refused).
 
 /** How much of an Infino Cloud account a connection with the features on
  * reaches (INFINO_MCP_SCOPE), widest first:
@@ -42,8 +44,10 @@ export interface ServerConfig {
   uri: string;
   /** Whether `uri` is a hosted Infino Cloud database. */
   isHosted: boolean;
-  /** The API key for a hosted connection, if one is set. */
-  apiKey: string | undefined;
+  /** The API key for a hosted connection, if one is set: from a file
+   * (INFINO_API_KEY_FILE), which a refused key reads again, or fixed
+   * (INFINO_API_KEY). */
+  apiKey: ApiKey | undefined;
   /** Whether infino_ask was asked for (INFINO_MCP_ASK). */
   askTool: boolean;
   /** Whether infino_web_fetch was asked for (INFINO_MCP_WEB_FETCH). */
@@ -135,8 +139,26 @@ export function readConfig(): ServerConfig {
 
   // API key for a hosted (https://) connection. The binding also reads
   // INFINO_API_KEY on its own, but we pass it explicitly so the credential path
-  // is visible here and we can warn on an obvious misconfiguration.
-  const apiKey = process.env.INFINO_API_KEY?.trim() || undefined;
+  // is visible here and we can warn on an obvious misconfiguration. A key
+  // file (INFINO_API_KEY_FILE) wins over it: a host that rotates the key
+  // writes the new one there, and the server reads it when the old one is
+  // refused, with no restart.
+  const keyFile = process.env.INFINO_API_KEY_FILE?.trim() || undefined;
+  const envKey = process.env.INFINO_API_KEY?.trim() || undefined;
+  let apiKey: ApiKey | undefined;
+  if (keyFile !== undefined) {
+    try {
+      apiKey = ApiKey.fromFile(keyFile);
+    } catch (err) {
+      console.error(`INFINO_API_KEY_FILE: ${(err as Error).message}. The server did not start.`);
+      process.exit(1);
+    }
+    if (envKey !== undefined) {
+      console.error("INFINO_API_KEY and INFINO_API_KEY_FILE are both set: the key file is used.");
+    }
+  } else if (envKey !== undefined) {
+    apiKey = new ApiKey(envKey);
+  }
 
   // Opt into a connect-time probe so bad credentials or an unreachable bucket
   // fail at startup instead of on the first search.
@@ -236,18 +258,18 @@ export function readConfig(): ServerConfig {
       connectOptions.allowHttp = true;
     }
     if (apiKey) {
-      connectOptions.apiKey = apiKey;
+      connectOptions.apiKey = apiKey.value;
     } else {
       console.error(
-        "INFINO_MCP_URI is a hosted https:// endpoint but INFINO_API_KEY is not " +
-          "set — requests will likely be rejected with an authentication error.",
+        "INFINO_MCP_URI is a hosted https:// endpoint but neither INFINO_API_KEY nor INFINO_API_KEY_FILE " +
+          "is set — requests will likely be rejected with an authentication error.",
       );
     }
   } else {
     if (Object.keys(storageOptions).length > 0) connectOptions.storageOptions = storageOptions;
     if (apiKey) {
       console.error(
-        "INFINO_API_KEY is set but INFINO_MCP_URI is not a hosted https:// " +
+        "An API key is set but INFINO_MCP_URI is not a hosted https:// " +
           "endpoint — the key is ignored for local and object-storage connections.",
       );
     }

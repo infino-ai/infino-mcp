@@ -17,6 +17,7 @@
 // an account with no billing details, a name already taken) rather than one
 // that passes.
 
+import { type KeyRef, keyGeneration, keyValue, renewedSince } from "../api-key.js";
 import { EMPTY_RESPONSE, PlatformError, serverMessage } from "./client.js";
 
 /** Per-call wall clock. Short on purpose: a service that cannot answer a
@@ -30,11 +31,14 @@ const API_PREFIX = "/v1";
 /** `POST /v1/databases` on a name the account already has. Not a failure for
  * our purposes: the caller wanted the database to exist, and it does. */
 const HTTP_CONFLICT = 409;
+/** A key the service does not take: tried again when the key file has another. */
+const HTTP_UNAUTHORIZED = 401;
 
 /** Who to talk to. The base URL carries no database: one account holds many. */
 export interface AccountTarget {
   baseUrl: string;
-  apiKey: string;
+  /** A fixed key, or one read from a file that a 401 reads again (api-key.ts). */
+  apiKey: KeyRef;
 }
 
 export interface AccountApiOptions {
@@ -130,28 +134,37 @@ async function accountCall(
   const fetchImpl = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? ACCOUNT_TIMEOUT_MS;
   const url = `${target.baseUrl.replace(/\/+$/, "")}${API_PREFIX}${route}`;
-  const headers: Record<string, string> = {
-    authorization: `Bearer ${target.apiKey}`,
-    accept: "application/json",
+  const send = async (): Promise<Response> => {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${keyValue(target.apiKey)}`,
+      accept: "application/json",
+    };
+    if (request.contentType) headers["content-type"] = request.contentType;
+    try {
+      return await fetchImpl(url, {
+        method: request.method,
+        headers,
+        ...(request.body !== undefined ? { body: request.body } : {}),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      throw new PlatformError(
+        op,
+        0,
+        timedOut ? `no response within ${timeoutMs} ms` : `request failed: ${(err as Error).message}`,
+        { cause: err },
+      );
+    }
   };
-  if (request.contentType) headers["content-type"] = request.contentType;
 
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method: request.method,
-      headers,
-      ...(request.body !== undefined ? { body: request.body } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (err) {
-    const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    throw new PlatformError(
-      op,
-      0,
-      timedOut ? `no response within ${timeoutMs} ms` : `request failed: ${(err as Error).message}`,
-      { cause: err },
-    );
+  const keyAt = keyGeneration(target.apiKey);
+  let response = await send();
+  // A key refused as unauthenticated is tried once more when a newer one is
+  // there to try (the host rotated it, and wrote it to the key file).
+  if (response.status === HTTP_UNAUTHORIZED && renewedSince(target.apiKey, keyAt)) {
+    await response.body?.cancel();
+    response = await send();
   }
 
   const text = await response.text();

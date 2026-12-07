@@ -51,6 +51,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { connect } from "@infino-ai/infino";
 import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
+import { followingKey } from "./api-key.js";
 import { readConfig } from "./config.js";
 import { embedderInfo, warmEmbedder } from "./embedding.js";
 import { errText as translate } from "./guards.js";
@@ -131,6 +132,13 @@ const reopened =
 let db: Db;
 try {
   db = reopened ? reopened() : connect(uri, connectOptions);
+  // A hosted connection whose key comes from a file follows that file: a call
+  // refused as unauthenticated reads it again and, if it holds a new key, is
+  // made again on a connection opened with that key (api-key.ts).
+  if (isHosted && apiKey?.file !== undefined) {
+    const key = apiKey;
+    db = followingKey(db, () => connect(uri, { ...connectOptions, apiKey: key.value }), key);
+  }
 } catch (err) {
   const refusal = translate(err, { hosted: isHosted });
   // The refusal of a plain http:// address names the SDK's options; here the

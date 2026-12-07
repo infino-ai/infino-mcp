@@ -9,6 +9,7 @@
 // connection; an embedded catalog has none of these. The wire itself belongs
 // to the client under platform/; this file is what the tools ask of it.
 
+import type { KeyRef } from "./api-key.js";
 import { accountFeatures } from "./platform/account.js";
 import { PlatformDb, PlatformError, type AskRequest, type CheckedRows } from "./platform/client.js";
 import { GRAPH_TIMEOUT_MS, graphConnector, type GraphConnector } from "./platform/graph-expand.js";
@@ -147,7 +148,7 @@ export class AgentApi {
 
   constructor(
     private readonly endpoint: HostedEndpoint,
-    private readonly apiKey: string,
+    private readonly apiKey: KeyRef,
     private readonly fetchImpl: Fetch = fetch,
   ) {
     const target = { baseUrl: endpoint.base, database: endpoint.database, apiKey };
