@@ -189,8 +189,15 @@ export const DEFAULT_SEARCH_K = Number(process.env.INFINO_MCP_CODE_SEARCH_K ?? 1
 export const MAX_FIND_LIMIT = 500;
 
 /** Matching lines a `find` returns when the call names no limit
- * (INFINO_MCP_CODE_FIND_LIMIT). */
-export const DEFAULT_FIND_LIMIT = Number(process.env.INFINO_MCP_CODE_FIND_LIMIT ?? MAX_FIND_LIMIT);
+ * (INFINO_MCP_CODE_FIND_LIMIT). The tool schema takes this as its default and
+ * requires a positive integer up to MAX_FIND_LIMIT, so an empty, non-numeric
+ * or out-of-range value falls back rather than failing every call. */
+export const DEFAULT_FIND_LIMIT = findLimitFromEnv();
+
+function findLimitFromEnv(): number {
+  const n = Number(process.env.INFINO_MCP_CODE_FIND_LIMIT);
+  return Number.isInteger(n) && n > 0 && n <= MAX_FIND_LIMIT ? n : MAX_FIND_LIMIT;
+}
 
 /** Chunks embedded per model call. */
 export const EMBED_BATCH = 32;
