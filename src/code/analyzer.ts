@@ -35,16 +35,16 @@ export const UNRECORDED_LOCAL_ANALYZER: Analyzer = "ascii_lower";
  * bare column gets. */
 export const PLATFORM_DEFAULT_ANALYZER: Analyzer = "standard";
 
-/** The analyzer `cx index --db` asks the platform for when --analyzer is not
- * given. Code is not prose: `standard` follows UAX #29, whose word rules keep
- * `self.reconcile_tombstone_seqs` and `inner.reconcile_tombstone_seqs` as one
- * token each, so a find for the identifier alone missed four of its five
- * occurrences in the pinned infino clone (1/1 against the local index's 5/2;
- * `env::var` 137 against 147). `ascii_lower` splits on `.`, `_` and `::`, the
- * AND over its tokens finds every candidate, and the literal check restores
- * exactness. The value is sent on the wire and recorded in the manifest, so
- * nothing here assumes what the table has - it declares it. */
-export const HOSTED_DEFAULT_ANALYZER: Analyzer = "ascii_lower";
+/** The analyzer a first load asks the platform for. `standard`, because the
+ * service no longer takes `ascii_lower` (it answers 400, naming `standard`,
+ * `keyword` and `pattern`), so asking for it left the table uncreated.
+ * `standard` follows UAX #29, whose word rules keep `self.parse_config` as
+ * one token where `ascii_lower` split on `.`, `_` and `::`: the keyword half
+ * of a search over the platform's copy matches a bare identifier less often.
+ * Exact-text find is not affected, since it reads the local index. The value
+ * is sent on the wire and recorded in the manifest, so nothing here assumes
+ * what the table has - it declares it. */
+export const HOSTED_DEFAULT_ANALYZER: Analyzer = "standard";
 
 /** The analyzer a manifest's table was built with. Every reader goes through
  * here so the fallback for an absent value lives in one place, and the
