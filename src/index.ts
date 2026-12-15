@@ -417,7 +417,8 @@ const server = new McpServer(
           "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n") +
       // How a window relative to now is read, after what the tables are and
       // before the code and writing paragraphs (data-windows.ts).
-      DATA_WINDOWS_TEXT + "\n\n" +
+      DATA_WINDOWS_TEXT +
+      "\n\n" +
       (codeRoot ? codeInstructions(codeCloud !== undefined) + "\n\n" : "") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly

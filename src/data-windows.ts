@@ -7,9 +7,11 @@
  * ingest that lags) that window is empty or partial, and the agent answers
  * for it anyway. Counting back from the newest row gives the same window over
  * data that is current and the right one over data that is not, so the rule
- * holds for every connection. */
+ * holds for every connection. It costs one extra max() query per windowed
+ * question, including over current data. */
 export const DATA_WINDOWS_TEXT =
   "A window relative to now - the last 30 days, this week, this month, recently - counts back from the " +
-  "newest row of the tables the question reads: find the largest value of their time column first. Where " +
-  "that is before today's date, count back from it rather than from today, and state the dates the window " +
-  "covers.";
+  "newest row of the tables the question reads: find the largest value of the time column the question " +
+  "filters on, or, if it filters on none, the column that dates the rows it asks about, never an unrelated " +
+  "expiry or update column. Where that value is before today's date, count back from it rather than from " +
+  "today, and state the dates the window covers. If there is no such column, say so and use today.";

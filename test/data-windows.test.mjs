@@ -23,9 +23,11 @@ test("the instructions count a relative window back from the newest row", async 
   );
   after(() => client.close());
   const instructions = client.getInstructions();
-  assert.match(DATA_WINDOWS_TEXT, /newest row/);
-  assert.match(DATA_WINDOWS_TEXT, /rather than from today/);
-  assert.match(DATA_WINDOWS_TEXT, /state the dates/);
+  assert.match(instructions, /newest row/);
+  assert.match(instructions, /time column the question filters on/);
+  assert.match(instructions, /rather than from today/);
+  assert.match(instructions, /state the dates/);
+  assert.doesNotMatch(instructions, /largest value of their time column/);
   // Once, after what the tables are and before the paragraph on writing.
   assert.equal(instructions.split(DATA_WINDOWS_TEXT).length, 2);
   assert.ok(instructions.indexOf(DATA_WINDOWS_TEXT) < instructions.indexOf("Writing data, in order"));
