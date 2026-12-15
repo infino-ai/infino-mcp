@@ -83,6 +83,7 @@ import {
   localDatabaseTables,
   readDatabaseTables,
 } from "./tools/table-text.js";
+import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 
 /** The budgets of one request by the tools that read rows over the service's
  * REST routes. An MCP client commonly gives a tool call a minute, so a
@@ -414,6 +415,9 @@ const server = new McpServer(
           "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
           "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
           "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n") +
+      // How a window relative to now is read, after what the tables are and
+      // before the code and writing paragraphs (data-windows.ts).
+      DATA_WINDOWS_TEXT + "\n\n" +
       (codeRoot ? codeInstructions(codeCloud !== undefined) + "\n\n" : "") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly
