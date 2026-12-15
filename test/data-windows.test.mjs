@@ -11,7 +11,7 @@ import { DATA_WINDOWS_TEXT } from "../dist/data-windows.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
-test("the instructions count a relative window back from the newest row", async () => {
+test("the instructions count a relative window back from the newest row not after today", async () => {
   const client = new Client({ name: "data-windows", version: "0.0.0" });
   await client.connect(
     new StdioClientTransport({
@@ -25,6 +25,8 @@ test("the instructions count a relative window back from the newest row", async 
   const instructions = client.getInstructions();
   assert.match(instructions, /newest row/);
   assert.match(instructions, /time column the question filters on/);
+  assert.match(instructions, /largest value not after today's date/);
+  assert.match(instructions, /no value not after today's date/);
   assert.match(instructions, /rather than from today/);
   assert.match(instructions, /state the dates/);
   assert.doesNotMatch(instructions, /largest value of their time column/);
