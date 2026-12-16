@@ -42,6 +42,13 @@
 // INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
 // are otherwise not registered.
 //
+// A third backend: an OpenSearch cluster that runs the Infino plugin
+// (INFINO_MCP_URI=opensearch+https://<cluster>). The binding is not opened;
+// the same read tools call the plugin's mirror of the hosted API over REST
+// (opensearch/), as the person the server serves, with their own OpenSearch
+// credentials, so the cluster's security applies to every call. It is always
+// read-only.
+//
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
 // groups in the order a client lists them.
@@ -52,6 +59,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { connect } from "@infino-ai/infino";
 import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
+import { BlockingPlatform } from "./opensearch/blocking.js";
+import { OPENSEARCH_DATABASE, openSearchCatalog } from "./opensearch/connection.js";
+import { OPENSEARCH_PREFIX } from "./platform/client.js";
 import { embedderInfo, warmEmbedder } from "./embedding.js";
 import { errText as translate } from "./guards.js";
 import { LocalTables, catalogConnection, catalogSignature } from "./local.js";
@@ -106,6 +116,7 @@ const {
   table,
   textColumn,
   connectOptions,
+  openSearch,
 } = readConfig();
 
 // The fixed table's main text column where the host named it
@@ -125,7 +136,7 @@ function stopOnTextColumn(err: unknown): void {
 // that is reopened when the catalog changed; every other connection is
 // opened once, here.
 const reopened =
-  !isHosted && !/^memory:/i.test(uri) && table !== undefined
+  !isHosted && !openSearch && !/^memory:/i.test(uri) && table !== undefined
     ? catalogConnection(
         (): Db => connect(uri, connectOptions),
         () => catalogSignature(uri),
@@ -134,7 +145,28 @@ const reopened =
 
 let db: Db;
 try {
-  db = reopened ? reopened() : connect(uri, connectOptions);
+  if (openSearch) {
+    // The cluster's indices, read through the interface the binding's
+    // catalog offers: every call one request to the plugin, made as the
+    // person, on the budgets of the other REST reads.
+    const platform = new BlockingPlatform(
+      {
+        baseUrl: openSearch.baseUrl,
+        database: OPENSEARCH_DATABASE,
+        authorization: openSearch.authorization,
+        prefix: OPENSEARCH_PREFIX,
+      },
+      { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
+    );
+    // It serves the read calls the tools make and refuses every other with
+    // the reason (opensearch/connection.ts).
+    db = openSearchCatalog(platform.invoke, openSearch.caller) as unknown as Db;
+    // INFINO_MCP_VALIDATE: credentials the cluster refuses stop the server
+    // now rather than on the first call.
+    if (connectOptions.validate) db.listTables();
+  } else {
+    db = reopened ? reopened() : connect(uri, connectOptions);
+  }
 } catch (err) {
   const refusal = translate(err, { hosted: isHosted });
   // The refusal of a plain http:// address names the SDK's options; here the
@@ -171,7 +203,9 @@ const { version } = JSON.parse(readFileSync(new URL("../package.json", import.me
 // Asked of the service before the server is made, since the fixed table's
 // description goes into the instructions and the tool text; nothing here is
 // registered or served yet.
-const ctx: ToolContext = { db, hosted: isHosted, readOnly, scope };
+// An OpenSearch cluster is reached over the network as a hosted database
+// is, so its tools say so too (`openWorldHint`).
+const ctx: ToolContext = { db, hosted: isHosted || openSearch !== undefined, readOnly, scope };
 
 // --- Infino Cloud: the account's features, asked once at startup -------------
 //
@@ -484,7 +518,8 @@ await server.connect(transport);
 // Once the client is answered, the local model starts loading if asked to.
 warmEmbedder();
 console.error(
-  `infino MCP server ready on stdio (uri: ${uri}, mode: ${isHosted ? "hosted" : "embedded"}, ` +
+  `infino MCP server ready on stdio (uri: ${uri}, ` +
+    `mode: ${openSearch ? `opensearch, as ${openSearch.caller}` : isHosted ? "hosted" : "embedded"}, ` +
     `embedder: ${embedderInfo()}, agent tools: ${agentTools ? "on" : "off"}, ` +
     `ask: ${agentTools && ask ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"}, scope: ${scope}, ` +
     `table: ${ctx.table ?? "none"})`,

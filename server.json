@@ -18,13 +18,31 @@
       "environmentVariables": [
         {
           "name": "INFINO_MCP_URI",
-          "description": "Data to serve: a local path, an s3://|az:// bucket URI, or a hosted https://<host>/<database> endpoint (Infino Cloud). Optional — defaults to a durable per-user directory (~/.infino/mcp) so data persists across restarts, falling back to an ephemeral memory:// catalog only if that directory can't be created.",
+          "description": "Data to serve: a local path, an s3://|az:// bucket URI, a hosted https://<host>/<database> endpoint (Infino Cloud), or an opensearch+https://<host>:<port> cluster that runs the Infino plugin (read-only, as the person whose OpenSearch credentials are set). Optional — defaults to a durable per-user directory (~/.infino/mcp) so data persists across restarts, falling back to an ephemeral memory:// catalog only if that directory can't be created.",
           "isRequired": false,
           "format": "string"
         },
         {
           "name": "INFINO_API_KEY",
-          "description": "API key for a hosted (https://) Infino Cloud endpoint. Required when INFINO_MCP_URI is an https:// URI; ignored for local and object-storage connections.",
+          "description": "API key for a hosted (https://) Infino Cloud endpoint. Required when INFINO_MCP_URI is an https:// URI; ignored for local and object-storage connections. Set beside an opensearch+https:// URI it stops the server: that connection never uses an Infino key.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_OPENSEARCH_USER",
+          "description": "With an opensearch+https:// INFINO_MCP_URI: the OpenSearch user the server calls the cluster as, the person the agent works for. Goes with INFINO_OPENSEARCH_PASSWORD (basic auth).",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_OPENSEARCH_PASSWORD",
+          "description": "That OpenSearch user's password, sent with basic auth.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "INFINO_OPENSEARCH_TOKEN",
+          "description": "With an opensearch+https:// INFINO_MCP_URI, instead of a user and password: a bearer token the cluster's security plugin accepts for the person. Setting both ways, or neither, stops the server.",
           "isRequired": false,
           "format": "string"
         },

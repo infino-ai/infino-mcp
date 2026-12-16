@@ -17,25 +17,28 @@
 // an account with no billing details, a name already taken) rather than one
 // that passes.
 
-import { EMPTY_RESPONSE, PlatformError, serverMessage } from "./client.js";
+import {
+  EMPTY_RESPONSE,
+  PlatformError,
+  authorizationOf,
+  prefixOf,
+  serverMessage,
+  type ApiTarget,
+} from "./client.js";
 
 /** Per-call wall clock. Short on purpose: a service that cannot answer a
  * metadata read in ten seconds is a failure to report rather than one to
  * wait out. */
 const ACCOUNT_TIMEOUT_MS = 10_000;
 
-/** The API version prefix, as on a database's routes. */
-const API_PREFIX = "/v1";
-
 /** `POST /v1/databases` on a name the account already has. Not a failure for
  * our purposes: the caller wanted the database to exist, and it does. */
 const HTTP_CONFLICT = 409;
 
-/** Who to talk to. The base URL carries no database: one account holds many. */
-export interface AccountTarget {
-  baseUrl: string;
-  apiKey: string;
-}
+/** Who to talk to. The base URL carries no database: one account holds
+ * many. The route prefix and the credential are the target's, as on a
+ * database's routes (`ApiTarget`). */
+export type AccountTarget = ApiTarget;
 
 export interface AccountApiOptions {
   /** Injected for tests; defaults to the global fetch. */
@@ -129,11 +132,10 @@ async function accountCall(
 ): Promise<string> {
   const fetchImpl = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? ACCOUNT_TIMEOUT_MS;
-  const url = `${target.baseUrl.replace(/\/+$/, "")}${API_PREFIX}${route}`;
-  const headers: Record<string, string> = {
-    authorization: `Bearer ${target.apiKey}`,
-    accept: "application/json",
-  };
+  const url = `${target.baseUrl.replace(/\/+$/, "")}${prefixOf(target)}${route}`;
+  const authorization = authorizationOf(target);
+  if (!authorization) throw new PlatformError(op, 0, "no credential to call the account's routes with");
+  const headers: Record<string, string> = { authorization, accept: "application/json" };
   if (request.contentType) headers["content-type"] = request.contentType;
 
   let response: Response;

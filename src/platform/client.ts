@@ -67,8 +67,14 @@ const HTTP_SERVICE_UNAVAILABLE = 503;
 /** The service is declining for now; retryable when it says when. */
 const HTTP_OVERWHELMED = 529;
 
-/** The API version prefix every route lives under. */
-const API_PREFIX = "/v1";
+/** The path every route of Infino Cloud's API lives under: `/v1/<op>/<db>`. */
+export const API_PREFIX = "/v1";
+
+/** The path the same routes live under on an OpenSearch cluster that runs
+ * the Infino plugin: `/_plugins/_infino/v1/<op>/<db>`, the same requests and
+ * answers, each index the caller may read served as a table, under the
+ * caller's own OpenSearch roles. */
+export const OPENSEARCH_PREFIX = "/_plugins/_infino/v1";
 
 /** Response and request encodings the service negotiates on. */
 const JSON_CONTENT_TYPE = "application/json";
@@ -96,13 +102,37 @@ const ASK_MARGIN_SECS = 60;
 
 // --- public types ---------------------------------------------------------------
 
-/** An Infino Cloud database: where it is, which database, and the key that
- * opens it. */
-export interface PlatformTarget {
+/** Where the API is served and who is calling it. Infino Cloud names an
+ * API key, sent as a bearer credential under `/v1`; another server of the
+ * same routes (an OpenSearch cluster, `OPENSEARCH_PREFIX`) names its own
+ * prefix and the whole `authorization` header its caller signs in with. */
+export interface ApiTarget {
   baseUrl: string;
-  database: string;
-  apiKey: string;
+  /** The Infino Cloud API key. Sent as `Bearer <apiKey>` when the target
+   * names no `authorization`. */
+  apiKey?: string;
+  /** The `authorization` header every call carries, in place of the bearer
+   * API key: `Basic …` or `Bearer …` for an OpenSearch user. */
+  authorization?: string;
+  /** The path in front of every route (`API_PREFIX` when absent). */
+  prefix?: string;
 }
+
+/** An Infino Cloud database (or a server of the same routes): where it is,
+ * which database, and the credential that opens it. */
+export interface PlatformTarget extends ApiTarget {
+  database: string;
+}
+
+/** The `authorization` header a call to `target` carries, or undefined when
+ * it names no credential. */
+export function authorizationOf(target: ApiTarget): string | undefined {
+  if (target.authorization) return target.authorization;
+  return target.apiKey ? `Bearer ${target.apiKey}` : undefined;
+}
+
+/** The path in front of `target`'s routes. */
+export const prefixOf = (target: ApiTarget): string => target.prefix ?? API_PREFIX;
 
 /** What one logical call cost: the final status, the round trip of the
  * attempt that answered, how many retries the loop took, the tokens the
@@ -318,6 +348,9 @@ export class PlatformError extends Error {
 
   readonly status: number;
   readonly op: string;
+  /** The server's own words (or the transport's), without the op and status
+   * the message leads with. */
+  readonly detail: string;
   /** The server's `Retry-After`, in seconds, when the failure carried one. */
   readonly retryAfterSecs?: number;
   /** Whether the call ran out of its client's deadline (`deadlineMs`) rather
@@ -338,6 +371,7 @@ export class PlatformError extends Error {
     this.name = "PlatformError";
     this.op = op;
     this.status = status;
+    this.detail = message;
     if (options?.retryAfterSecs !== undefined) this.retryAfterSecs = options.retryAfterSecs;
     this.pastDeadline = options?.pastDeadline === true;
   }
@@ -386,6 +420,9 @@ export function serverMessage(status: number, body: string): string {
       const parsed = JSON.parse(text) as Record<string, unknown>;
       if (typeof parsed.error === "string") return parsed.error;
       if (typeof parsed.message === "string") return parsed.message;
+      // OpenSearch's envelope: `{"error": {"type", "reason", "root_cause"}, "status"}`.
+      const reason = (parsed.error as { reason?: unknown } | null | undefined)?.reason;
+      if (typeof reason === "string") return reason;
     } catch {
       // not JSON after all: fall through to the raw text
     }
@@ -527,9 +564,9 @@ export class PlatformDb {
   private last: PlatformCallInfo | null = null;
 
   constructor(target: PlatformTarget, opts: PlatformOptions = {}) {
-    if (!target.apiKey) {
-      // Every route is bearer-only; failing here names the problem instead of
-      // letting the first call come back as an opaque 401.
+    if (!authorizationOf(target)) {
+      // Every route needs a credential; failing here names the problem
+      // instead of letting the first call come back as an opaque 401.
       throw new Error("an Infino Cloud database needs an API key");
     }
     this.target = { ...target, baseUrl: target.baseUrl.replace(/\/+$/, "") };
@@ -1101,14 +1138,144 @@ export class PlatformDb {
     k: number,
     projection: string[],
     rerank?: ReadChecks["rerank"],
+    mode: "Or" | "And" = "Or",
   ): Promise<RowRecord[]> {
     return this.withRerank({ rerank }, (asked) =>
       this.postJson(
         "bm25_search",
-        { table_name: table, field_name: field, query, k, mode: "Or", projection, ...readChecks(asked) },
+        { table_name: table, field_name: field, query, k, mode, projection, ...readChecks(asked) },
         true,
       ).then((exchange) => this.checkedRows(exchange, "bm25_search").rows),
     );
+  }
+
+  /** `POST /v1/vector_search/{db}` with `query`: the `k` rows nearest
+   * `vector` by `field`, nearest first, each with its distance as `score`,
+   * for a caller that embedded the query itself. `filter` ranks only among
+   * the rows whose full-text column matches. */
+  async vectorSearch(
+    table: string,
+    field: string,
+    vector: readonly number[],
+    k: number,
+    opts: { projection?: string[]; filter?: { column: string; query: string; mode?: "Or" | "And" } } = {},
+  ): Promise<RowRecord[]> {
+    const { projection, filter } = opts;
+    return this.rows(
+      await this.postJson(
+        "vector_search",
+        {
+          table_name: table,
+          field_name: field,
+          query: Array.from(vector),
+          k,
+          ...(projection ? { projection } : {}),
+          ...(filter
+            ? { filter: { field_name: filter.column, query: filter.query, mode: filter.mode ?? "Or" } }
+            : {}),
+        },
+        true,
+      ),
+      "vector_search",
+    );
+  }
+
+  /** `POST /v1/hybrid_search/{db}` with `vector_query`: BM25 over
+   * `textField` fused with the rows nearest `vector` by `vectorField`, for a
+   * caller that embedded the query itself (`hybridSearch` has the service
+   * embed it). */
+  async hybridSearchVector(
+    table: string,
+    textField: string,
+    textQuery: string,
+    vectorField: string,
+    vector: readonly number[],
+    k: number,
+    projection: string[],
+    mode: "Or" | "And" = "Or",
+  ): Promise<RowRecord[]> {
+    return this.rows(
+      await this.postJson(
+        "hybrid_search",
+        {
+          table_name: table,
+          text_field: textField,
+          text_query: textQuery,
+          mode,
+          vector_field: vectorField,
+          vector_query: Array.from(vector),
+          k,
+          projection,
+        },
+        true,
+      ),
+      "hybrid_search",
+    );
+  }
+
+  /** `POST /v1/token_match/{db}`: every row whose `field` holds any (`Or`)
+   * or every (`And`) token of `query`, unranked. */
+  async tokenMatch(
+    table: string,
+    field: string,
+    query: string,
+    opts: { mode?: "Or" | "And"; projection?: string[] } = {},
+  ): Promise<RowRecord[]> {
+    return this.rows(
+      await this.postJson(
+        "token_match",
+        {
+          table_name: table,
+          field_name: field,
+          query,
+          mode: opts.mode ?? "Or",
+          ...(opts.projection ? { projection: opts.projection } : {}),
+        },
+        true,
+      ),
+      "token_match",
+    );
+  }
+
+  /** `POST /v1/exact_match/{db}`: every row whose `field` is `value` whole. */
+  async exactMatch(
+    table: string,
+    field: string,
+    value: string,
+    opts: { projection?: string[] } = {},
+  ): Promise<RowRecord[]> {
+    return this.rows(
+      await this.postJson(
+        "exact_match",
+        {
+          table_name: table,
+          field_name: field,
+          value,
+          ...(opts.projection ? { projection: opts.projection } : {}),
+        },
+        true,
+      ),
+      "exact_match",
+    );
+  }
+
+  /** `POST /v1/count/{db}`: how many rows `tokenMatch` would return. */
+  async count(table: string, field: string, query: string, mode: "Or" | "And" = "Or"): Promise<number> {
+    const exchange = await this.postJson(
+      "count",
+      { table_name: table, field_name: field, query, mode },
+      true,
+    );
+    const count = (this.parseJson(exchange, "count") as { count?: unknown } | null)?.count;
+    if (typeof count === "bigint") return Number(count);
+    if (typeof count !== "number") {
+      throw new PlatformError(
+        "count",
+        exchange.status,
+        `expected a numeric "count", got ${exchange.text.slice(0, 200)}`,
+      );
+    }
+    return count;
   }
 
   // --- the service's own retrieval loop ---
@@ -1228,7 +1395,7 @@ export class PlatformDb {
   }
 
   private url(route: string, query?: Record<string, string>, suffix = ""): string {
-    let url = `${this.target.baseUrl}${API_PREFIX}/${route}/${encodeURIComponent(this.target.database)}${suffix}`;
+    let url = `${this.target.baseUrl}${prefixOf(this.target)}/${route}/${encodeURIComponent(this.target.database)}${suffix}`;
     if (query) url += `?${new URLSearchParams(query).toString()}`;
     return url;
   }
@@ -1246,7 +1413,7 @@ export class PlatformDb {
    * no request starts after it, the one in flight is abandoned at it, and a
    * wait that would outlive it is not taken. */
   private async call(spec: CallSpec): Promise<Exchange> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.target.apiKey}` };
+    const headers: Record<string, string> = { authorization: authorizationOf(this.target)! };
     if (spec.acceptJson) headers.accept = JSON_CONTENT_TYPE;
     if (spec.contentType) headers["content-type"] = spec.contentType;
     const url = this.url(spec.route ?? spec.op, spec.query, spec.suffix);
