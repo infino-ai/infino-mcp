@@ -368,7 +368,7 @@ if (codeRoot) {
  * it is given. */
 const CITE_ROWS_TEXT =
   "Cite the rows an answer rests on. Where a table's rows each have their own link - a message's permalink, a " +
-  "page's URL - infino_describe_table and infino_list_databases name it as `link_column`. Pass `links: true` to " +
+  "page's URL - infino_describe_table names it as `link_column`. Pass `links: true` to " +
   "a search or infino_sql to have every row come back with it (a find always does): cite each row as a " +
   "markdown link to that link, with words " +
   "naming the row as its text, never by an id, and never give a row a link it did not carry. Before giving the " +
