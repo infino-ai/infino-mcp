@@ -54,6 +54,12 @@ function searchProjection(
   return [...new Set([...base, ...cite, "_id", "score"])];
 }
 
+// The columns a hit of a table of this shape is cited by: its link column and
+// the title that is the link's text. None where the table has no link column.
+function citeColumns(shape: TableShape): string[] {
+  return shape.linkColumn ? [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])] : [];
+}
+
 // What a hit's `score` means differs per tool, and the direction flips: the
 // engine reports vector kNN as a distance and BM25/RRF as relevance. Every
 // search response says which, so a client never ranks or thresholds backwards.
@@ -169,9 +175,7 @@ export function registerSearchTools(
       const projection = searchProjection(
         args.columns,
         textCol,
-        args.links !== true || !shape.linkColumn
-          ? []
-          : [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])],
+        args.links === true ? citeColumns(shape) : [],
       );
       const rerank = { question, k };
       const t0 = performance.now();
@@ -263,14 +267,12 @@ export function registerSearchTools(
   // service describes the table, else as the binding's schema documents do.
   // A table neither describes has none named, and its hits are as asked.
   async function citeColumnsOf(table: string): Promise<string[]> {
-    const named = (shape: TableShape) =>
-      shape.linkColumn ? [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])] : [];
     if (data) {
-      const described = await data.shape(undefined, table).then(named, () => null);
+      const described = await data.shape(undefined, table).then(citeColumns, () => null);
       if (described) return described;
     }
     try {
-      return named(byBinding.shape(table));
+      return citeColumns(byBinding.shape(table));
     } catch {
       return [];
     }

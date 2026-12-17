@@ -200,6 +200,9 @@ function searchedVectorColumns(sql: string): Map<number, VectorSlot> {
 // since a statement may name a table created a moment ago.
 const TABLES_TTL_MS = 60_000;
 
+// The name the link lookup reads each row's key under, as a string.
+export const LINK_KEY_ALIAS = "__infino_link_key";
+
 // A statement that reads: what can be ordered, budgeted and expanded on an
 // account with the agent tools on. A write's result is returned as it came.
 const READ_STATEMENT = /^\s*(?:select|with)\b/i;
@@ -224,6 +227,19 @@ export function writeWord(code: string): string | null {
   const lead = /^\s*(\w+)/.exec(code)?.[1] ?? "";
   if (!READ_STATEMENT.test(code)) return lead.toUpperCase() || "an empty statement";
   return WRITE_WORD.exec(code.replace(QUOTED, "''"))?.[0].toUpperCase() ?? null;
+}
+
+/** The statement that reads the link column `link` of the rows of `table`
+ * whose `key` is one of `values`, each row's key under LINK_KEY_ALIAS as a
+ * string. Every key travels as a string literal: an `_id` is too wide for a
+ * number, so it is compared as a string and read back as one, and the rows
+ * match on the same digits the read returned. */
+export function linkLookupSql(table: string, key: string, link: string, values: readonly string[]): string {
+  const keyRead = key === ENGINE_ID_COLUMN ? `CAST(${ENGINE_ID_COLUMN} AS VARCHAR)` : sqlIdentifier(key);
+  return (
+    `SELECT ${keyRead} AS ${sqlIdentifier(LINK_KEY_ALIAS)}, ${sqlIdentifier(link)} FROM ${sqlIdentifier(table)} ` +
+    `WHERE ${sqlIdentifier(key)} IN (${values.map(sqlLiteral).join(", ")})`
+  );
 }
 
 export function registerSqlTool(
@@ -298,15 +314,9 @@ export function registerSqlTool(
           .map(String),
       ),
     ];
-    const listed = values.map((v) => (key === ENGINE_ID_COLUMN ? v : sqlLiteral(v))).join(", ");
     try {
-      const found = await data
-        .client(other)
-        .querySql(
-          `SELECT ${sqlIdentifier(key)}, ${sqlIdentifier(link)} FROM ${sqlIdentifier(shape.table)} ` +
-            `WHERE ${sqlIdentifier(key)} IN (${listed})`,
-        );
-      const byKey = new Map(found.map((row) => [String(row[key]), row[link]]));
+      const found = await data.client(other).querySql(linkLookupSql(shape.table, key, link, values));
+      const byKey = new Map(found.map((row) => [String(row[LINK_KEY_ALIAS]), row[link]]));
       return {
         rows: rows.map((row) => {
           const at = row[key] == null ? undefined : byKey.get(String(row[key]));
