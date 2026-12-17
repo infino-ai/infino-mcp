@@ -26,9 +26,6 @@ export interface ToolContext {
    * tools that write are not registered, and infino_sql runs reads only.
    * Absent reads as off. */
   readOnly?: boolean;
-  /** Whether a search or infino_sql read returns each row's link when the
-   * call does not say (INFINO_MCP_LINKS). Absent reads as off. */
-  links?: boolean;
   /** The account's data over the service's REST routes, on an Infino Cloud
    * account with the features on: the one owner of the clients (one per
    * database, the connected one the default) and of what the process

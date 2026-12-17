@@ -228,7 +228,7 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope, table, described, tables, local, links: linksByDefault }: ToolContext,
+  { db, hosted, data, readOnly, scope, table, described, tables, local }: ToolContext,
   agent: AgentContext | null,
 ): void {
   // The table the session is held to in the `table` scope, if it is.
@@ -701,7 +701,7 @@ export function registerSqlTool(
                 .optional()
                 .describe(
                   "true: over a table whose rows each have their own link, every row of a read comes back with it, " +
-                    "read by the row's key where the statement did not select it; false: rows as selected. Absent, as the server is set.",
+                    "read by the row's key where the statement did not select it. Pass it when the answer will cite rows.",
                 ),
             }
           : {}),
@@ -780,7 +780,7 @@ export function registerSqlTool(
             budget: budget ?? budgetByDefault,
             expand,
             share,
-            links: (links ?? linksByDefault) === true,
+            links: links === true,
           };
           if (other !== undefined) return await readOnDatabase(other, extras, sent, question, about);
           if (agentApi && agentTools) {
@@ -823,9 +823,7 @@ export function registerSqlTool(
           if (reads) return await readResult(extras, rows as RowRecord[], tookMs);
           if (READ_STATEMENT.test(code)) {
             const linked =
-              (links ?? linksByDefault) === true
-                ? await withLinks(code, rows as RowRecord[])
-                : { rows: rows as RowRecord[] };
+              links === true ? await withLinks(code, rows as RowRecord[]) : { rows: rows as RowRecord[] };
             return ok({
               rows: linked.rows,
               ...(linked.links ? { links: linked.links } : {}),

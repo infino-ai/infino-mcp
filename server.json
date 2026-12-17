@@ -101,12 +101,6 @@
           "format": "string"
         },
         {
-          "name": "INFINO_MCP_LINKS",
-          "description": "Set (1/true/yes/on) to have a search or infino_sql read that leaves `links` out return each row's link, over a table with a link column. Off unless set.",
-          "isRequired": false,
-          "format": "string"
-        },
-        {
           "name": "INFINO_MCP_ALLOW_HTTP",
           "description": "Set (1/true/yes/on) to connect to a hosted http:// address on a host other than this machine, such as a service inside a private network with no TLS. The API key and the data are then sent unencrypted.",
           "isRequired": false,
