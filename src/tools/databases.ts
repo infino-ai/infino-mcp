@@ -11,13 +11,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { findColumns } from "../platform/rows.js";
 import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
+import { rowCitation } from "./table-text.js";
 
 /** Databases whose tables one listing of the account reads: each is one
  * request to the service, all made at once. The databases past it are still
  * named, and a call naming one lists its tables. */
 export const LISTED_DATABASES_MAX = 50;
 
-export function registerDatabaseTools(server: McpServer, { hosted, data, apiTools }: ToolContext): void {
+export function registerDatabaseTools(server: McpServer, { hosted, data }: ToolContext): void {
   if (!data) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
@@ -99,10 +100,8 @@ export function registerDatabaseTools(server: McpServer, { hosted, data, apiTool
             (shape.primaryText !== ""
               ? `; infino_find with database "${name}" and table "${table}" matches its ${findColumns(shape).join(", ")}`
               : "; no column is full-text indexed, so there is no find over it") +
-            // Named only where it is offered (INFINO_MCP_API_TOOLS).
-            (apiTools
-              ? "; infino_table_card with the same database gives its statistics and sample rows."
-              : "."),
+            "; infino_table_card with the same database gives its statistics and sample rows.",
+          cite: rowCitation(shape),
         });
       } catch (err) {
         return fail(`list_databases failed: ${agentErr(err)}`);

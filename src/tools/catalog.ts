@@ -7,7 +7,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IndexSpec } from "@infino-ai/infino";
 import { embedderDim } from "../embedding.js";
-import { annotations, errTextFor, fail, heldTable, ok, type ToolContext } from "./context.js";
+import { agentErrFor, annotations, errTextFor, fail, heldTable, ok, type ToolContext } from "./context.js";
+import { rowCitation } from "./table-text.js";
 
 // The scalar column types the binding's schema descriptor accepts. Full-text
 // indexes require large_utf8, which is why the descriptor spells both string
@@ -18,7 +19,8 @@ const COLUMN_TYPES = ["utf8", "large_utf8", "bool", "int32", "int64", "float32",
 const VECTOR_COLUMN = "embedding";
 
 export function registerCatalogTools(server: McpServer, ctx: ToolContext): void {
-  const { db, hosted, readOnly } = ctx;
+  const { db, hosted, readOnly, data } = ctx;
+  const agentErr = agentErrFor(hosted);
   const { READ_ONLY, ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
   // In the `table` scope the listing answers for the fixed table alone.
@@ -50,7 +52,8 @@ export function registerCatalogTools(server: McpServer, ctx: ToolContext): void 
       annotations: READ_ONLY,
       description:
         "Return a table's column names and types — call before searching so you know which column to target and what " +
-        "fields each result row carries.",
+        "fields each result row carries. On Infino Cloud it also names the column holding each row's own link " +
+        "(`link_column`) and how an answer cites a row by it (`cite`).",
       inputSchema: {
         table: z.string().describe("Table name (from infino_list_tables)."),
       },
@@ -61,7 +64,18 @@ export function registerCatalogTools(server: McpServer, ctx: ToolContext): void 
           .openTable(table)
           .schema()
           .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }));
-        return ok({ table, columns });
+        if (!data) return ok({ table, columns });
+        // On Infino Cloud, which column holds each row's own link and how an
+        // answer cites a row by it: what a reader opens to check the answer.
+        const cite = await data.shape(undefined, table).then(
+          (shape) => ({
+            key_column: shape.keyColumn,
+            link_column: shape.linkColumn,
+            cite: rowCitation(shape),
+          }),
+          (err: unknown) => ({ cite: `the table's link column could not be read: ${agentErr(err)}` }),
+        );
+        return ok({ table, columns, ...cite });
       } catch (err) {
         return fail(`describe_table failed: ${errText(err)}`);
       }

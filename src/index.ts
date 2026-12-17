@@ -39,8 +39,6 @@
 // catalog too, and to an account without the agent tools, where infino_find
 // and infino_read then run over the binding (local.ts). The `table` scope
 // holds the session to it.
-// INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
-// are otherwise not registered.
 //
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
@@ -94,19 +92,8 @@ import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const {
-  uri,
-  isHosted,
-  apiKey,
-  askTool,
-  webFetchTool,
-  readOnly,
-  apiTools,
-  scope,
-  table,
-  textColumn,
-  connectOptions,
-} = readConfig();
+const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, table, textColumn, connectOptions } =
+  readConfig();
 
 // The fixed table's main text column where the host named it
 // (INFINO_MCP_TEXT_COLUMN): handed to whatever reads that table's shape.
@@ -204,15 +191,6 @@ if (endpoint && apiKey && agentTools) {
     ...(fixedText ? { textColumn: fixedText } : {}),
   });
 }
-
-// infino_table_card and infino_validate (INFINO_MCP_API_TOOLS) are routes of
-// the same accounts, so the setting means something only there.
-if (apiTools && !ctx.data) {
-  console.error(
-    "INFINO_MCP_API_TOOLS is ignored: infino_table_card and infino_validate take an Infino Cloud " +
-      "connection whose account has the agent tools on.",
-  );
-} else if (apiTools) ctx.apiTools = true;
 
 // A local catalog (a path or a bucket) set to a table (INFINO_MCP_TABLE) has
 // its tables read by their shape too, from the engine's own schema
@@ -385,6 +363,18 @@ if (codeRoot) {
   console.error(`INFINO_MCP_CODE_DATABASE is ignored: ${reason}.`);
 }
 
+/** How an answer over an Infino Cloud database names the rows it rests on:
+ * as links a reader opens, on every table that has them, and checked before
+ * it is given. */
+const CITE_ROWS_TEXT =
+  "Cite the rows an answer rests on. Where a table's rows each have their own link - a message's permalink, a " +
+  "page's URL - infino_describe_table and infino_list_databases name it as `link_column`. Pass `links: true` to " +
+  "a search or infino_sql to have every row come back with it (a find always does): cite each row as a " +
+  "markdown link to that link, with words " +
+  "naming the row as its text, never by an id, and never give a row a link it did not carry. Before giving the " +
+  "answer, check the draft with infino_cite: it names every link no row has and every sentence its linked row " +
+  "does not bear out.";
+
 const server = new McpServer(
   { name: "infino", version },
   {
@@ -398,7 +388,7 @@ const server = new McpServer(
             otherTables: ctx.tables?.otherCount ?? 0,
             describeColumns: agentApi !== null && agentTools,
             joinKeys: agentApi !== null && agentTools && held === undefined,
-            apiTools: ctx.apiTools === true,
+            apiTools: ctx.data !== undefined,
             account: reachesAccount(ctx),
             hydrate: ctx.data !== undefined && !readOnly,
             hydrateStatus: ctx.data !== undefined && readOnly,
@@ -419,6 +409,7 @@ const server = new McpServer(
       // before the code and writing paragraphs (data-windows.ts).
       DATA_WINDOWS_TEXT +
       "\n\n" +
+      (ctx.data ? CITE_ROWS_TEXT + "\n\n" : "") +
       (codeRoot ? codeInstructions(codeCloud !== undefined) + "\n\n" : "") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly

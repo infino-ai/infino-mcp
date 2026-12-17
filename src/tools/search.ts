@@ -36,11 +36,16 @@ import { fixedSearchLead } from "./table-text.js";
 // Build the returned-column projection for a search hit. A caller-supplied
 // `columns` list is honored so clients can retrieve the fields they need
 // (e.g. a path + line range to cite), with `_id` and `score` always appended
-// so every hit keeps its id and ranking score. Defaults to the (searched)
-// text column plus `_id`/`score`.
-function searchProjection(columns: string[] | undefined, textCol: string | undefined): string[] {
+// so every hit keeps its id and ranking score, and the table's link and
+// title columns (`cite`) so every hit can be cited as its link. Defaults to
+// the (searched) text column plus those.
+function searchProjection(
+  columns: string[] | undefined,
+  textCol: string | undefined,
+  cite: readonly string[] = [],
+): string[] {
   const base = columns && columns.length > 0 ? columns : textCol ? [textCol] : [];
-  return [...new Set([...base, "_id", "score"])];
+  return [...new Set([...base, ...cite, "_id", "score"])];
 }
 
 // What a hit's `score` means differs per tool, and the direction flips: the
@@ -57,6 +62,16 @@ const SCORE_KIND = {
 const SERVICE_EMBEDS_NOTE =
   " On Infino Cloud, the query for a table the service embedded is embedded by the service, with the " +
   "model that filled the table, not by this server.";
+
+/** Whether a hit carries the table's link and title columns beyond the
+ * columns asked for, so it can be cited as its link: only when asked for. */
+const LINKS_PARAM = z
+  .boolean()
+  .optional()
+  .describe(
+    "true: each hit also carries the table's link column (each row's own permalink or URL) and its title, so " +
+      "a row can be cited as a link. Pass it when the answer will cite rows.",
+  );
 
 /** What the three ranked searches say of `queries`, in their descriptions
  * and on the argument, on every kind of connection. */
@@ -128,6 +143,7 @@ export function registerSearchTools(
       column?: string;
       vectorColumn?: string;
       columns?: string[];
+      links?: boolean;
       expand?: boolean;
       database?: string;
     },
@@ -144,7 +160,13 @@ export function registerSearchTools(
         return fail(`hybrid_search: no column of '${table}' is full-text indexed; pass 'column'.`);
       }
       const vecCol = args.vectorColumn ?? shape.vectorColumn;
-      const projection = searchProjection(args.columns, textCol);
+      const projection = searchProjection(
+        args.columns,
+        textCol,
+        args.links !== true || !shape.linkColumn
+          ? []
+          : [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])],
+      );
       const rerank = { question, k };
       const t0 = performance.now();
       const rows = vecCol
@@ -228,6 +250,24 @@ export function registerSearchTools(
       return namedText(table) ?? inferTextColumn(handle);
     }
   }
+  // The columns every hit of `table` carries so it can be cited: its link
+  // column and the title that is the link's text, from the shape as the
+  // service describes the table, else as the binding's schema documents do.
+  // A table neither describes has none named, and its hits are as asked.
+  async function citeColumnsOf(table: string): Promise<string[]> {
+    const named = (shape: TableShape) =>
+      shape.linkColumn ? [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])] : [];
+    if (data) {
+      const described = await data.shape(undefined, table).then(named, () => null);
+      if (described) return described;
+    }
+    try {
+      return named(byBinding.shape(table));
+    } catch {
+      return [];
+    }
+  }
+
   // The tables as the binding's schema documents describe them.
   const byBinding =
     ctx.local ??
@@ -332,6 +372,7 @@ export function registerSearchTools(
           .describe(
             "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
+        links: LINKS_PARAM,
         filter: z
           .object({
             column: z.string().describe("Keyword-indexed (FTS) column the predicate applies to."),
@@ -347,7 +388,7 @@ export function registerSearchTools(
           ),
       },
     },
-    batched("semantic_search", async ({ table, query, k, column, vectorColumn, columns, filter }) => {
+    batched("semantic_search", async ({ table, query, k, column, vectorColumn, columns, links, filter }) => {
       try {
         const handle = db.openTable(table);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
@@ -376,7 +417,11 @@ export function registerSearchTools(
             columns: columns && columns.length > 0 ? columns : textCol ? [textCol] : [],
           });
         }
-        const projection = searchProjection(columns, textCol);
+        const projection = searchProjection(
+          columns,
+          textCol,
+          links === true ? await citeColumnsOf(table) : [],
+        );
         if (await serviceEmbeds(table, vecCol)) {
           return await searchOnService(
             "semantic_search",
@@ -437,9 +482,10 @@ export function registerSearchTools(
           .describe(
             "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the searched column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
+        links: LINKS_PARAM,
       },
     },
-    batched("keyword_search", async ({ table, query, k, column, mode, columns }) => {
+    batched("keyword_search", async ({ table, query, k, column, mode, columns, links }) => {
       try {
         const handle = db.openTable(table);
         const col = column ?? (await textColumnOf(handle, table));
@@ -447,8 +493,9 @@ export function registerSearchTools(
         if (!col) {
           return fail(`keyword_search: no text column found in '${table}' — pass 'column' explicitly.`);
         }
+        const projection = searchProjection(columns, col, links === true ? await citeColumnsOf(table) : []);
         const { value: results, tookMs } = timed(() =>
-          handle.bm25Search(col, query, k, { mode, projection: searchProjection(columns, col) }),
+          handle.bm25Search(col, query, k, { mode, projection }),
         );
         return ok({
           table,
@@ -521,6 +568,7 @@ export function registerSearchTools(
           .describe(
             "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
+        links: LINKS_PARAM,
         ...(agent
           ? {
               question: z
@@ -566,6 +614,7 @@ export function registerSearchTools(
         vectorColumn,
         mode,
         columns,
+        links,
         question,
         expand,
         database,
@@ -604,6 +653,7 @@ export function registerSearchTools(
           column,
           vectorColumn,
           columns,
+          links,
           expand,
           ...(other === undefined ? {} : { database: other }),
         });
@@ -613,6 +663,11 @@ export function registerSearchTools(
         const textCol = column ?? (await textColumnOf(handle, table));
         if (textCol === null) return noIndexedText("hybrid_search", table);
         if (!textCol) return fail(`hybrid_search: no text column in '${table}' — pass 'column'.`);
+        const projection = searchProjection(
+          columns,
+          textCol,
+          links === true ? await citeColumnsOf(table) : [],
+        );
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         if (!vecCol) {
           // A local table whose vectors sit in a table beside it: the keyword
@@ -624,7 +679,7 @@ export function registerSearchTools(
           // engine's to refuse, below.
           if (!beside) {
             const { value: results, tookMs } = timed(() =>
-              handle.bm25Search(textCol, query, k, { mode, projection: searchProjection(columns, textCol) }),
+              handle.bm25Search(textCol, query, k, { mode, projection }),
             );
             return ok({
               table,
@@ -653,16 +708,7 @@ export function registerSearchTools(
             "hybrid_search",
             { table, query, score_kind: SCORE_KIND.hybrid },
             (rows) =>
-              rows.hybridSearch(
-                table,
-                textCol,
-                vecCol,
-                query,
-                k,
-                searchProjection(columns, textCol),
-                undefined,
-                wireMode(mode),
-              ),
+              rows.hybridSearch(table, textCol, vecCol, query, k, projection, undefined, wireMode(mode)),
           );
         }
         await assertVectorWidth(handle, table, vecCol);
@@ -670,7 +716,7 @@ export function registerSearchTools(
         const { value: results, tookMs } = timed(() =>
           handle.hybridSearch(textCol, query, vecCol, vector, k, {
             mode,
-            projection: searchProjection(columns, textCol),
+            projection,
           }),
         );
         return ok({

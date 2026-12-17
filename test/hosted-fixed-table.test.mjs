@@ -235,7 +235,6 @@ const ENV = {
   INFINO_MCP_TABLE: "",
   INFINO_MCP_SCOPE: "",
   INFINO_MCP_TEXT_COLUMN: "",
-  INFINO_MCP_API_TOOLS: "",
   INFINO_MCP_READ_ONLY: "",
 };
 
@@ -294,7 +293,7 @@ test("with the agent tools on, the default column is the card's unless the host 
   assert.ok(counted.ok, counted.text);
   assert.equal(last(counted, "count").body.field_name, "content");
 
-  const { call, tools, instructions } = await serve({ ...BY_RESULT, INFINO_MCP_API_TOOLS: "1" });
+  const { call, tools, instructions } = await serve(BY_RESULT);
   for (const [name, args, route] of [
     ["infino_count", { table: "traces", query: "timeout" }, "count"],
     ["infino_token_match", { table: "traces", query: "timeout" }, "token_match"],
@@ -473,14 +472,13 @@ const toolsNamed = ({ tools, instructions }) =>
   );
 
 test("without the agent tools a fixed table is the default, described from its columns, with no agent route asked", async () => {
-  const everything = { INFINO_MCP_ASK: "1", INFINO_MCP_WEB_FETCH: "1", INFINO_MCP_API_TOOLS: "1" };
+  const everything = { INFINO_MCP_ASK: "1", INFINO_MCP_WEB_FETCH: "1" };
   const plain = await serve({}, OFF);
   const served = await serve({ ...TRACES, ...everything }, OFF);
   const { call, tools, instructions, log, svc } = served;
 
   assert.match(log.stderr, /INFINO_MCP_TABLE=traces is on without the agent tools/);
   assert.doesNotMatch(log.stderr, /INFINO_MCP_TABLE=traces is ignored/);
-  assert.match(log.stderr, /INFINO_MCP_API_TOOLS is ignored/);
   assert.match(log.stderr, /ready on stdio .*mode: hosted, .*agent tools: off, .*table: traces\)/);
   // Startup asked the account's features and read the one table, by the
   // binding's schema document, and nothing else.

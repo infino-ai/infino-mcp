@@ -236,12 +236,13 @@ export interface TableShape {
    * whole of a row is one statement away by it) and never what an answer
    * cites: see `linkColumn`. */
   keyColumn: string;
-  /** The text column holding each row's link (`url`, `link`, `href`, `uri`,
-   * or a name ending in one after an underscore, `apply_url`), or null when
-   * the table has none. What a row is cited by, as a link: a row keyed by
-   * the engine's `_id` would otherwise be cited by a 32-digit id that means
-   * nothing to a reader. Read off the name because nothing else marks it: a
-   * card's roles are fts, scalar, key and vector, none a link. */
+  /** The text column holding each row's link, or null when the table has
+   * none: the one the table's card names (`link_column`, found by the
+   * service on the values), else one named `url`, `link`, `href` or `uri`,
+   * one ending in one after an underscore (`apply_url`), or one ending in
+   * `link` or `url` (`permalink`). What a row is cited by, as a link: a row
+   * keyed by the engine's `_id` would otherwise be cited by a 32-digit id
+   * that means nothing to a reader. Every search, find and read returns it. */
   linkColumn: string | null;
   /** The text column naming what a row is (`name`, `title`, or a name ending
    * in one after an underscore), the text of a row's link; null when no
@@ -335,14 +336,31 @@ const TITLE_WORDS = ["name", "title"];
  * after an underscore (`path`, `file_path`). */
 const PATH_WORDS = ["path"];
 
+/** The words a link column's name may end in with nothing before them but
+ * letters (`permalink`, `weburl`), read after the names that are a word or
+ * end in `_word`. */
+const LINK_ENDINGS = ["link", "url"];
+
 /** The first text column named by one of `words`: a name that is the word
- * itself before one that ends in `_word`, so a table with `url` and
- * `image_url` links a row by its `url`. Null when no text column is. */
-function textColumnNamed(fields: SchemaField[], words: string[]): string | null {
+ * itself before one that ends in `_word`, and that before one that ends in
+ * one of `endings` (`permalink`), so a table with `url` and `image_url` links
+ * a row by its `url`. Null when no text column is. */
+function textColumnNamed(fields: SchemaField[], words: string[], endings: string[] = []): string | null {
   const text = fields.filter((f) => TEXT_TYPES.has(f.type));
   const bare = text.find((f) => words.includes(f.name.toLowerCase()));
   const suffixed = text.find((f) => words.some((word) => f.name.toLowerCase().endsWith(`_${word}`)));
-  return (bare ?? suffixed)?.name ?? null;
+  const ended = text.find((f) => endings.some((ending) => f.name.toLowerCase().endsWith(ending)));
+  return (bare ?? suffixed ?? ended)?.name ?? null;
+}
+
+/** The link column the table's card names (`link_column`), found by the
+ * service on the values - every row's own http(s) address - where the name
+ * rule reads names alone; null when the card names none, or names a column
+ * the table no longer has as text. */
+function cardLink(card: RowRecord | null | undefined, fields: SchemaField[]): string | null {
+  const named = card?.link_column;
+  if (typeof named !== "string") return null;
+  return fields.some((f) => f.name === named && TEXT_TYPES.has(f.type)) ? named : null;
 }
 
 /** One column's type as a caller is shown it. */
@@ -669,7 +687,7 @@ export function tableShapeFrom(
     scalarColumns,
     listColumns,
     keyColumn,
-    linkColumn: textColumnNamed(fields, LINK_WORDS),
+    linkColumn: cardLink(card, fields) ?? textColumnNamed(fields, LINK_WORDS, LINK_ENDINGS),
     titleColumn: textColumnNamed(fields, TITLE_WORDS),
     isChunks: CHUNK_COLUMNS.every((name) => names.has(name)),
     rowColumns,
@@ -1044,7 +1062,8 @@ export function rowHit(row: RowRecord, shape: TableShape, around: readonly strin
   }
   for (const name of shape.textColumns) {
     const cell = row[name];
-    if (typeof cell === "string") out[name] = snippet(cell, name, around);
+    // A link is cited as it is: a snippet of one opens nothing.
+    if (typeof cell === "string") out[name] = name === shape.linkColumn ? cell : snippet(cell, name, around);
     else if (cell !== undefined) out[name] = cell;
   }
   return out;

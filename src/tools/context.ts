@@ -47,11 +47,6 @@ export interface ToolContext {
   /** What startup read of the fixed table, for the tool descriptions. Absent
    * with no fixed table, or when it could not be described in time. */
   described?: FixedTable;
-  /** Whether infino_table_card and infino_validate are offered
-   * (INFINO_MCP_API_TOOLS), on an Infino Cloud account with the features on:
-   * infino_sql then folds in no card and asks for no check of its rows.
-   * Absent reads as off. */
-  apiTools?: boolean;
   /** What startup read of the connected database's tables (tools/table-text.ts):
    * whether any has pages, and, with a fixed table outside the `table`
    * scope, the columns of the tables beside it. Absent where the tables are

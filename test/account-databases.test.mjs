@@ -158,9 +158,6 @@ async function standIn(features) {
   return { seen, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
 
-/** The setting that offers infino_table_card and infino_validate. */
-const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
-
 async function serve(features, env = {}) {
   const svc = await standIn(features);
   const client = new Client({ name: "account-databases", version: "0.0.0" });
@@ -287,6 +284,7 @@ const DATABASE_TOOLS = [
   "infino_read",
   "infino_table_card",
   "infino_validate",
+  "infino_cite",
 ];
 const JOIN = "SELECT * FROM events e JOIN visitors v ON e.visitor_id = v.id";
 const SEARCH = "SELECT path FROM bm25_search('docs', 'body', 'indemnity', 10)";
@@ -296,7 +294,7 @@ const asked = (sent) =>
   sent.map(({ route, database, binding, body }) => ({ route, database, binding, body }));
 
 test("the read tools take an optional database on an account with the features on, and only there", async () => {
-  const on = await serve(ON, API_TOOLS);
+  const on = await serve(ON);
   const tools = (await on.client.listTools()).tools;
   for (const name of DATABASE_TOOLS) {
     const tool = tools.find((t) => t.name === name);
@@ -385,7 +383,7 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
 });
 
 test("find, read, table_card and validate with a database read that database, by its own table shapes", async () => {
-  const { call } = await serve(ON, API_TOOLS);
+  const { call } = await serve(ON);
   const found = await call("infino_find", {
     table: "docs",
     query: "indemnity",
@@ -655,7 +653,7 @@ test("hybrid search with a question and a database is run by the service on that
 });
 
 test("a database the account does not have is refused in the service's words, on every tool", async () => {
-  const { call } = await serve(ON, API_TOOLS);
+  const { call } = await serve(ON);
   const words = /database nowhere is not registered for this account/;
   for (const [name, args] of [
     ["infino_find", { table: "docs", query: "x" }],
@@ -935,11 +933,10 @@ test("infino_sql refuses `table` without `database`, and a table the database do
   assert.match(nowhere.text, /database nowhere is not registered for this account/);
 });
 
-test("`table` is offered on infino_sql only where `database` is, and where a statement's rows are checked", async () => {
+test("`table` is offered on infino_sql only where `database` is", async () => {
   for (const [why, env] of [
     ["the database scope", { INFINO_MCP_SCOPE: "database" }],
     ["the table scope", { INFINO_MCP_SCOPE: "table", INFINO_MCP_TABLE: "docs" }],
-    ["the card and the check offered as tools", API_TOOLS],
   ]) {
     const { client } = await serve(ON, env);
     const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");

@@ -380,7 +380,7 @@ function readDocumentsSentence(shape: TableShape): string {
 
 /** How an answer names a row. A row is cited by its link where the table
  * has one; an id looks a row up and names nothing a reader can open. */
-function rowCitation(shape: TableShape): string {
+export function rowCitation(shape: TableShape): string {
   const { keyColumn: key, linkColumn: link, titleColumn: title } = shape;
   const ids = key === ENGINE_ID_COLUMN ? `its ${ENGINE_ID_COLUMN}` : `its ${key} or ${ENGINE_ID_COLUMN}`;
   if (!link) {
@@ -676,7 +676,8 @@ export interface FixedTableSurface {
   describeColumns: boolean;
   /** infino_join_keys. */
   joinKeys: boolean;
-  /** infino_table_card and infino_validate (INFINO_MCP_API_TOOLS). */
+  /** infino_table_card, infino_validate and infino_cite: an Infino Cloud
+   * account with the features on. */
   apiTools: boolean;
   /** infino_list_databases, and `database` on the read tools. */
   account: boolean;
@@ -785,6 +786,8 @@ export function fixedTableInstructions(fixed: FixedTable, surface: FixedTableSur
           "- infino_validate - did this result answer this question? Pass the question, the statement that ran " +
             "and the rows it returned; a refusal names the question's terms the table does not hold (do not " +
             "search for those again) and a statement to run instead.",
+          "- infino_cite - check a drafted answer's citations before giving it: every link no row has, and every " +
+            "sentence its linked row does not bear out, named.",
         ]
       : []),
     ...(surface.joinKeys && others > 0
