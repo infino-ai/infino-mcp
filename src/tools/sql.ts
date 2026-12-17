@@ -31,6 +31,7 @@ import {
 } from "../platform/facts.js";
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
+import { sqlRulesText } from "./supergrep-text.js";
 import {
   agentErrFor,
   annotations,
@@ -460,14 +461,11 @@ export function registerSqlTool(
       title: "SQL over Infino",
       annotations: readOnly ? READ_ONLY : DESTRUCTIVE,
       description:
-        "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
-        "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
-        "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
-        "exact_match — need no embedding. vector_search('table','vec_col', {{q}}, k) and " +
-        "hybrid_search('table','text_col','terms','vec_col', {{q}}, k) need a query vector: put a {{name}} placeholder " +
+        // SuperGrep's sql text, word for word (tools/supergrep-text.ts).
+        sqlRulesText({ serviceEmbeds: Boolean(data), joins: agentTools, read: Boolean(data) }) +
+        "vector_search and hybrid_search need a query vector: put a {{name}} placeholder " +
         'where the vector goes and pass embed:{"name":"query text"} — the server embeds the text and substitutes the ' +
-        "vector in. Example: SELECT path, SUM(end_line - start_line + 1) AS lines FROM " +
-        "bm25_search('docs','body','error timeout', 300) GROUP BY path ORDER BY lines DESC. " +
+        "vector in. " +
         (readOnly
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
