@@ -92,8 +92,19 @@ import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, table, textColumn, connectOptions } =
-  readConfig();
+const {
+  uri,
+  isHosted,
+  apiKey,
+  askTool,
+  webFetchTool,
+  readOnly,
+  links,
+  scope,
+  table,
+  textColumn,
+  connectOptions,
+} = readConfig();
 
 // The fixed table's main text column where the host named it
 // (INFINO_MCP_TEXT_COLUMN): handed to whatever reads that table's shape.
@@ -158,7 +169,7 @@ const { version } = JSON.parse(readFileSync(new URL("../package.json", import.me
 // Asked of the service before the server is made, since the fixed table's
 // description goes into the instructions and the tool text; nothing here is
 // registered or served yet.
-const ctx: ToolContext = { db, hosted: isHosted, readOnly, scope };
+const ctx: ToolContext = { db, hosted: isHosted, readOnly, scope, links };
 
 // --- Infino Cloud: the account's features, asked once at startup -------------
 //
@@ -368,8 +379,11 @@ if (codeRoot) {
  * it is given. */
 const CITE_ROWS_TEXT =
   "Cite the rows an answer rests on. Where a table's rows each have their own link - a message's permalink, a " +
-  "page's URL - infino_describe_table and infino_list_databases name it as `link_column`. Pass `links: true` to " +
-  "a search or infino_sql to have every row come back with it (a find always does): cite each row as a " +
+  "page's URL - infino_describe_table and infino_list_databases name it as `link_column`" +
+  (links
+    ? ", and every search, find and infino_sql read returns it: cite each row as a "
+    : ". Pass `links: true` to a search or infino_sql to have every row come back with it (a find always " +
+      "does): cite each row as a ") +
   "markdown link to that link, with words " +
   "naming the row as its text, never by an id, and never give a row a link it did not carry. Before giving the " +
   "answer, check the draft with infino_cite: it names every link no row has and every sentence its linked row " +

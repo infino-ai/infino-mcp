@@ -50,6 +50,9 @@ export interface ServerConfig {
   webFetchTool: boolean;
   /** Whether the server offers nothing that changes data (INFINO_MCP_READ_ONLY). */
   readOnly: boolean;
+  /** Whether a search or infino_sql read returns each row's link when the
+   * call does not say (INFINO_MCP_LINKS). */
+  links: boolean;
   /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
   scope: Scope;
   /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
@@ -164,6 +167,20 @@ export function readConfig(): ServerConfig {
     process.exit(1);
   }
 
+  // Whether rows come back with their links when a call does not say: for a
+  // host whose agent cites every row it answers from. Off, a call asks with
+  // `links: true`. A value it does not know stops the server, as read-only
+  // mode does.
+  const linksNamed = (process.env.INFINO_MCP_LINKS ?? "").trim().toLowerCase();
+  const links = ["1", "true", "yes", "on"].includes(linksNamed);
+  if (!links && !["", "0", "false", "no", "off"].includes(linksNamed)) {
+    console.error(
+      `INFINO_MCP_LINKS=${linksNamed} is not understood: set it to 1, true, yes or on for rows with their ` +
+        "links by default, to 0, false, no or off (or leave it unset) for rows as asked. The server did not start.",
+    );
+    process.exit(1);
+  }
+
   // How much of the account the server reaches. Blank is the default, as for
   // every setting a client may template in empty. A value that names no scope
   // stops the server here, as one read-only mode does not know does: starting
@@ -242,6 +259,7 @@ export function readConfig(): ServerConfig {
     askTool,
     webFetchTool,
     readOnly,
+    links,
     scope,
     table,
     textColumn,

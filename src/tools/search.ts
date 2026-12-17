@@ -70,7 +70,7 @@ const LINKS_PARAM = z
   .optional()
   .describe(
     "true: each hit also carries the table's link column (each row's own permalink or URL) and its title, so " +
-      "a row can be cited as a link. Pass it when the answer will cite rows.",
+      "a row can be cited as a link; false: only the columns asked for. Absent, as the server is set.",
   );
 
 /** What the three ranked searches say of `queries`, in their descriptions
@@ -163,7 +163,7 @@ export function registerSearchTools(
       const projection = searchProjection(
         args.columns,
         textCol,
-        args.links !== true || !shape.linkColumn
+        (args.links ?? ctx.links) !== true || !shape.linkColumn
           ? []
           : [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])],
       );
@@ -420,7 +420,7 @@ export function registerSearchTools(
         const projection = searchProjection(
           columns,
           textCol,
-          links === true ? await citeColumnsOf(table) : [],
+          (links ?? ctx.links) === true ? await citeColumnsOf(table) : [],
         );
         if (await serviceEmbeds(table, vecCol)) {
           return await searchOnService(
@@ -493,7 +493,11 @@ export function registerSearchTools(
         if (!col) {
           return fail(`keyword_search: no text column found in '${table}' — pass 'column' explicitly.`);
         }
-        const projection = searchProjection(columns, col, links === true ? await citeColumnsOf(table) : []);
+        const projection = searchProjection(
+          columns,
+          col,
+          (links ?? ctx.links) === true ? await citeColumnsOf(table) : [],
+        );
         const { value: results, tookMs } = timed(() =>
           handle.bm25Search(col, query, k, { mode, projection }),
         );
@@ -666,7 +670,7 @@ export function registerSearchTools(
         const projection = searchProjection(
           columns,
           textCol,
-          links === true ? await citeColumnsOf(table) : [],
+          (links ?? ctx.links) === true ? await citeColumnsOf(table) : [],
         );
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         if (!vecCol) {
