@@ -79,10 +79,26 @@ const SUPERGREP = {
     " A column whose type is a list - list<...> in a column list, List(...) on a card - holds several " +
     "values in each row: test it with array_has(column, 'value') or unnest it, never compare it with = " +
     "or LIKE as if it were text.",
+  // The hybrid lead on a local catalog (no infino_find), composed from
+  // SuperGrep's sentences with this server's names. Not a module export.
+  SEARCH_LEAD_TEXT:
+    "Ranked search over the rows of <table>, fusing exact keyword matching over <text column> with semantic " +
+    "similarity over <vector column>, so it works whether or not you know the words. Use it for which rows are " +
+    "about X, rows like this one, the best matches for a description. Answer from the hits. Cite a row as a " +
+    "markdown link to its <link column>, with words naming the row as the text - [<the row>](<link column>) - " +
+    "never by an id such as its <key column> or _id. A row that came without its <link column> is named by " +
+    "its own values, never given a link it did not carry. The whole of a row is one infino_sql away " +
+    "(SELECT * FROM <table> WHERE <key column> = '...'). When one search is not enough, refine the query and " +
+    "search again. For every row holding an exact phrase use infino_token_match; for counts, rankings and " +
+    "filters use infino_sql.",
 };
 
+// The lead is a composed text, not an export; the rest are checked against
+// the module's exports.
+const { SEARCH_LEAD_TEXT, ...PORTED } = SUPERGREP;
+
 test("the ported sentences are SuperGrep's, word for word", () => {
-  for (const [name, sentence] of Object.entries(SUPERGREP)) assert.equal(sg[name], sentence, name);
+  for (const [name, sentence] of Object.entries(PORTED)) assert.equal(sg[name], sentence, name);
   assert.match(
     sg.ARITHMETIC_SENTENCE,
     /^Compute every figure your answer reports with a statement, never by hand: infino_sql sums/,
@@ -148,7 +164,7 @@ test("the sql text carries SuperGrep's rules for ranking through a search relati
 test("the hybrid search text is SuperGrep's search text", async () => {
   const { tools } = await serve();
   const hybrid = tools.get("infino_hybrid_search").description;
-  assert.ok(hybrid.startsWith(sg.searchLeadText("infino_token_match")));
+  assert.ok(hybrid.startsWith(SEARCH_LEAD_TEXT));
   assert.ok(
     hybrid.includes(
       "Use it for which rows are about X, rows like this one, the best matches for a description.",
