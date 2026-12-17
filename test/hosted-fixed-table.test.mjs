@@ -749,9 +749,9 @@ const bindingTools = ({ table = "table", hybrid = "", sql = "" } = {}) => [
   "infino_create_database()",
   "infino_create_table(table, columns, fts?, vector?)",
   "infino_drop_table(table, purge?)",
-  "infino_semantic_search(table, query?, queries?, k?, column?, vectorColumn?, columns?, filter?)",
-  "infino_keyword_search(table, query?, queries?, k?, column?, mode?, columns?)",
-  `infino_hybrid_search(${table}, query?, queries?, k?, column?, vectorColumn?, mode?, columns?${hybrid})`,
+  "infino_semantic_search(table, query?, queries?, k?, column?, vectorColumn?, columns?, links?, filter?)",
+  "infino_keyword_search(table, query?, queries?, k?, column?, mode?, columns?, links?)",
+  `infino_hybrid_search(${table}, query?, queries?, k?, column?, vectorColumn?, mode?, columns?, links?${hybrid})`,
   "infino_token_match(table, query, column?, mode?, limit?)",
   "infino_exact_match(table, value, column?, limit?)",
   "infino_count(table, query, column?, mode?)",
@@ -776,7 +776,7 @@ const PINNED = {
   "hosted, agent tools": [
     ...bindingTools({
       hybrid: ", question?, expand?, database?",
-      sql: ", question?, budget?, expand?, database?, table?",
+      sql: ", question?, budget?, expand?, database?, table?, links?",
     }),
     "infino_describe_columns(table, pattern?, question?, limit?, database?)",
     "infino_join_keys(tables, database?)",
@@ -787,6 +787,9 @@ const PINNED = {
     "infino_hydrate_cancel(table, database?)",
     "infino_find(table, query?, queries?, limit?, skip?, question?, database?)",
     "infino_read(table, paths, from?, to?, database?)",
+    "infino_table_card(table, tier?, whole?, families?, database?)",
+    "infino_validate(table, question, statement, rows, database?)",
+    "infino_cite(table, answer, question?, database?)",
   ],
   "hosted, no agent tools": bindingTools({ sql: ", question?" }),
   // Outside the table scope the other tables are not read, so infino_read

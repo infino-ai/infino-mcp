@@ -442,8 +442,8 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
       annotations: READ_ONLY,
       description:
         "Check a drafted answer's citations against the table its rows came from, before giving it. Over a " +
-        "table whose rows each have their own link (infino_list_databases with the table names it as " +
-        "`link_column`), every link written in the answer is looked up among the table's rows: `unheld` names " +
+        "table whose rows each have their own link (infino_describe_table names it as `link_column`), " +
+        "every link written in the answer is looked up among the table's rows: `unheld` names " +
         "each link no row has - made up or copied wrong, so drop it or find the row it meant - and `held` counts " +
         "the rest. Over a table of code, the answer's `path:line` citations are checked and repaired where the " +
         "index says they belong. Where Infino Cloud runs its grading model, each cited sentence is also read " +
