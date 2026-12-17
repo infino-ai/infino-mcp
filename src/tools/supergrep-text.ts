@@ -207,14 +207,15 @@ export function routingText(o: RoutingOptions, others: string[]): string {
 
 /** SuperGrep's routing lines for the platform's routes offered as tools
  * (`apiToolsInstruction` over rows). */
-export const API_TOOLS_LINES =
-  "\n- infino_table_card - what a model needs to know about the table before its first query: its columns with " +
-  "their index roles, per-column statistics and sample rows, as the platform measured them. Call it once, first.\n" +
+export const API_TOOLS_LINES = [
+  "- infino_table_card - what a model needs to know about the table before its first query: its columns with " +
+    "their index roles, per-column statistics and sample rows, as the platform measured them. Call it once, first.\n",
   "- infino_join_keys - the keys two or more tables join on, found on their values: name the tables, get each join's " +
-  "ON clause ready to paste. Call it before writing a statement across tables; never guess a key from a column name.\n" +
+    "ON clause ready to paste. Call it before writing a statement across tables; never guess a key from a column name.\n",
   "- infino_validate - did this result answer this question? The same check the platform's own retrieval loop " +
-  "gates itself on: pass the question, the statement that ran and the rows it returned; a refusal names " +
-  "the question's terms the index does not hold (do not search for those again) and a statement to run instead.\n";
+    "gates itself on: pass the question, the statement that ran and the rows it returned; a refusal names " +
+    "the question's terms the index does not hold (do not search for those again) and a statement to run instead.\n",
+];
 
 /** What the SQL text is built with. */
 export interface SqlRulesOptions {

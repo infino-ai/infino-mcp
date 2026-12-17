@@ -199,9 +199,9 @@ const server = new McpServer(
         "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
           "'filter' restricts the ranking to rows matching a keyword predicate first.\n",
         "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n",
+        ...(ctx.apiTools ? API_TOOLS_LINES : []),
       ]) +
-      (ctx.apiTools ? API_TOOLS_LINES : "\n") +
-      "\n" +
+      "\n\n" +
       // How a window relative to now is read, after what the tables are and
       // before the code and writing paragraphs (data-windows.ts).
       DATA_WINDOWS_TEXT +
