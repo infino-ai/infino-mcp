@@ -8,6 +8,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ConnectOptions } from "@infino-ai/infino";
 import { errText as translate } from "./guards.js";
+import {
+  isOpenSearchUri,
+  openSearchTarget,
+  strayOpenSearchSettings,
+  type OpenSearchTarget,
+} from "./opensearch/config.js";
 
 // --- connection (env-configured, opened once at startup) -------------------
 //
@@ -18,7 +24,12 @@ import { errText as translate } from "./guards.js";
 //     (AWS S3 uses the default endpoint; for an S3-compatible store — Cloudflare
 //     R2, MinIO, Backblaze B2 — set AWS_ENDPOINT_URL alongside the AWS_* keys);
 //   - an https://<host>/<database> URI       → the hosted Infino Cloud service,
-//     authenticated with an API key (INFINO_API_KEY).
+//     authenticated with an API key (INFINO_API_KEY);
+//   - an opensearch+https://<cluster> URI    → an OpenSearch cluster that runs
+//     the Infino plugin, called as the person the server serves, with their
+//     own OpenSearch credentials (INFINO_OPENSEARCH_USER and _PASSWORD, or
+//     INFINO_OPENSEARCH_TOKEN), so the cluster's security applies to every
+//     call. Always read-only.
 
 /** How much of an Infino Cloud account a connection with the features on
  * reaches (INFINO_MCP_SCOPE), widest first:
@@ -61,6 +72,9 @@ export interface ServerConfig {
   textColumn: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
+  /** The OpenSearch cluster and the person's credentials, when `uri` is an
+   * opensearch+https:// address; the binding is then not opened at all. */
+  openSearch: OpenSearchTarget | undefined;
 }
 
 // When INFINO_MCP_URI is unset or blank, default to a durable per-user directory so a
@@ -103,6 +117,27 @@ export function readConfig(): ServerConfig {
   // object store's own AWS_*/AZURE_* variables — so the scheme selects which
   // credential we hand to connect below.
   const isHosted = /^https?:\/\//i.test(uri);
+
+  // An OpenSearch cluster is called as the person, with credentials of their
+  // own. Settings that do not name exactly one way to sign in stop the
+  // server: calling the cluster as anyone else, or as no one, is not a
+  // fallback this backend has. So do OpenSearch credentials beside a URI
+  // that is not an OpenSearch address: the server would otherwise open
+  // something other than the cluster they were set for.
+  let openSearch: OpenSearchTarget | undefined;
+  const stray = strayOpenSearchSettings(uri, process.env);
+  if (stray) {
+    console.error(`${stray}. The server did not start.`);
+    process.exit(1);
+  }
+  if (isOpenSearchUri(uri)) {
+    try {
+      openSearch = openSearchTarget(uri, process.env);
+    } catch (err) {
+      console.error(`${(err as Error).message}. The server did not start.`);
+      process.exit(1);
+    }
+  }
 
   // For an embedded catalog, infino reads no credentials from the environment, so
   // gather the standard provider variables here and hand them to connect as
@@ -157,14 +192,22 @@ export function readConfig(): ServerConfig {
   // settings above a value it does not know stops the server: a typo read as
   // off would serve writes to someone who was meant to have none.
   const readOnlyNamed = (process.env.INFINO_MCP_READ_ONLY ?? "").trim().toLowerCase();
-  const readOnly = ["1", "true", "yes", "on"].includes(readOnlyNamed);
-  if (!readOnly && !["", "0", "false", "no", "off"].includes(readOnlyNamed)) {
+  const readOnlyAsked = ["1", "true", "yes", "on"].includes(readOnlyNamed);
+  if (!readOnlyAsked && !["", "0", "false", "no", "off"].includes(readOnlyNamed)) {
     console.error(
       `INFINO_MCP_READ_ONLY=${readOnlyNamed} is not understood: set it to 1, true, yes or on for read-only ` +
         "mode, to 0, false, no or off (or leave it unset) for none. The server did not start.",
     );
     process.exit(1);
   }
+  // An OpenSearch connection is always read-only: the cluster takes writes
+  // through its own APIs (bulk indexing), and the plugin serves none here.
+  if (openSearch && readOnlyNamed !== "" && !readOnlyAsked) {
+    console.error(
+      `INFINO_MCP_READ_ONLY=${readOnlyNamed} is overridden: an OpenSearch connection is always read-only.`,
+    );
+  }
+  const readOnly = readOnlyAsked || openSearch !== undefined;
 
   // infino_table_card and infino_validate give a caller driving its own
   // retrieval the table's card and the check of a result as tools of their
@@ -225,7 +268,10 @@ export function readConfig(): ServerConfig {
   }
 
   const connectOptions: ConnectOptions = {};
-  if (isHosted) {
+  if (openSearch) {
+    // Nothing is handed to `connect`: the binding is not opened. The
+    // object-store variables do not apply to a cluster.
+  } else if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
     // storage, so the object-store credentials don't apply.
     // A plain http:// address to a host other than this machine is refused
@@ -266,5 +312,6 @@ export function readConfig(): ServerConfig {
     table,
     textColumn,
     connectOptions,
+    openSearch,
   };
 }
