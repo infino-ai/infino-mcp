@@ -13,7 +13,13 @@ import { embed } from "../embedding.js";
 import { LocalTables, type CompanionVectors } from "../local.js";
 import type { PlatformDb, RowRecord } from "../platform/client.js";
 import { TextColumnError, resolveTableShape, type TableShape } from "../platform/table-shape.js";
-import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } from "./columns.js";
+import {
+  assertVectorWidth,
+  declaredTextColumn,
+  inferTextColumn,
+  vectorColumns,
+  type SchemaHandle,
+} from "./columns.js";
 import {
   agentErrFor,
   annotations,
@@ -228,7 +234,9 @@ export function registerSearchTools(
   // the shape's, as the service describes the table; everywhere else, and
   // where that names none, it is read from the engine's schema document,
   // which says which columns are indexed. null when that document indexes
-  // no text column; where it cannot be read, the pick by type stands in.
+  // no text column; where it cannot be read, the column the table names
+  // itself (an OpenSearch index, which refuses when it names none), else
+  // the pick by type, stands in.
   // A column the host named for the table comes first on each of these, and
   // one the table cannot search by fails the call with the reason rather
   // than falling through to another column.
@@ -247,7 +255,7 @@ export function registerSearchTools(
       return byBinding.shape(table).primaryText || null;
     } catch (err) {
       if (err instanceof TextColumnError) throw err;
-      return namedText(table) ?? inferTextColumn(handle);
+      return namedText(table) ?? declaredTextColumn(handle) ?? inferTextColumn(handle);
     }
   }
   // The columns every hit of `table` carries so it can be cited: its link
