@@ -36,6 +36,13 @@
 // INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
 // are otherwise not registered.
 //
+// A third backend: an OpenSearch cluster that runs the Infino plugin
+// (INFINO_MCP_URI=opensearch+https://<cluster>). The binding is not opened;
+// the same read tools call the plugin's mirror of the hosted API over REST
+// (opensearch/), as the person the server serves, with their own OpenSearch
+// credentials, so the cluster's security applies to every call. It is always
+// read-only.
+//
 // Layout: config.ts reads the environment; each file under tools/ registers
 // one group of tools; this file connects, builds the server, and registers the
 // groups in the order a client lists them.
@@ -46,6 +53,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { connect } from "@infino-ai/infino";
 import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
+import { BlockingPlatform } from "./opensearch/blocking.js";
+import { OPENSEARCH_DATABASE, openSearchCatalog } from "./opensearch/connection.js";
+import { OPENSEARCH_PREFIX } from "./platform/client.js";
 import { embedderInfo, warmEmbedder } from "./embedding.js";
 import { errText as translate } from "./guards.js";
 import { DataPlane } from "./platform/data.js";
@@ -73,12 +83,44 @@ import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, apiTools, scope, connectOptions } =
-  readConfig();
+const {
+  uri,
+  isHosted,
+  apiKey,
+  askTool,
+  webFetchTool,
+  readOnly,
+  apiTools,
+  scope,
+  connectOptions,
+  openSearch,
+} = readConfig();
 
 let db: Db;
 try {
-  db = connect(uri, connectOptions);
+  if (openSearch) {
+    // The cluster's indices, read through the interface the binding's
+    // catalog offers: every call one request to the plugin, made as the
+    // person, on the budgets of the other REST reads.
+    const platform = new BlockingPlatform(
+      {
+        baseUrl: openSearch.baseUrl,
+        database: OPENSEARCH_DATABASE,
+        authorization: openSearch.authorization,
+        prefix: OPENSEARCH_PREFIX,
+        refuseRedirects: true,
+      },
+      { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
+    );
+    // It serves the read calls the tools make and refuses every other with
+    // the reason (opensearch/connection.ts).
+    db = openSearchCatalog(platform.invoke, openSearch.caller) as unknown as Db;
+    // INFINO_MCP_VALIDATE: credentials the cluster refuses stop the server
+    // now rather than on the first call.
+    if (connectOptions.validate) db.listTables();
+  } else {
+    db = connect(uri, connectOptions);
+  }
 } catch (err) {
   const refusal = translate(err, { hosted: isHosted });
   // The refusal of a plain http:// address names the SDK's options; here the
@@ -112,7 +154,9 @@ const { version } = JSON.parse(readFileSync(new URL("../package.json", import.me
   version: string;
 };
 
-const ctx: ToolContext = { db, hosted: isHosted, readOnly, scope };
+// An OpenSearch cluster is reached over the network as a hosted database
+// is, so its tools say so too (`openWorldHint`).
+const ctx: ToolContext = { db, hosted: isHosted || openSearch !== undefined, readOnly, scope };
 
 // --- Infino Cloud: the account's features, asked once at startup -------------
 //
@@ -263,7 +307,8 @@ await server.connect(transport);
 // Once the client is answered, the local model starts loading if asked to.
 warmEmbedder();
 console.error(
-  `infino MCP server ready on stdio (uri: ${uri}, mode: ${isHosted ? "hosted" : "embedded"}, ` +
+  `infino MCP server ready on stdio (uri: ${uri}, ` +
+    `mode: ${openSearch ? `opensearch, as ${openSearch.caller}` : isHosted ? "hosted" : "embedded"}, ` +
     `embedder: ${embedderInfo()}, agent tools: ${agentTools ? "on" : "off"}, ` +
     `ask: ${agentTools && askTool ? "on" : "off"}, read-only: ${readOnly ? "on" : "off"}, scope: ${scope})`,
 );
