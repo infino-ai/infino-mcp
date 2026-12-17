@@ -8,7 +8,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ConnectOptions } from "@infino-ai/infino";
 import { errText as translate } from "./guards.js";
-import { isOpenSearchUri, openSearchTarget, type OpenSearchTarget } from "./opensearch/config.js";
+import {
+  isOpenSearchUri,
+  openSearchTarget,
+  strayOpenSearchSettings,
+  type OpenSearchTarget,
+} from "./opensearch/config.js";
 
 // --- connection (env-configured, opened once at startup) -------------------
 //
@@ -116,8 +121,15 @@ export function readConfig(): ServerConfig {
   // An OpenSearch cluster is called as the person, with credentials of their
   // own. Settings that do not name exactly one way to sign in stop the
   // server: calling the cluster as anyone else, or as no one, is not a
-  // fallback this backend has.
+  // fallback this backend has. So do OpenSearch credentials beside a URI
+  // that is not an OpenSearch address: the server would otherwise open
+  // something other than the cluster they were set for.
   let openSearch: OpenSearchTarget | undefined;
+  const stray = strayOpenSearchSettings(uri, process.env);
+  if (stray) {
+    console.error(`${stray}. The server did not start.`);
+    process.exit(1);
+  }
   if (isOpenSearchUri(uri)) {
     try {
       openSearch = openSearchTarget(uri, process.env);

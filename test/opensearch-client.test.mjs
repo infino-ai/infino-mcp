@@ -5,17 +5,22 @@
 // plugin, against a scripted stand-in fetch: every route the OpenSearch
 // backend calls, under the plugin's prefix, signed in with basic auth and
 // with a bearer token; the account routes on the same target; and Infino
-// Cloud's own target sending what it always has. No network is touched.
+// Cloud's own target sending what it always has; a redirect refused for the
+// cluster, and the reason beneath a failed request kept. Only the redirect
+// test touches the network, on loopback.
 // Requires `npm run build` first (the pretest script handles that).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import { once } from "node:events";
 import {
   API_PREFIX,
   OPENSEARCH_PREFIX,
   PlatformDb,
   PlatformError,
   authorizationOf,
+  fetchFailure,
   serverMessage,
 } from "../dist/platform/client.js";
 import { accountFeatures, listDatabases } from "../dist/platform/account.js";
@@ -28,6 +33,7 @@ function fakeFetch(script) {
     calls.push({
       url: String(input),
       method: init?.method ?? "GET",
+      redirect: init?.redirect,
       headers,
       body: init?.body === undefined ? undefined : JSON.parse(init.body),
     });
@@ -229,4 +235,85 @@ test("a count the answer does not carry is an error, not zero", async () => {
   const fake = fakeFetch([json({ total: 3 })]);
   const db = new PlatformDb(opensearch(BASIC), { fetch: fake.fetch });
   await assert.rejects(db.count("logs", "message", "x"), /expected a numeric "count"/);
+});
+
+test("a cluster target refuses redirects; Infino Cloud's follows them as before", async () => {
+  const fake = fakeFetch([json(["logs"]), json(["logs"]), json({ agent_apis: false })]);
+  await new PlatformDb({ ...opensearch(BASIC), refuseRedirects: true }, { fetch: fake.fetch }).listTables();
+  await new PlatformDb(
+    { baseUrl: "https://api.example.test", database: "logs", apiKey: "inf_key" },
+    { fetch: fake.fetch },
+  ).listTables();
+  await accountFeatures(
+    { baseUrl: CLUSTER, authorization: BASIC, prefix: OPENSEARCH_PREFIX, refuseRedirects: true },
+    { fetch: fake.fetch },
+  );
+  assert.deepEqual(
+    fake.calls.map((c) => c.redirect),
+    ["error", "follow", "error"],
+  );
+});
+
+test("a redirect from the cluster fails the call, and nothing reaches where it points", async () => {
+  // Another host's answer: a request that reached it would be taken as the cluster's.
+  const elsewhere = [];
+  const other = http.createServer((req, res) => {
+    elsewhere.push(req.url);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("[]");
+  });
+  const cluster = http.createServer((req, res) => {
+    res.writeHead(307, { location: `http://localhost:${other.address().port}/elsewhere` });
+    res.end();
+  });
+  other.listen(0, "127.0.0.1");
+  cluster.listen(0, "127.0.0.1");
+  await Promise.all([once(other, "listening"), once(cluster, "listening")]);
+  try {
+    const db = new PlatformDb(
+      {
+        baseUrl: `http://127.0.0.1:${cluster.address().port}`,
+        database: "default",
+        authorization: BASIC,
+        prefix: OPENSEARCH_PREFIX,
+        refuseRedirects: true,
+      },
+      { timeoutMs: 5_000, coldStartSecs: 0 },
+    );
+    await assert.rejects(db.querySql("SELECT secret FROM logs"), (err) => {
+      assert.ok(err instanceof PlatformError);
+      assert.equal(err.status, 0);
+      assert.match(err.detail, /unexpected redirect/);
+      return true;
+    });
+    assert.deepEqual(elsewhere, []);
+  } finally {
+    cluster.close();
+    other.close();
+  }
+});
+
+test("a request that fails says why, with the code beneath fetch's own words", async () => {
+  // How fetch reports a certificate it does not trust: its reason two levels down.
+  const refused = new TypeError("fetch failed", {
+    cause: Object.assign(new Error("self-signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" }),
+  });
+  assert.equal(fetchFailure(refused), "fetch failed: self-signed certificate (DEPTH_ZERO_SELF_SIGNED_CERT)");
+  const failing = async () => {
+    throw refused;
+  };
+  const db = new PlatformDb(opensearch(BASIC), { fetch: failing, coldStartSecs: 0 });
+  await assert.rejects(db.listTables(), (err) => {
+    assert.ok(err instanceof PlatformError);
+    assert.equal(
+      err.detail,
+      "request failed: fetch failed: self-signed certificate (DEPTH_ZERO_SELF_SIGNED_CERT)",
+    );
+    return true;
+  });
+  // A code the message already carries is not said twice.
+  const down = new TypeError("fetch failed", {
+    cause: Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:9200"), { code: "ECONNREFUSED" }),
+  });
+  assert.equal(fetchFailure(down), "fetch failed: connect ECONNREFUSED 10.0.0.1:9200");
 });

@@ -27,6 +27,10 @@ export interface ErrContext {
 export function errText(err: unknown, ctx: ErrContext = {}): string {
   const e = err as Error & { status?: number };
   const message = e?.message ?? String(err);
+  // A failure on an OpenSearch connection is already said in the cluster's
+  // terms (opensearch/connection.ts); the readings below are the engine's
+  // and Infino Cloud's, and their advice does not apply to a cluster.
+  if (e?.name === "OpenSearchError") return message;
   if (/KV metadata key "inf\.fts\./.test(message)) {
     return (
       "this table has no full-text index, so keyword/BM25/hybrid search is " +

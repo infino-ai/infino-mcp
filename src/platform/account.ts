@@ -21,7 +21,9 @@ import {
   EMPTY_RESPONSE,
   PlatformError,
   authorizationOf,
+  fetchFailure,
   prefixOf,
+  redirectOf,
   serverMessage,
   type ApiTarget,
 } from "./client.js";
@@ -144,6 +146,7 @@ async function accountCall(
       method: request.method,
       headers,
       ...(request.body !== undefined ? { body: request.body } : {}),
+      redirect: redirectOf(target),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
@@ -151,7 +154,7 @@ async function accountCall(
     throw new PlatformError(
       op,
       0,
-      timedOut ? `no response within ${timeoutMs} ms` : `request failed: ${(err as Error).message}`,
+      timedOut ? `no response within ${timeoutMs} ms` : `request failed: ${fetchFailure(err)}`,
       { cause: err },
     );
   }

@@ -76,15 +76,50 @@ export function openSearchError(err: unknown, caller: string, reading?: string):
       status,
     );
   }
-  return new OpenSearchError(
-    status > 0 ? `${op}: OpenSearch answered ${status}: ${detail}` : `${op}: ${detail}`,
-    status,
-  );
+  const said = status > 0 ? `${op}: OpenSearch answered ${status}: ${detail}` : `${op}: ${detail}`;
+  return new OpenSearchError(`${said}${adviceFor(detail)}`, status);
 }
 
+/** What to do about a failure the cluster's words name, for the agent or
+ * the person who set the server up; empty when they name nothing known. */
+function adviceFor(detail: string): string {
+  if (/KV metadata key "inf\.fts\./.test(detail)) {
+    return (
+      ". That field is not full-text indexed in this OpenSearch index (a keyword field is matched whole): " +
+      "pass 'column' naming a text field, match the value with infino_exact_match, or query with infino_sql"
+    );
+  }
+  if (/KV metadata key "inf\.vec\./.test(detail)) {
+    return (
+      ". That field is not vector indexed in this OpenSearch index: search its words with infino_keyword_search, or " +
+      "query with infino_sql"
+    );
+  }
+  if (TLS_FAILURE.test(detail)) {
+    return (
+      ". The cluster's TLS certificate was not trusted. If it is signed by a CA of your own (the security " +
+      "plugin's demo certificates are self-signed), start the server with NODE_EXTRA_CA_CERTS set to that " +
+      "CA's PEM file"
+    );
+  }
+  if (/unexpected redirect/.test(detail)) {
+    return (
+      ". The cluster answered with a redirect, which this connection does not follow: set INFINO_MCP_URI to " +
+      "the address that answers"
+    );
+  }
+  return "";
+}
+
+/** The codes and words Node gives a certificate it does not trust. */
+const TLS_FAILURE =
+  /SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_UNTRUSTED|ERR_TLS_CERT_ALTNAME_INVALID|self[- ]signed certificate/i;
+
 /** A column as the plugin describes it (`schema`): `{name, type, dim?, nullable}`,
- * in the service's type vocabulary. */
-interface ColumnDescriptor {
+ * in the service's type vocabulary. A full-text (OpenSearch `text`) field
+ * is told from a keyword one in either of two ways: `full_text: true`, or
+ * the type `large_utf8` where a keyword is `utf8`. */
+export interface ColumnDescriptor {
   name: string;
   type: string;
   dim?: number;
@@ -92,6 +127,20 @@ interface ColumnDescriptor {
   precision?: number;
   scale?: number;
   tz?: string;
+  full_text?: boolean;
+}
+
+/** The string types of the vocabulary. */
+const STRING_TYPES = new Set(["utf8", "large_utf8"]);
+
+/** The full-text columns of `columns`, in schema order: those marked
+ * `full_text: true` where any is, else the `large_utf8` ones not marked
+ * otherwise. A keyword field is never one: it is matched whole, and a
+ * BM25 search on it ranks nothing the agent asked for. */
+export function fullTextColumns(columns: ColumnDescriptor[]): string[] {
+  const marked = columns.filter((c) => c.full_text === true);
+  if (marked.length > 0) return marked.map((c) => c.name);
+  return columns.filter((c) => c.type === "large_utf8" && c.full_text !== false).map((c) => c.name);
 }
 
 /** A type the plugin names outside the vocabulary below, by its own name. */
@@ -109,6 +158,9 @@ const TIMESTAMP_UNITS: Record<string, TimeUnit> = {
  * (columns.ts: `LargeUtf8` text, `FixedSizeList[384]<Float32>` vectors with
  * their `listSize`). */
 export function arrowType(c: ColumnDescriptor): unknown {
+  // A full-text field reads as the binding's full-text type, so the tools'
+  // pick by type (columns.ts) takes it over a keyword field.
+  if (c.full_text === true && STRING_TYPES.has(c.type)) return new LargeUtf8();
   switch (c.type) {
     case "utf8":
       return new Utf8();
@@ -185,6 +237,8 @@ export class OpenSearchTable {
   /** The columns, read on the first call that needs them: the tools read a
    * table's schema several times within one call, and a handle lives for one. */
   private columns: OpenSearchSchema | undefined;
+  /** The columns as the plugin described them. */
+  private described: ColumnDescriptor[] = [];
 
   constructor(
     private readonly catalog: OpenSearchCatalog,
@@ -193,9 +247,10 @@ export class OpenSearchTable {
 
   schema(): OpenSearchSchema {
     if (!this.columns) {
-      const described = this.catalog.call("schema", [this.name], this.name) as ColumnDescriptor[] | null;
+      this.described =
+        (this.catalog.call("schema", [this.name], this.name) as ColumnDescriptor[] | null) ?? [];
       this.columns = {
-        fields: (described ?? []).map((c) => ({
+        fields: this.described.map((c) => ({
           name: c.name,
           type: arrowType(c),
           nullable: c.nullable !== false,
@@ -203,6 +258,26 @@ export class OpenSearchTable {
       };
     }
     return this.columns;
+  }
+
+  /** The column a full-text search reads when the call names none: the
+   * first full-text field (`fullTextColumns`). A table whose description
+   * marks none is refused, naming its string fields, rather than searched
+   * by a keyword field: an OpenSearch keyword and text field are both
+   * strings, and only the cluster's description tells them apart. */
+  fullTextColumn(): string {
+    this.schema();
+    const text = fullTextColumns(this.described)[0];
+    if (text !== undefined) return text;
+    const strings = this.described.filter((c) => STRING_TYPES.has(c.type)).map((c) => c.name);
+    throw new OpenSearchError(
+      strings.length === 0
+        ? `'${this.name}' has no text field to search: query it with infino_sql or infino_exact_match.`
+        : `the cluster does not say which field of '${this.name}' is full-text (text) indexed, so none is ` +
+            `searched by default and a keyword field is not taken for one: pass 'column' naming the text ` +
+            `field to search (its string fields: ${strings.join(", ")}).`,
+      0,
+    );
   }
 
   bm25Search(

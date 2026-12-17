@@ -6,7 +6,9 @@
 // runs on a thread of its own, since this one is held while it waits.
 // Checks the request on the wire (route, credential, body), an answer with
 // an integer past 2^53 kept exact, a refusal handed back as the client's
-// error, and a call on a closed port reported, not waited out forever.
+// error, a call on a closed port reported, not waited out forever, a call
+// held to its deadline when the cluster is at capacity, only the read calls
+// made, and a worker that cannot serve failing the first call at once.
 // Requires `npm run build` first (the pretest script handles that).
 
 import { test, before, after } from "node:test";
@@ -17,14 +19,26 @@ import { BlockingPlatform } from "../dist/opensearch/blocking.js";
 import { OPENSEARCH_PREFIX, PlatformError } from "../dist/platform/client.js";
 
 // The stand-in cluster: echoes each request back as rows, refuses
-// `bm25_search` with OpenSearch security's envelope.
+// `bm25_search` with OpenSearch security's envelope, and answers
+// `exact_match` first with a 429 that asks for a retry in a second, then
+// not for five seconds.
 const SERVER = `
 const { parentPort } = require("node:worker_threads");
 const http = require("node:http");
+let exactMatches = 0;
 const server = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
+    if (req.url.includes("/exact_match/")) {
+      if (exactMatches++ % 2 === 0) {
+        res.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+        res.end(JSON.stringify({ error: { reason: "too many requests" }, status: 429 }));
+      } else {
+        setTimeout(() => { res.writeHead(200, { "content-type": "application/json" }); res.end("[]"); }, 5000);
+      }
+      return;
+    }
     if (req.url.includes("/bm25_search/")) {
       res.writeHead(403, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { type: "security_exception", reason: "no permissions for [indices:data/read/infino/api] and User [name=bob]" }, status: 403 }));
@@ -36,7 +50,10 @@ const server = http.createServer((req, res) => {
   });
 });
 server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
-parentPort.on("message", () => server.close(() => process.exit(0)));
+parentPort.on("message", () => {
+  server.closeAllConnections();
+  server.close(() => process.exit(0));
+});
 `;
 
 let server;
@@ -54,15 +71,16 @@ after(async () => {
 
 const AUTH = `Basic ${Buffer.from("alice:pw").toString("base64")}`;
 
-function client(at = port) {
+function client(at = port, timeoutMs = 5_000) {
   return new BlockingPlatform(
     {
       baseUrl: `http://127.0.0.1:${at}`,
       database: "default",
       authorization: AUTH,
       prefix: OPENSEARCH_PREFIX,
+      refuseRedirects: true,
     },
-    { timeoutMs: 5_000, coldStartSecs: 0 },
+    { timeoutMs, coldStartSecs: 0 },
   );
 }
 
@@ -106,4 +124,54 @@ test("a cluster that is not there is reported", () => {
       return true;
     },
   );
+});
+
+test("a cluster at capacity is waited on only until the call's deadline", () => {
+  // The 429 asks for a retry in a second; the retry would take five. The
+  // client gives up at the call's two-second budget, not at the end of the
+  // retry's own timeout, so its answer always arrives while the calling
+  // thread still waits for it.
+  const started = Date.now();
+  assert.throws(
+    () => client(port, 2_000).invoke("exactMatch", ["logs", "id", "e", {}]),
+    (err) => {
+      assert.ok(err instanceof PlatformError);
+      assert.equal(err.op, "exact_match");
+      assert.match(err.detail, /deadline/);
+      assert.equal(err.pastDeadline, true);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < 2_900, `gave up after ${Date.now() - started} ms`);
+});
+
+test("only the read calls are made", () => {
+  const c = client();
+  for (const method of ["dropTable", "appendRows", "deleteWhere", "createTable", "constructor"]) {
+    assert.throws(() => c.invoke(method, ["logs"]), {
+      message: `${method} is not a read this connection makes`,
+    });
+  }
+  // The client still serves the reads after the refusals.
+  assert.equal(c.invoke("listTables", [])[0].url, "/_plugins/_infino/v1/list_tables/default");
+});
+
+test("a worker that cannot serve fails the first call at once, and every call after", () => {
+  // No credential: the worker's client refuses the target as it starts.
+  const c = new BlockingPlatform(
+    { baseUrl: `http://127.0.0.1:${port}`, database: "default", prefix: OPENSEARCH_PREFIX },
+    { timeoutMs: 60_000, coldStartSecs: 120 },
+  );
+  for (let call = 0; call < 2; call++) {
+    const started = Date.now();
+    assert.throws(
+      () => c.invoke("listTables", []),
+      (err) => {
+        assert.ok(err instanceof PlatformError);
+        assert.match(err.detail, /^the request thread stopped \(an Infino Cloud database needs an API key\)/);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - started < 5_000, `call ${call} failed after ${Date.now() - started} ms`);
+  }
 });

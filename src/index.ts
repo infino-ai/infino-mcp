@@ -155,6 +155,7 @@ try {
         database: OPENSEARCH_DATABASE,
         authorization: openSearch.authorization,
         prefix: OPENSEARCH_PREFIX,
+        refuseRedirects: true,
       },
       { timeoutMs: PLATFORM_TIMEOUT_MS, coldStartSecs: PLATFORM_COLD_START_SECS },
     );

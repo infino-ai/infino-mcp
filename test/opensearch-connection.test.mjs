@@ -4,7 +4,9 @@
 // The OpenSearch catalog the tools read through in place of the binding's:
 // each call it serves mapped to the REST client's, a table's columns typed
 // as the binding types them, a refusal by OpenSearch security said as one,
-// and every call it does not serve refused with the reason. The client is a
+// the full-text field told from a keyword one by the plugin's description
+// (or no field searched by default when it tells none), and every call it
+// does not serve refused with the reason. The client is a
 // scripted stand-in here; opensearch-client.test.mjs covers the wire.
 // Requires `npm run build` first (the pretest script handles that).
 
@@ -12,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { OpenSearchError, openSearchCatalog } from "../dist/opensearch/connection.js";
 import { PlatformError } from "../dist/platform/client.js";
-import { inferTextColumn, vectorColumns } from "../dist/tools/columns.js";
+import { declaredTextColumn, inferTextColumn, vectorColumns } from "../dist/tools/columns.js";
 import { errText } from "../dist/guards.js";
 
 /** A stand-in for the blocking client: records each call, answers from `answers` by method. */
@@ -27,6 +29,8 @@ function stub(answers = {}) {
   return { invoke, calls };
 }
 
+// As the plugin describes an index: keyword fields are `utf8`, and a text
+// field is told from them by its type (`large_utf8`) or by `full_text`.
 const COLUMNS = [
   { name: "id", type: "utf8", nullable: false },
   { name: "message", type: "large_utf8", nullable: true },
@@ -54,6 +58,70 @@ test("a table's columns are typed as the binding types them", () => {
   // Read once per handle.
   assert.equal(calls.filter((c) => c.method === "schema").length, 1);
   assert.deepEqual(calls[0].args, ["logs"]);
+});
+
+/** The table `columns` describe, as the tools open it. */
+const described = (columns) => openSearchCatalog(stub({ schema: columns }).invoke, "alice").openTable("logs");
+
+test("a text field marked by its type is searched by default, not a keyword field before it", () => {
+  const table = described([
+    { name: "host", type: "utf8", nullable: true },
+    { name: "level", type: "utf8", nullable: true },
+    { name: "message", type: "large_utf8", nullable: true },
+  ]);
+  assert.equal(table.fullTextColumn(), "message");
+  assert.equal(declaredTextColumn(table), "message");
+  assert.equal(inferTextColumn(table), "message");
+});
+
+test("a text field marked full_text is searched by default, and typed as the binding's text", () => {
+  const table = described([
+    { name: "host", type: "utf8", nullable: true },
+    { name: "message", type: "utf8", nullable: true, full_text: true },
+  ]);
+  assert.deepEqual(
+    table.schema().fields.map((f) => [f.name, String(f.type)]),
+    [
+      ["host", "Utf8"],
+      ["message", "LargeUtf8"],
+    ],
+  );
+  assert.equal(declaredTextColumn(table), "message");
+  assert.equal(inferTextColumn(table), "message");
+});
+
+test("a field marked full_text comes before one only typed large_utf8", () => {
+  const table = described([
+    { name: "raw", type: "large_utf8", nullable: true },
+    { name: "body", type: "utf8", nullable: true, full_text: true },
+  ]);
+  assert.equal(declaredTextColumn(table), "body");
+});
+
+test("with no field marked full-text, no keyword field is searched by default", () => {
+  const table = described([
+    { name: "host", type: "utf8", nullable: true },
+    { name: "message", type: "utf8", nullable: true },
+    { name: "at", type: "timestamp_ms", nullable: true },
+  ]);
+  for (const pick of [() => table.fullTextColumn(), () => declaredTextColumn(table)]) {
+    assert.throws(pick, (err) => {
+      assert.ok(err instanceof OpenSearchError);
+      assert.match(err.message, /does not say which field of 'logs' is full-text/);
+      assert.match(err.message, /pass 'column'/);
+      assert.match(err.message, /its string fields: host, message\)/);
+      assert.equal(errText(err), err.message);
+      return true;
+    });
+  }
+  assert.throws(() => described([{ name: "n", type: "i64" }]).fullTextColumn(), {
+    message: /'logs' has no text field to search/,
+  });
+});
+
+test("a table of another catalog leaves the default column to its types", () => {
+  const table = { schema: () => ({ fields: [{ name: "body", type: "LargeUtf8" }] }) };
+  assert.equal(declaredTextColumn(table), undefined);
 });
 
 test("the searches and count call the client's routes with the binding's arguments", () => {
@@ -144,6 +212,47 @@ test("any other failure is the cluster's own words", () => {
   });
   assert.throws(() => openSearchCatalog(invoke, "alice").querySql("SELECT 1"), {
     message: "query_sql: OpenSearch answered 400: [infino] [table_card] is answered with the service",
+  });
+});
+
+test("a field with no full-text index is said in OpenSearch's terms, not the engine's", () => {
+  const detail = 'Arrow error: KV metadata key "inf.fts.host" not found';
+  const { invoke } = stub({ bm25Search: new PlatformError("bm25_search", 400, detail) });
+  assert.throws(
+    () => openSearchCatalog(invoke, "alice").openTable("logs").bm25Search("host", "web-1", 5),
+    (err) => {
+      assert.ok(err instanceof OpenSearchError);
+      assert.match(
+        err.message,
+        /not full-text indexed in this OpenSearch index \(a keyword field is matched whole\)/,
+      );
+      assert.match(err.message, /pass 'column' naming a text field/);
+      // The engine's advice to recreate the table does not reach the agent.
+      assert.equal(errText(err), err.message);
+      assert.doesNotMatch(errText(err), /recreate the table/);
+      return true;
+    },
+  );
+});
+
+test("a certificate the server does not trust names its cause and how to trust it", () => {
+  const detail = "request failed: fetch failed: self-signed certificate (DEPTH_ZERO_SELF_SIGNED_CERT)";
+  const { invoke } = stub({ listTables: new PlatformError("list_tables", 0, detail) });
+  assert.throws(
+    () => openSearchCatalog(invoke, "alice").listTables(),
+    (err) => {
+      assert.match(err.message, /DEPTH_ZERO_SELF_SIGNED_CERT/);
+      assert.match(err.message, /NODE_EXTRA_CA_CERTS/);
+      return true;
+    },
+  );
+});
+
+test("a redirect the connection refused says to name the address that answers", () => {
+  const detail = "request failed: fetch failed: unexpected redirect";
+  const { invoke } = stub({ listTables: new PlatformError("list_tables", 0, detail) });
+  assert.throws(() => openSearchCatalog(invoke, "alice").listTables(), {
+    message: /does not follow: set INFINO_MCP_URI to the address that answers/,
   });
 });
 

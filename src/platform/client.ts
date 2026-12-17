@@ -116,6 +116,10 @@ export interface ApiTarget {
   authorization?: string;
   /** The path in front of every route (`API_PREFIX` when absent). */
   prefix?: string;
+  /** Refuse a redirect rather than follow it: a call answered with one
+   * fails. Set for an OpenSearch cluster, so a request body is never resent
+   * to, and an answer never taken from, an address the person did not name. */
+  refuseRedirects?: boolean;
 }
 
 /** An Infino Cloud database (or a server of the same routes): where it is,
@@ -133,6 +137,27 @@ export function authorizationOf(target: ApiTarget): string | undefined {
 
 /** The path in front of `target`'s routes. */
 export const prefixOf = (target: ApiTarget): string => target.prefix ?? API_PREFIX;
+
+/** The `redirect` mode of a fetch to `target`. */
+export const redirectOf = (target: ApiTarget): RequestRedirect =>
+  target.refuseRedirects ? "error" : "follow";
+
+/** What a fetch that threw says, with the reasons beneath it: fetch reports
+ * every network failure as "fetch failed" and keeps the reason (a
+ * certificate refused, a connection refused, a redirect refused) in its
+ * `cause`, with the system's code where there is one. */
+export function fetchFailure(err: unknown): string {
+  const said: string[] = [];
+  let at: unknown = err;
+  for (let depth = 0; at instanceof Error && depth < 4; depth++) {
+    const code = (at as { code?: unknown }).code;
+    let line = at.message;
+    if (typeof code === "string" && !line.includes(code)) line = line ? `${line} (${code})` : code;
+    if (line && !said.includes(line)) said.push(line);
+    at = at.cause;
+  }
+  return said.length > 0 ? said.join(": ") : String(err);
+}
 
 /** What one logical call cost: the final status, the round trip of the
  * attempt that answered, how many retries the loop took, the tokens the
@@ -1438,6 +1463,7 @@ export class PlatformDb {
           // fetch takes a Uint8Array body; the typing only spells it as
           // BodyInit, hence the cast.
           ...(spec.body !== undefined ? { body: spec.body as BodyInit } : {}),
+          redirect: redirectOf(this.target),
           signal: AbortSignal.timeout(cutByDeadline ? left : spec.timeoutMs),
         });
       } catch (err) {
@@ -1452,7 +1478,7 @@ export class PlatformDb {
             ? PAST_DEADLINE
             : timedOut
               ? `no response within ${spec.timeoutMs} ms`
-              : `request failed: ${(err as Error).message}`,
+              : `request failed: ${fetchFailure(err)}`,
           { cause: err, pastDeadline },
         );
       }
