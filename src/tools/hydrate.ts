@@ -23,7 +23,6 @@ import {
   annotations,
   databaseArg,
   fail,
-  heldTable,
   ok,
   otherDatabase,
   reachesAccount,
@@ -38,7 +37,6 @@ export function registerHydrateTools(server: McpServer, ctx: ToolContext): void 
   const registerWrite = (
     readOnly ? () => undefined : server.registerTool.bind(server)
   ) as McpServer["registerTool"];
-  const held = heldTable(ctx);
   // A load goes into the connected database, or, where the scope is the
   // account, into the database the call names.
   const account = reachesAccount(ctx);
@@ -139,14 +137,6 @@ export function registerHydrateTools(server: McpServer, ctx: ToolContext): void 
       },
     },
     async ({ kind, bucket, prefix, database, ...rest }) => {
-      // In the `table` scope a load names the fixed table (another is refused
-      // before this runs): with none it would make a table per folder.
-      if (held !== undefined && rest.table === undefined) {
-        return fail(
-          `hydrate refused: this server is held to the ${held} table (INFINO_MCP_SCOPE=table), and a load ` +
-            `that names no table makes one per folder of its source; pass table "${held}". Nothing was sent.`,
-        );
-      }
       try {
         const body = hydrateBody({ ...rest, source: hydrateSource({ kind, bucket, prefix }) });
         // A database named on the call is registered on the account when it

@@ -17,7 +17,6 @@ import {
   joinGate,
   joinRefusal,
   tablesNamed,
-  tablesReached,
   withoutComments,
   withoutGraphCalls,
   type Join,
@@ -39,7 +38,6 @@ import {
   databaseArg,
   errTextFor,
   fail,
-  heldTable,
   ok,
   otherDatabase,
   queryArgs,
@@ -48,7 +46,6 @@ import {
   type AgentContext,
   type ToolContext,
 } from "./context.js";
-import { fixedSqlLead, foldedCard, otherTablesNote } from "./table-text.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
 
@@ -227,15 +224,13 @@ export function writeWord(code: string): string | null {
 
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope, table, described, apiTools, tables, local }: ToolContext,
+  { db, hosted, data, readOnly, scope, apiTools }: ToolContext,
   agent: AgentContext | null,
 ): void {
   // Where infino_table_card and infino_validate are offered
   // (INFINO_MCP_API_TOOLS), the card and the check are theirs to give: this
   // tool folds in no card and asks for no check of its rows.
   const cardsApart = data !== undefined && apiTools === true;
-  // The table the session is held to in the `table` scope, if it is.
-  const alone = heldTable({ table, scope });
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const { READ_ONLY, DESTRUCTIVE } = annotations(hosted);
@@ -243,11 +238,6 @@ export function registerSqlTool(
   const agentErr = agentErrFor(hosted);
   const agentApi = agent?.api ?? null;
   const agentTools = agent?.tools ?? false;
-  // With a fixed table that startup described, a read is held to the size
-  // budget unless the call says `budget: false`: the session is over one
-  // table's rows, and a wide result of them is cut the same way every time.
-  // Only where `budget` is offered, an account with the agent tools on.
-  const budgetByDefault = agentApi !== null && agentTools && described !== undefined;
 
   let tablesListed: { at: number; names: string[] } | null = null;
   function knownTables(): string[] {
@@ -470,18 +460,14 @@ export function registerSqlTool(
       title: "SQL over Infino",
       annotations: readOnly ? READ_ONLY : DESTRUCTIVE,
       description:
-        // Opened with the fixed table's own columns and search functions
-        // where startup read them, and closed with its card.
-        (described
-          ? fixedSqlLead(described, alone !== undefined) + otherTablesNote(described, tables)
-          : "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
-            "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
-            "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
-            "exact_match — need no embedding. vector_search('table','vec_col', {{q}}, k) and " +
-            "hybrid_search('table','text_col','terms','vec_col', {{q}}, k) need a query vector: put a {{name}} placeholder " +
-            'where the vector goes and pass embed:{"name":"query text"} — the server embeds the text and substitutes the ' +
-            "vector in. Example: SELECT path, SUM(end_line - start_line + 1) AS lines FROM " +
-            "bm25_search('docs','body','error timeout', 300) GROUP BY path ORDER BY lines DESC. ") +
+        "Use for structural or analytical questions — counts, GROUP BY, joins, aggregates, filtering by column value — " +
+        "returning result rows. The engine's search functions are callable as table-valued relations, so a single query " +
+        "can rank AND aggregate: bm25_search('table','text_col','terms', k) — also bm25_search_prefix / token_match / " +
+        "exact_match — need no embedding. vector_search('table','vec_col', {{q}}, k) and " +
+        "hybrid_search('table','text_col','terms','vec_col', {{q}}, k) need a query vector: put a {{name}} placeholder " +
+        'where the vector goes and pass embed:{"name":"query text"} — the server embeds the text and substitutes the ' +
+        "vector in. Example: SELECT path, SUM(end_line - start_line + 1) AS lines FROM " +
+        "bm25_search('docs','body','error timeout', 300) GROUP BY path ORDER BY lines DESC. " +
         (readOnly
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
@@ -492,33 +478,20 @@ export function registerSqlTool(
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
             "than the table."
           : "") +
-        // In the `table` scope there is no other table to join or to expand
-        // to, so neither is described.
         (agentTools
-          ? (alone === undefined
-              ? " A statement that joins tables must join them on a key infino_join_keys found; one that does not is " +
-                "refused with the keys."
-              : "") +
+          ? " A statement that joins tables must join them on a key infino_join_keys found; one that does not is " +
+            "refused with the keys." +
             " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
             "`over_pool` then says when rows past the grader's pool were left out. " +
-            (budgetByDefault
-              ? (alone === undefined
-                  ? "Two optional arguments change a read's result: "
-                  : "One optional argument changes a read's result: ") +
-                `\`budget\`, which is on here unless a call passes \`budget: false\`, keeps every row but `
-              : (alone === undefined
-                  ? "Two optional arguments change a read's result, and without them nothing changes: "
-                  : "One optional argument changes a read's result, and without it nothing changes: ") +
-                "`budget: true` keeps every row but ") +
+            "Two optional arguments change a read's result, and without them nothing changes: " +
+            "`budget: true` keeps every row but " +
             "cuts long text cells and, past a size budget, leaves rows their short cells only (`hint` says " +
             "so), and puts `file_lines` and `term_lines` on the rows of a ranking grouped by a column where " +
             "the service measured them" +
-            (alone === undefined
-              ? "; `expand: true` adds `connected`, the rows of other tables and facts " +
-                "the service's graph links to the result of a read over one table, for one more request to the " +
-                "service, which may be metered."
-              : ".")
+            "; `expand: true` adds `connected`, the rows of other tables and facts " +
+            "the service's graph links to the result of a read over one table, for one more request to the " +
+            "service, which may be metered."
           : "") +
         (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
@@ -529,19 +502,10 @@ export function registerSqlTool(
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
             "by the service, with the model that filled the table, not by this server."
           : "") +
-        (alone === undefined
-          ? ""
-          : ` This server is held to the ${alone} table: a statement that names another table of its ` +
-            "database is refused." +
-            (described?.vectors
-              ? ` ${described.vectors.table} holds its vectors and is its own: a statement may name it.`
-              : "")) +
         (cardsApart
           ? " The result is the rows alone: read a table's measured shape with infino_table_card before " +
             "your first statement over it, and check a result against the question with infino_validate."
-          : described
-            ? foldedCard(described)
-            : ""),
+          : ""),
       inputSchema: {
         ...queryArgs(
           "A single SQL statement. May use search TVFs and {{name}} vector placeholders.",
@@ -589,16 +553,12 @@ export function registerSqlTool(
                     "12,000 characters is cut, and once the result passes 24,000 characters the remaining rows " +
                     "carry their short cells only, with `hint` saying what was cut. It also moves the facts the " +
                     "check reports about a ranked aggregate's groups from `validation.groups` onto the rows, as " +
-                    "`file_lines` and `term_lines`. " +
-                    (budgetByDefault
-                      ? `This server is set to the ${described!.shape.table} table, so a read is held to the ` +
-                        "budget when this is absent too; false returns rows and `validation` whole, as the " +
-                        "service sent them."
-                      : "Absent or false, rows and `validation` come back whole, as the service sent them."),
+                    "`file_lines` and `term_lines`. Absent or false, rows and `validation` come back whole, as " +
+                    "the service sent them.",
                 ),
             }
           : {}),
-        ...(agentApi && agentTools && alone === undefined
+        ...(agentApi && agentTools
           ? {
               expand: z
                 .boolean()
@@ -657,29 +617,6 @@ export function registerSqlTool(
           );
         }
         try {
-          // The `table` scope (INFINO_MCP_SCOPE): a statement that reaches
-          // another table of the database is refused here, before a placeholder
-          // is embedded or a request made. Another table is one the database
-          // lists now, by any spelling of its name (bare, quoted, qualified, or
-          // as a search function's argument); a column or a string that shares
-          // its name is refused with it, which errs the safe way. Listed afresh
-          // for every statement: a table made a moment ago must not pass.
-          if (alone !== undefined) {
-            // On a local catalog the table beside the fixed one that holds
-            // its vectors is the fixed table's own, and a statement may name
-            // it: a search by meaning in SQL is a vector_search over it.
-            const own = local?.vectors(alone)?.table;
-            const outside = tablesReached(
-              withoutComments(query),
-              db.listTables().filter((name) => name !== alone && name !== own),
-            );
-            if (outside.length > 0) {
-              return fail(
-                `sql refused: this server is held to the ${alone} table (INFINO_MCP_SCOPE=table), and the ` +
-                  `statement names ${outside.join(", ")}, another table of its database. Nothing was sent or run.`,
-              );
-            }
-          }
           const texts = embeds as Record<string, string> | undefined;
           const other = otherDatabase(data, database);
           if (about !== undefined && database === undefined) {
@@ -706,7 +643,7 @@ export function registerSqlTool(
             statement: query,
             code,
             embeds: texts,
-            budget: budget ?? budgetByDefault,
+            budget,
             expand,
             share,
           };

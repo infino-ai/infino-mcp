@@ -9,8 +9,8 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { agentErrFor, annotations, fail, tableArg, tableOf, type ToolContext } from "./context.js";
-import { fixedTableLacks } from "./table-text.js";
+import { SHAPE_CARD_TIER, type DataPlane } from "../platform/data.js";
+import { agentErrFor, annotations, fail, type ToolContext } from "./context.js";
 
 /** The largest result, in characters, infino_page declares to a client that
  * reads `anthropic/maxResultSizeChars` (whose ceiling this is). A page's
@@ -19,11 +19,68 @@ import { fixedTableLacks } from "./table-text.js";
  * whole. */
 export const PAGE_RESULT_MAX_CHARS = 500_000;
 
+/** How long startup waits to hear whether a table has pages. An MCP client
+ * waits for `initialize` and commonly gives a server 30 s to start before it
+ * runs the session without its tools; the process's own start, the connect
+ * and the question about the account's features come out of the same
+ * window. A database that is up answers in well under a second, so five
+ * leave room for a slow link. */
+export const TABLES_STARTUP_BUDGET_MS = 5_000;
+
+/** Tables of the connected database startup asks about at most, one
+ * request each, all made at once.
+ * ponytail: a table past this is not asked whether it has pages, so a
+ * database whose only paged table is listed after it gets no infino_page;
+ * ask in batches within the budget if such a database turns up. */
+export const TABLES_READ_MAX = 50;
+
+/** Whether the service says any table of the connected database has pages
+ * (the `pages` beside a table's card), read at startup within `budgetMs`:
+ * it decides whether infino_page is offered. Read through the client that
+ * waits no cold start out and kept nowhere else, so the tools read each
+ * table themselves as ever. A read that failed or ran past the budget is
+ * false, with one line on stderr. `why` puts a failure in words. */
+export async function anyTablePaged(
+  data: DataPlane,
+  why: (err: unknown) => string,
+  budgetMs: number = TABLES_STARTUP_BUDGET_MS,
+): Promise<boolean> {
+  const without = "none of them is known to have pages, so infino_page is not offered";
+  const quick = data.quick();
+  const probing = (async () => {
+    const names = await quick.listTables();
+    const paged = await Promise.all(
+      names.slice(0, TABLES_READ_MAX).map((table) =>
+        quick.tableCard(table, SHAPE_CARD_TIER).then(
+          (record) => record?.pages === true,
+          () => false,
+        ),
+      ),
+    );
+    return paged.includes(true);
+  })();
+  let timer: NodeJS.Timeout | undefined;
+  const cut = new Promise<null>((resolve) => {
+    timer = setTimeout(resolve, budgetMs, null);
+  });
+  try {
+    const read = await Promise.race([probing, cut]);
+    if (read !== null) return read;
+    probing.catch(() => {});
+    console.error(
+      `The tables of ${data.database} were not read within ${budgetMs / 1000} s of startup; ${without}.`,
+    );
+  } catch (err) {
+    console.error(`The tables of ${data.database} could not be read (${why(err)}); ${without}.`);
+  } finally {
+    clearTimeout(timer);
+  }
+  return false;
+}
+
 export function registerPageTools(server: McpServer, ctx: ToolContext, webFetch: boolean): void {
-  const { hosted, data, described } = ctx;
+  const { hosted, data } = ctx;
   if (!data) return;
-  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
-  const pick = tableOf(ctx);
   // Both reads are of the connected database.
   const platform = data.client();
   const { READ_ONLY } = annotations(hosted);
@@ -38,9 +95,9 @@ export function registerPageTools(server: McpServer, ctx: ToolContext, webFetch:
   // chart's shading, a misread figure) is still on the page, and the service
   // hands back its scanned image. Offered only where startup heard the
   // service say some table of the connected database has pages
-  // (`ctx.tables`): everywhere else the tool could only answer that there
+  // (`ctx.paged`): everywhere else the tool could only answer that there
   // are none.
-  if (ctx.tables?.pages)
+  if (ctx.paged)
     server.registerTool(
       "infino_page",
       {
@@ -52,16 +109,14 @@ export function registerPageTools(server: McpServer, ctx: ToolContext, webFetch:
           "when the row's text cannot settle the question - a chart or a shading the text only describes " +
           "('[figure: ...]'), a figure that looks misread (digits that do not add up to the printed total), " +
           "columns the text has run together. The image is the page as printed: read the figures off it. Only " +
-          "a table whose rows were parsed from scanned documents has pages; for any other table the call says so." +
-          (described ? fixedTableLacks(described, "pages") : ""),
+          "a table whose rows were parsed from scanned documents has pages; for any other table the call says so.",
         inputSchema: {
-          ...tableArg(ctx, z.string().min(1).describe("The table the row is in.")),
+          table: z.string().min(1).describe("The table the row is in."),
           document: z.string().min(1).describe("The row's `document`, as the table holds it."),
           page: z.number().int().min(1).describe("The row's `page`, counted from 1."),
         },
       },
-      async ({ table: named, document, page }) => {
-        const table = pick(named);
+      async ({ table, document, page }) => {
         try {
           if (!(await shapeOf(table)).pages) {
             return fail(

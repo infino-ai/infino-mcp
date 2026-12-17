@@ -12,7 +12,7 @@ import type { AgentApi } from "../agent-api.js";
 import { embed } from "../embedding.js";
 import { LocalTables, type CompanionVectors } from "../local.js";
 import type { PlatformDb, RowRecord } from "../platform/client.js";
-import { TextColumnError, resolveTableShape, type TableShape } from "../platform/table-shape.js";
+import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
 import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } from "./columns.js";
 import {
   agentErrFor,
@@ -21,17 +21,13 @@ import {
   databaseArg,
   errTextFor,
   fail,
-  heldTable,
   ok,
   otherDatabase,
   queryArgs,
   reachesAccount,
-  tableArg,
-  tableOf,
   timed,
   type ToolContext,
 } from "./context.js";
-import { fixedSearchLead } from "./table-text.js";
 
 // Build the returned-column projection for a search hit. A caller-supplied
 // `columns` list is honored so clients can retrieve the fields they need
@@ -80,9 +76,7 @@ export function registerSearchTools(
   ctx: ToolContext,
   agent: AgentApi | null = null,
 ): void {
-  const { db, hosted, data, scope, described } = ctx;
-  // Whether the session is held to the fixed table (the `table` scope).
-  const held = heldTable(ctx) !== undefined;
+  const { db, hosted, data, scope } = ctx;
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const { READ_ONLY } = annotations(hosted);
@@ -95,16 +89,10 @@ export function registerSearchTools(
   // is not one it does, and the search is then ranked by keywords alone
   // rather than refused.
   const shapes = new Map<string, Promise<TableShape>>();
-  // The fixed table's main text column where the host named it
-  // (INFINO_MCP_TEXT_COLUMN): what a call that names no column reads there,
-  // on every path below. No other table has one.
-  const namedText = (table: string): string | undefined => (table === ctx.table ? ctx.textColumn : undefined);
   const shapeOf = (table: string): Promise<TableShape> => {
     let shape = shapes.get(table);
     if (!shape) {
-      shape = resolveTableShape(agent!.rows, table, SHAPE_CARD_TIER, undefined, true, {
-        textColumn: namedText(table),
-      });
+      shape = resolveTableShape(agent!.rows, table, SHAPE_CARD_TIER, undefined, true);
       shapes.set(table, shape);
     }
     return shape;
@@ -207,37 +195,22 @@ export function registerSearchTools(
   // where that names none, it is read from the engine's schema document,
   // which says which columns are indexed. null when that document indexes
   // no text column; where it cannot be read, the pick by type stands in.
-  // A column the host named for the table comes first on each of these, and
-  // one the table cannot search by fails the call with the reason rather
-  // than falling through to another column.
   async function textColumnOf(handle: SchemaHandle, table: string): Promise<string | null | undefined> {
     if (data) {
       const described = await data.shape(undefined, table).then(
         (shape) => shape.primaryText,
-        (err: unknown) => {
-          if (err instanceof TextColumnError) throw err;
-          return "";
-        },
+        () => "",
       );
       if (described) return described;
     }
     try {
       return byBinding.shape(table).primaryText || null;
-    } catch (err) {
-      if (err instanceof TextColumnError) throw err;
-      return namedText(table) ?? inferTextColumn(handle);
+    } catch {
+      return inferTextColumn(handle);
     }
   }
   // The tables as the binding's schema documents describe them.
-  const byBinding =
-    ctx.local ??
-    new LocalTables(
-      db,
-      undefined,
-      ctx.table !== undefined && ctx.textColumn !== undefined
-        ? { table: ctx.table, column: ctx.textColumn }
-        : undefined,
-    );
+  const byBinding = new LocalTables(db);
   // A local catalog's tables, for a table whose vectors sit in a table of
   // their own beside it (`<table>_vectors`, local.ts). Nothing of the kind is
   // looked for on Infino Cloud.
@@ -352,7 +325,7 @@ export function registerSearchTools(
         const handle = db.openTable(table);
         const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
         // The text shown beside a hit needs no index, so the pick by type serves.
-        const textCol = column ?? namedText(table) ?? inferTextColumn(handle);
+        const textCol = column ?? inferTextColumn(handle);
         if (!vecCol) {
           // A local table whose vectors sit in a table beside it.
           const beside = locals?.vectors(table);
@@ -470,26 +443,20 @@ export function registerSearchTools(
       title: "Hybrid (keyword + semantic) search",
       annotations: READ_ONLY,
       description:
-        // Opened with the fixed table's own columns where startup read them.
-        (described
-          ? fixedSearchLead(described)
-          : "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
-            "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
-            "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
-            "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
-            "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only). " +
-            "A table with no vector column is ranked by keyword matching alone, and the result says so (`ranking`, `note`).") +
+        "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
+        "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
+        "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
+        "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
+        "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only). " +
+        "A table with no vector column is ranked by keyword matching alone, and the result says so (`ranking`, `note`)." +
         SEVERAL_SEARCHES +
         (agent
           ? " With `question`, Infino Cloud runs the search instead and its grader orders the hits for the question, " +
             "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
             "column the service fills, and a table without one is ranked by keywords alone (the result's `ranking` " +
             "says which). " +
-            // Not in the `table` scope, where no other table's rows are reached.
-            (held
-              ? ""
-              : "With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
-                "the service's graph links to the hits, for one more request to the service, which may be metered. ") +
+            "With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
+            "the service's graph links to the hits, for one more request to the service, which may be metered. " +
             "Without `question` nothing changes."
           : "") +
         (agent && account
@@ -498,7 +465,7 @@ export function registerSearchTools(
           : "") +
         (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
-        ...tableArg(ctx, z.string().describe("Table to search.")),
+        table: z.string().describe("Table to search."),
         ...queryArgs(
           "Query text; matched as keyword terms AND embedded for vector similarity.",
           SEARCH_QUERIES_PARAM,
@@ -534,7 +501,7 @@ export function registerSearchTools(
                 ),
             }
           : {}),
-        ...(agent && !held
+        ...(agent
           ? {
               expand: z
                 .boolean()
@@ -558,20 +525,7 @@ export function registerSearchTools(
       },
     },
     batched("hybrid_search", async (args) => {
-      const {
-        table: named,
-        query,
-        k,
-        column,
-        vectorColumn,
-        mode,
-        columns,
-        question,
-        expand,
-        database,
-      } = args;
-      // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
-      const table = tableOf(ctx)(named);
+      const { table, query, k, column, vectorColumn, mode, columns, question, expand, database } = args;
       const asked = agent ? question?.trim() : undefined;
       // Another database is searched by the service alone: the search without
       // a question runs in the binding, which reaches the connected database.
@@ -760,7 +714,7 @@ export function registerSearchTools(
     async ({ table, value, column, limit }) => {
       try {
         const handle = db.openTable(table);
-        const col = column ?? namedText(table) ?? inferTextColumn(handle);
+        const col = column ?? inferTextColumn(handle);
         if (!col) return fail(`exact_match: no column found in '${table}' — pass 'column'.`);
         const { value: rows, tookMs } = timed(() =>
           handle.exactMatch(col, value, { projection: [col, "_id"] }),

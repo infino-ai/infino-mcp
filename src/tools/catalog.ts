@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IndexSpec } from "@infino-ai/infino";
 import { embedderDim } from "../embedding.js";
-import { annotations, errTextFor, fail, heldTable, ok, type ToolContext } from "./context.js";
+import { annotations, errTextFor, fail, ok, type ToolContext } from "./context.js";
 
 // The scalar column types the binding's schema descriptor accepts. Full-text
 // indexes require large_utf8, which is why the descriptor spells both string
@@ -17,12 +17,9 @@ const COLUMN_TYPES = ["utf8", "large_utf8", "bool", "int32", "int64", "float32",
 // searches' column inference, and the tables the server creates all agree.
 const VECTOR_COLUMN = "embedding";
 
-export function registerCatalogTools(server: McpServer, ctx: ToolContext): void {
-  const { db, hosted, readOnly } = ctx;
+export function registerCatalogTools(server: McpServer, { db, hosted, readOnly }: ToolContext): void {
   const { READ_ONLY, ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
-  // In the `table` scope the listing answers for the fixed table alone.
-  const held = heldTable(ctx);
 
   server.registerTool(
     "infino_list_tables",
@@ -35,8 +32,7 @@ export function registerCatalogTools(server: McpServer, ctx: ToolContext): void 
     },
     async () => {
       try {
-        const tables = db.listTables();
-        return ok({ tables: held === undefined ? tables : tables.filter((name) => name === held) });
+        return ok({ tables: db.listTables() });
       } catch (err) {
         return fail(`list_tables failed: ${errText(err)}`);
       }
