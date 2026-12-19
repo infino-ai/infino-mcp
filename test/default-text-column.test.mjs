@@ -32,7 +32,6 @@ await client.connect(
       ...process.env,
       INFINO_MCP_URI: dir,
       INFINO_API_KEY: "",
-      INFINO_MCP_TABLE: "",
       INFINO_MCP_SCOPE: "",
     },
     stderr: "ignore",

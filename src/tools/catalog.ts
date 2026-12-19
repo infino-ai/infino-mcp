@@ -7,8 +7,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IndexSpec } from "@infino-ai/infino";
 import { embedderDim } from "../embedding.js";
-import { agentErrFor, annotations, errTextFor, fail, heldTable, ok, type ToolContext } from "./context.js";
-import { rowCitation } from "./table-text.js";
+import { agentErrFor, annotations, errTextFor, fail, ok, type ToolContext } from "./context.js";
+import { rowCitation } from "./row-citation.js";
 
 // The scalar column types the binding's schema descriptor accepts. Full-text
 // indexes require large_utf8, which is why the descriptor spells both string
@@ -23,8 +23,6 @@ export function registerCatalogTools(server: McpServer, ctx: ToolContext): void 
   const agentErr = agentErrFor(hosted);
   const { READ_ONLY, ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
-  // In the `table` scope the listing answers for the fixed table alone.
-  const held = heldTable(ctx);
 
   server.registerTool(
     "infino_list_tables",
@@ -37,8 +35,7 @@ export function registerCatalogTools(server: McpServer, ctx: ToolContext): void 
     },
     async () => {
       try {
-        const tables = db.listTables();
-        return ok({ tables: held === undefined ? tables : tables.filter((name) => name === held) });
+        return ok({ tables: db.listTables() });
       } catch (err) {
         return fail(`list_tables failed: ${errText(err)}`);
       }

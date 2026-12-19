@@ -11,7 +11,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { findColumns } from "../platform/rows.js";
 import { agentErrFor, annotations, fail, ok, type ToolContext } from "./context.js";
-import { rowCitation } from "./table-text.js";
+import { rowCitation } from "./row-citation.js";
 
 /** Databases whose tables one listing of the account reads: each is one
  * request to the service, all made at once. The databases past it are still

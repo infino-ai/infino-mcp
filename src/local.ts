@@ -1,29 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
-// A local catalog (a path or a bucket) read the way the Infino Cloud tools
+// A catalog's tables read by their shape, the way the Infino Cloud tools
 // read a hosted table: each table's shape from the engine's own schema
-// document, and a statement's rows from the binding. It is what lets
-// infino_find and infino_read, and a fixed table (INFINO_MCP_TABLE), work with
-// no service behind them. Nothing here writes, and there is no card, no
-// grader and no check of a result: those are the service's.
+// document, which says which text columns are full-text indexed (the column
+// a search reads when a call names none). Nothing here writes, and there is
+// no card, no grader and no check of a result: those are the service's.
 //
 // One thing a local table can be that a hosted one is not: its vectors can
 // sit in a table of their own beside it, `<table>_vectors`, paired with it
 // by the table's key. A search by meaning then ranks that table's vectors
-// and returns the text table's rows (`vectors`, `searchBeside`). A find is
-// the one the service's tables get (platform/rows.ts, `findRows`), run over
-// the binding.
-//
-// The same reading serves a fixed table on Infino Cloud for an account
-// without the agent tools, where the binding is all there is to read a
-// table with (`LocalTables`, `remote`).
+// and returns the text table's rows (`vectors`, `searchBeside`).
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
 import type { connect, SchemaField as EngineField } from "@infino-ai/infino";
-import type { CheckedRows, RowRecord } from "./platform/client.js";
-import type { FixedTextColumn } from "./platform/data.js";
+import type { RowRecord } from "./platform/client.js";
 import {
   SCORE_COLUMN,
   sqlIdentifier,
@@ -34,82 +24,6 @@ import {
 } from "./platform/table-shape.js";
 
 type Db = ReturnType<typeof connect>;
-
-// --- one connection, reopened when the catalog changed ---------------------------
-//
-// An open connection keeps each table as it first read it and never sees a
-// later commit of another connection's, and the binding has no way to
-// refresh one. A catalog another process writes is therefore read through a
-// connection that is replaced when the catalog changed, and held otherwise.
-
-/** The most directories of a catalog folder the signature below looks into.
- * A catalog with more tables is not walked before every call: it is reread
- * on the clock instead (`RECHECK_WINDOW_MS`). */
-export const CATALOG_DIRS_MAX = 1024;
-
-/** How long a held connection serves a catalog whose changes cannot be seen
- * cheaply (a bucket, or a folder past `CATALOG_DIRS_MAX`) before the next
- * call opens a new one. A commit by another process there can take this
- * long to be read. */
-export const RECHECK_WINDOW_MS = 2_000;
-
-/** Where the engine keeps its commit pointers under a catalog folder: one
- * for the catalog (the tables it holds) and one in each table's folder (the
- * table's current manifest). Each is a small file a commit replaces. */
-const CATALOG_POINTER = join("_catalog", "current");
-const TABLE_POINTER = join("_supertable", "current");
-
-/** What says whether the catalog in the folder `root` changed: the identity
- * of the catalog's pointer (its inode, modification time and size: creating
- * or dropping a table replaces it) and the text of each table's pointer
- * (which names the table's manifest and its hash: an append, a delete, an
- * update and an optimize each replace it). Two readings are equal exactly
- * when no commit landed between them. It costs one directory listing and
- * one small read per table, and reads no data.
- *
- * null when the catalog cannot be read this way: `root` is not a folder (a
- * bucket), holds no catalog pointer, or holds more than `CATALOG_DIRS_MAX`
- * directories. */
-export function catalogSignature(root: string): string | null {
-  try {
-    const dirs = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-    if (dirs.length > CATALOG_DIRS_MAX) return null;
-    const catalog = statSync(join(root, CATALOG_POINTER), { bigint: true });
-    const parts = [`${catalog.ino}:${catalog.mtimeNs}:${catalog.size}`];
-    for (const name of dirs.map((entry) => entry.name).sort()) {
-      try {
-        parts.push(`${name}=${readFileSync(join(root, name, TABLE_POINTER), "utf8")}`);
-      } catch {
-        // not a table's folder, or a dropped table's
-      }
-    }
-    return parts.join("\n");
-  } catch {
-    return null;
-  }
-}
-
-/** A catalog's connection, held and reused: each call returns the held one
- * unless the catalog may have changed since it was opened, and then opens
- * another. `signature` says whether it changed (`catalogSignature`), read
- * before a connection is opened, so a connection is never older than the
- * signature kept beside it; where it answers null, the held connection
- * serves for `windowMs` and the call after that opens a new one. */
-export function catalogConnection<T>(
-  open: () => T,
-  signature: () => string | null,
-  windowMs: number = RECHECK_WINDOW_MS,
-  now: () => number = () => performance.now(),
-): () => T {
-  let held: { db: T; signature: string | null; at: number } | undefined;
-  return () => {
-    const seen = signature();
-    if (!held || (seen === null ? now() - held.at >= windowMs : seen !== held.signature)) {
-      held = { db: open(), signature: seen, at: now() };
-    }
-    return held.db;
-  };
-}
 
 /** What the name of a table of another table's vectors ends in: the vectors
  * of `notes` are looked for in `notes_vectors`. */
@@ -165,12 +79,6 @@ const NUMBER_TEXT = /^-?\d+(?:\.\d+)?(?:e[-+]?\d+)?$/i;
 const keyLiteral = (id: string, type: string | undefined): string =>
   type !== undefined && NUMERIC_TYPE.test(type) && NUMBER_TEXT.test(id) ? id : sqlLiteral(id);
 
-/** The column a row names its session by, in a table of conversations or
- * traces: a table holding it and a text column reads a whole session back
- * as a document (infino_read), every row sharing the id in the order the
- * rows were written. */
-export const SESSION_COLUMN = "session_id";
-
 /** The index kinds of the engine's schema document, and the role a card
  * gives a column with neither. */
 const FTS_KIND = "fts";
@@ -193,55 +101,10 @@ function rolesFrom(table: string, fields: EngineField[]): RowRecord {
   };
 }
 
-/** `shape` with its sessions as its documents, when it has no document of
- * its own and holds a session column and a text column. Every full-text
- * column makes a row's line: a row's text can sit in more than one. */
-function withSessions(shape: TableShape): TableShape {
-  if (shape.document || shape.primaryText === "" || !shape.columns.some((c) => c.name === SESSION_COLUMN)) {
-    return shape;
-  }
-  return {
-    ...shape,
-    document: {
-      pathColumn: SESSION_COLUMN,
-      textColumn: shape.primaryText,
-      orderColumn: null,
-      textColumns: shape.textColumns,
-    },
-  };
-}
-
-/** The tables of a local catalog, for the tools that read rows by a table's
- * shape. Each read asks `open` for its connection: the one the server opened
- * unless the caller gives another way (index.ts gives `catalogConnection`,
- * since an open one does not see what another process wrote after it). */
+/** The tables of a catalog, as the binding's schema documents describe
+ * them, for the searches (tools/search.ts). */
 export class LocalTables {
-  /** No grader runs here: a find fetches only its limit. */
-  readonly reranksOnRead = false;
-
-  /** `textColumn` is the main text column the host named for one table
-   * (INFINO_MCP_TEXT_COLUMN, of the fixed table): that table's shape is
-   * read with it.
-   *
-   * `remote` says the catalog is an Infino Cloud database, read through the
-   * binding's hosted transport for an account without the agent tools. The
-   * shapes and the statements are the same, since the binding answers
-   * `schema`, `listTables` and `querySql` there too, each call a request of
-   * its own. One thing a local catalog has does not carry over, and is off:
-   * no table of vectors is looked for beside a table (`vectors`). Such a
-   * catalog needs no reopening either: no call reads a table as an earlier
-   * one left it, so the caller passes no `open`. */
-  constructor(
-    db: Db,
-    private readonly open: () => Db = () => db,
-    private readonly textColumn?: FixedTextColumn,
-    private readonly remote = false,
-  ) {}
-
-  /** The catalog's tables, as it lists them now. */
-  names(): string[] {
-    return this.open().listTables();
-  }
+  constructor(private readonly db: Db) {}
 
   /** The vectors of `table` when a table beside it holds them, else null:
    * `table` has no vector column of its own, the catalog holds
@@ -250,9 +113,8 @@ export class LocalTables {
    * added or dropped while the server runs are seen. A table that cannot be
    * read has none. */
   vectors(table: string): CompanionVectors | null {
-    if (this.remote) return null;
     try {
-      const db = this.open();
+      const { db } = this;
       const name = `${table}${VECTORS_SUFFIX}`;
       if (!db.listTables().includes(name)) return null;
       const own = db.schema(table).fields;
@@ -283,7 +145,7 @@ export class LocalTables {
     k: number,
     opts: { projection: string[]; keyword?: { columns: string[]; query: string; mode?: "or" | "and" } },
   ): RowRecord[] {
-    const db = this.open();
+    const { db } = this;
     const { key } = beside;
     const { keyword } = opts;
     const cells = opts.projection.filter((name) => name !== SCORE_COLUMN);
@@ -330,40 +192,20 @@ export class LocalTables {
    * read as it is. Its vector column is the one the schema indexes, which
    * this server's embedder embeds a query for. */
   shape(table: string): TableShape {
-    return shapeFrom(
-      table,
-      this.open().schema(table).fields,
-      table === this.textColumn?.table ? this.textColumn.column : undefined,
-    );
-  }
-
-  /** A statement's rows. */
-  async querySql(sql: string): Promise<RowRecord[]> {
-    return this.open().querySql(sql) as RowRecord[];
-  }
-
-  /** A statement's rows, as a read with checks answers them: the checks are
-   * the service's, and none runs here. */
-  async querySqlChecked(sql: string): Promise<CheckedRows> {
-    return { rows: await this.querySql(sql) };
+    return shapeFrom(table, this.db.schema(table).fields);
   }
 }
 
-/** The shape a table's schema document gives it, its main text column
- * `textColumn` when the host named one. */
-function shapeFrom(table: string, fields: EngineField[], textColumn?: string): TableShape {
-  return withSessions(
-    tableShapeFrom(
-      table,
-      fields.map((f): SchemaField => ({
-        name: f.name,
-        type: f.type,
-        nullable: f.nullable,
-        ...(f.dim !== undefined ? { dim: f.dim } : {}),
-      })),
-      rolesFrom(table, fields),
-      undefined,
-      { textColumn },
-    ),
+/** The shape a table's schema document gives it. */
+function shapeFrom(table: string, fields: EngineField[]): TableShape {
+  return tableShapeFrom(
+    table,
+    fields.map((f): SchemaField => ({
+      name: f.name,
+      type: f.type,
+      nullable: f.nullable,
+      ...(f.dim !== undefined ? { dim: f.dim } : {}),
+    })),
+    rolesFrom(table, fields),
   );
 }

@@ -453,7 +453,7 @@ test("find, read, table_card and validate with a database read that database, by
   assert.deepEqual(verdict.body, { valid: true, served_by: "archive" });
 });
 
-test("with no fixed table, describe_columns names its table even beside a question", async () => {
+test("describe_columns names its table even beside a question", async () => {
   const { client, call, svc } = await serve(ON);
   const tool = (await client.listTools()).tools.find((t) => t.name === "infino_describe_columns");
   assert.deepEqual(tool.inputSchema.required, ["table"]);
@@ -702,16 +702,11 @@ test("the load tools take an optional database in the account scope, and in no n
   }
   assert.match(wide.get("infino_hydrate").description, /With `database`, the load goes into that database/);
 
-  // Held to the connected database, or to one table of it: no `database`, in the schema or the text.
-  for (const env of [
-    { INFINO_MCP_SCOPE: "database" },
-    { INFINO_MCP_SCOPE: "table", INFINO_MCP_TABLE: "docs" },
-  ]) {
-    const held = await offered(env);
-    for (const name of LOAD_TOOLS) {
-      assert.ok(!("database" in held.get(name).inputSchema.properties), `${name} in ${env.INFINO_MCP_SCOPE}`);
-      assert.doesNotMatch(held.get(name).description, /`database`/, name);
-    }
+  // Held to the connected database: no `database`, in the schema or the text.
+  const held = await offered({ INFINO_MCP_SCOPE: "database" });
+  for (const name of LOAD_TOOLS) {
+    assert.ok(!("database" in held.get(name).inputSchema.properties), name);
+    assert.doesNotMatch(held.get(name).description, /`database`/, name);
   }
   // Read-only mode removes the load and its cancel, whatever the scope. The status stays (below).
   const reader = await offered({ INFINO_MCP_READ_ONLY: "1" });
@@ -934,10 +929,7 @@ test("infino_sql refuses `table` without `database`, and a table the database do
 });
 
 test("`table` is offered on infino_sql only where `database` is", async () => {
-  for (const [why, env] of [
-    ["the database scope", { INFINO_MCP_SCOPE: "database" }],
-    ["the table scope", { INFINO_MCP_SCOPE: "table", INFINO_MCP_TABLE: "docs" }],
-  ]) {
+  for (const [why, env] of [["the database scope", { INFINO_MCP_SCOPE: "database" }]]) {
     const { client } = await serve(ON, env);
     const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");
     assert.ok(!("table" in sql.inputSchema.properties), why);
