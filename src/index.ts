@@ -206,17 +206,14 @@ if (codeRoot) {
   console.error(`INFINO_MCP_CODE_DATABASE is ignored: ${reason}.`);
 }
 
-/** How an answer over an Infino Cloud database names the rows it rests on:
- * as links a reader opens, on every table that has them, and checked before
- * it is given. */
+/** What citing a row needs on an Infino Cloud database, beyond how a row is
+ * cited, which the routing says in SuperGrep's words (tools/supergrep-text.ts,
+ * `citeRows`): where a row's link comes from, and the check of a draft. */
 const CITE_ROWS_TEXT =
-  "Cite the rows an answer rests on. Where a table's rows each have their own link - a message's permalink, a " +
-  "page's URL - infino_describe_table names it as `link_column`. Pass `links: true` to " +
-  "a search or infino_sql to have every row come back with it (a find always does): cite each row as a " +
-  "markdown link to that link, with words " +
-  "naming the row as its text, never by an id, and never give a row a link it did not carry. Before giving the " +
-  "answer, check the draft with infino_cite: it names every link no row has and every sentence its linked row " +
-  "does not bear out.";
+  "A row's link - a message's permalink, a page's URL - is in the column infino_describe_table names as " +
+  "`link_column`. Pass `links: true` to a search or infino_sql to have every row come back with it (a find always " +
+  "does). Before giving the answer, check the draft with infino_cite: it names every link no row has and every " +
+  "sentence its linked row does not bear out.";
 
 const server = new McpServer(
   { name: "infino", version },
