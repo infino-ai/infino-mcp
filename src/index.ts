@@ -70,6 +70,7 @@ import { anyTablePaged, registerPageTools } from "./tools/pages.js";
 import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
+import { apiToolsLines, routingText } from "./tools/supergrep-text.js";
 import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 
 /** The budgets of one request by the tools that read rows over the service's
@@ -224,15 +225,18 @@ const server = new McpServer(
       "Infino is an embedded retrieval engine for data on object storage: full-text (BM25), vector, " +
       "hybrid, and SQL search over one copy of the data, in-process, with no separate server or managed " +
       "service. Tables are stored as valid Parquet; DuckDB or pyarrow can read the same files. These tools " +
-      "retrieve from a connected catalog of tables.\n\n" +
-      "Pick a tool by the question shape:\n" +
-      "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n" +
-      "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
-      "'filter' restricts the ranking to rows matching a keyword predicate first.\n" +
-      "- infino_hybrid_search — a query carrying both specific terms and an intent (fuses keyword + semantic in one pass).\n" +
-      "- infino_sql — counts, joins, aggregates, and filtering by exact column value (structural, not relevance).\n" +
-      "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n" +
-      "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n\n" +
+      "retrieve from a connected catalog of tables." +
+      // SuperGrep's routing, word for word (tools/supergrep-text.ts); the
+      // lines for the tools SuperGrep does not have are infino-mcp's own.
+      routingText({ rows: Boolean(ctx.data) }, [
+        "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n",
+        "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n",
+        "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
+          "'filter' restricts the ranking to rows matching a keyword predicate first.\n",
+        "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n",
+        ...apiToolsLines({ joins: agentTools, cardAndValidate: Boolean(ctx.data) }),
+      ]) +
+      "\n\n" +
       // How a window relative to now is read, after what the tables are and
       // before the code and writing paragraphs (data-windows.ts).
       DATA_WINDOWS_TEXT +
