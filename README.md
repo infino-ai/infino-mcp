@@ -347,7 +347,7 @@ Every tool call is one request to the plugin, made as that person. OpenSearch se
 - **Searches by meaning** embed the query in this server, as on Infino Cloud, so `INFINO_MCP_EMBED_MODEL` must match the model that produced the index's vectors.
 - **Answered only on a cluster connected to Infino Cloud:** a semantic search with `filter`, and a hybrid search with a `mode` other than `"or"` (such as `"and"`). The plugin hands these to Infino Cloud, so a cluster that is not connected to it refuses them.
 - **The column a search reads by default** is the index's first full-text (`text`) field, as the plugin's description of the index marks it. A keyword field is never taken for one: when the description marks no field as full-text, the keyword, hybrid and token-match searches and `infino_count` ask for `column` rather than search a keyword field. Pass `column` to name the field to search.
-- **Not offered on this connection:** the agent tools (`infino_find`, `infino_read`, `infino_table_card`, `infino_validate`, `infino_ask`, the database listing and pages), and a fixed table (`INFINO_MCP_TABLE` is ignored with a line on stderr, and `INFINO_MCP_SCOPE=table` stops the server).
+- **Not offered on this connection:** the agent tools (`infino_find`, `infino_read`, `infino_table_card`, `infino_validate`, `infino_ask`, the database listing and pages).
 
 ---
 
