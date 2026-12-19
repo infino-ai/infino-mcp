@@ -32,6 +32,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Infino](https://github.com
 - [Configuration](#configuration)
   - [Environment variables](#environment-variables)
   - [Storage backends](#storage-backends)
+  - [Connecting through OpenSearch](#connecting-through-opensearch)
 - [Tools](#tools)
 - [Cutting text into chunks](#cutting-text-into-chunks)
 - [Code index](#code-index)
@@ -224,8 +225,11 @@ All configuration is via environment variables — there are no config files and
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `INFINO_MCP_URI` | No | `~/.infino/mcp` (persistent) | Data to serve: a local path (`/Users/me/.infino/memory`), a bucket URI (`s3://…`, `az://…`), or a hosted endpoint (`https://<host>/<database>`, Infino Cloud). If unset, a durable per-user directory (`~/.infino/mcp`) is used so data persists across restarts; it falls back to an ephemeral in-process catalog (`memory://`) only if that directory can't be created. |
-| `INFINO_API_KEY` | With a hosted URI | — | API key (`inf_…`) for a hosted `https://` endpoint. Required when `INFINO_MCP_URI` is an `https://` URI; ignored for local and object-storage connections. |
+| `INFINO_MCP_URI` | No | `~/.infino/mcp` (persistent) | Data to serve: a local path (`/Users/me/.infino/memory`), a bucket URI (`s3://…`, `az://…`), a hosted endpoint (`https://<host>/<database>`, Infino Cloud), or an OpenSearch cluster that runs the Infino plugin (`opensearch+https://<host>:<port>`, see [Connecting through OpenSearch](#connecting-through-opensearch)). If unset, a durable per-user directory (`~/.infino/mcp`) is used so data persists across restarts; it falls back to an ephemeral in-process catalog (`memory://`) only if that directory can't be created. |
+| `INFINO_API_KEY` | With a hosted URI | — | API key (`inf_…`) for a hosted `https://` endpoint. Required when `INFINO_MCP_URI` is an `https://` URI; ignored for local and object-storage connections. Set beside an `opensearch+https://` URI, it stops the server: that connection never uses an Infino key. |
+| `INFINO_OPENSEARCH_USER` | With an `opensearch+` URI, for basic auth | — | The OpenSearch user the server calls the cluster as: the person the agent works for. Goes with `INFINO_OPENSEARCH_PASSWORD`. |
+| `INFINO_OPENSEARCH_PASSWORD` | With `INFINO_OPENSEARCH_USER` | — | That user's password, sent with basic auth. |
+| `INFINO_OPENSEARCH_TOKEN` | With an `opensearch+` URI, instead of a user and password | — | A bearer token the cluster's security plugin accepts for the person (for example a JWT from the identity provider). Set either this or a user and password; both, or neither, stops the server at startup. Any of the three `INFINO_OPENSEARCH_*` settings beside an `INFINO_MCP_URI` that is not `opensearch+` also stops it, rather than being ignored. |
 | `INFINO_MCP_EMBED_PROVIDER` | No | `local` | Embedding provider: `local` (Hugging Face transformers.js, no key, nothing leaves the machine) or `openai` (any OpenAI-compatible `/embeddings` endpoint — OpenAI, Azure OpenAI's `/openai/v1` surface, or a compatible server). Inferred as `openai` when `INFINO_MCP_EMBED_BASE_URL` is set. |
 | `INFINO_MCP_EMBED_BASE_URL` | With `openai` | — | Base URL of the OpenAI-compatible embeddings API, e.g. `https://api.openai.com/v1` or `https://<resource>.openai.azure.com/openai/v1`. The server POSTs to `<base>/embeddings`. |
 | `INFINO_MCP_EMBED_API_KEY` | No | — | API key for the `openai` provider. Sent as both `Authorization: Bearer` and `api-key`, so one value works for OpenAI and Azure OpenAI. Omit to call an unauthenticated or ambient-identity endpoint. |
@@ -235,11 +239,11 @@ All configuration is via environment variables — there are no config files and
 | `INFINO_MCP_EMBED_LOAD_WAIT_S` | No | `120` | The longest a call waits for the local model to load before it answers that the model is still loading; the load goes on. A value that is not a positive number of seconds falls back to the default. |
 | `INFINO_MCP_EMBED_DOWNLOAD_TIMEOUT_S` | No | `600` | The longest one of the local model's files may take to download. A download that stalls is cut there, its partial file removed, and the next call downloads it afresh. Raise it on slow links. |
 | `INFINO_MCP_EMBED_REMOTE_HOST` | No | `https://huggingface.co/` | Where the local model is downloaded from: a mirror, or a copy inside a network with no internet access. |
-| `INFINO_MCP_VALIDATE` | No | _off_ | When set (`1`/`true`/`yes`), probes the object store at startup so bad credentials or an unreachable bucket fail then instead of on the first search. |
+| `INFINO_MCP_VALIDATE` | No | _off_ | When set (`1`/`true`/`yes`), probes the object store at startup so bad credentials or an unreachable bucket fail then instead of on the first search. On an OpenSearch connection it lists the person's tables at startup, so credentials the cluster refuses stop the server then. |
 | `INFINO_MCP_ASK` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_ask` on an Infino Cloud account with the agent tools on. Each ask runs a model loop billed to the account. |
 | `INFINO_MCP_WEB_FETCH` | No | _off_ | When set (`1`/`true`/`yes`), offers `infino_web_fetch` on an Infino Cloud account with the agent tools on. It lets the agent have the service fetch any public web address. |
 | `INFINO_MCP_API_TOOLS` | No | _off_ | When on (`1`/`true`/`yes`/`on`), offers `infino_table_card` and `infino_validate` on an Infino Cloud account with the agent tools on, for a caller driving its own retrieval; `infino_sql` then returns its rows without a check. `0`/`false`/`no`/`off`, blank or unset is off. Any other value stops the server at startup. See [Agent tools](#agent-tools-infino-cloud). |
-| `INFINO_MCP_ALLOW_HTTP` | No | _off_ | When on (`1`/`true`/`yes`/`on`), a hosted `http://` address on a host other than this machine is accepted: a service inside a private network that has no TLS. The API key and the data are then sent unencrypted, so leave it off for anything reached over the internet. `http://localhost` needs no setting. |
+| `INFINO_MCP_ALLOW_HTTP` | No | _off_ | When on (`1`/`true`/`yes`/`on`), a hosted `http://` address on a host other than this machine is accepted: a service inside a private network that has no TLS. The API key and the data are then sent unencrypted, so leave it off for anything reached over the internet. `http://localhost` needs no setting. The same goes for an `opensearch+http://` cluster, whose OpenSearch credentials would otherwise cross the network in the clear. |
 | `INFINO_MCP_READ_ONLY` | No | _off_ | When on (`1`/`true`/`yes`/`on`), the server offers nothing that changes data, on any kind of connection: the tools that write are not listed and `infino_sql` runs reads only. `0`/`false`/`no`/`off`, blank or unset is off. Any other value stops the server at startup, so a typo cannot leave writes on. See [Read-only mode](#read-only-mode). |
 | `INFINO_MCP_SCOPE` | No | `account` | How much of an Infino Cloud account with the agent tools on the server reaches. `account`: the connected database, and any other the key may see when a call names it in `database`. `database`: the connected database only, so no tool takes `database` and `infino_list_databases` is not listed. Any other value stops the server at startup. `account` and `database` have no effect on a local or bucket connection, or on an account without the agent tools. |
 | `INFINO_MCP_CODE_ROOT` | No | _unset_ | The root of a repository on this machine to answer code questions over. Adds `infino_code_find`, `infino_code_read` and `infino_code_sql` over an index of its files. See [Code tools](#code-tools), which lists the other code settings. |
@@ -268,6 +272,7 @@ The model must match what produced the stored vectors — a mismatch yields mean
 | S3-compatible (R2/MinIO/B2) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` **and** `AWS_ENDPOINT_URL` |
 | Azure Blob | `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_KEY` |
 | Infino Cloud (hosted) | `INFINO_API_KEY` — no object-storage credentials needed (the platform owns the storage) |
+| OpenSearch with the Infino plugin | The person's own OpenSearch credentials: `INFINO_OPENSEARCH_USER` and `INFINO_OPENSEARCH_PASSWORD`, or `INFINO_OPENSEARCH_TOKEN` |
 
 ### Storage backends
 
@@ -312,6 +317,37 @@ embed queries **locally** in this server, so `INFINO_MCP_EMBED_MODEL` must match
 the model that produced the hosted table's stored vectors (see the OpenAI /
 Azure OpenAI note above) — this matters especially when someone else ingested
 the data.
+
+### Connecting through OpenSearch
+
+Where OpenSearch runs with the [Infino plugin](https://github.com/infino-ai/opensearch-infino), the cluster serves Infino's API at `/_plugins/_infino/v1/<op>/<database>`, the same requests and answers as Infino Cloud's `/v1/<op>/<database>`, with each index the caller may read as a table. Point the server at the cluster with an `opensearch+https://` URI and the credentials of the person the agent works for:
+
+```jsonc
+// Basic auth
+"env": {
+  "INFINO_MCP_URI": "opensearch+https://search.example.com:9200",
+  "INFINO_OPENSEARCH_USER": "alice",
+  "INFINO_OPENSEARCH_PASSWORD": "…"
+}
+
+// A bearer token from the identity provider
+"env": {
+  "INFINO_MCP_URI": "opensearch+https://search.example.com:9200",
+  "INFINO_OPENSEARCH_TOKEN": "eyJ…"
+}
+```
+
+Every tool call is one request to the plugin, made as that person. OpenSearch security authorizes it for each index it reads and holds the answer to the person's document, field and masking rules, as it does for a search or a SQL query. The server adds no access of its own, and it never uses an Infino API key.
+
+- **Signing in.** Basic auth (a user and password) or a bearer token, nothing else. Request signing with cloud credentials (AWS SigV4 / IAM, as Amazon OpenSearch Service uses) is not supported; on such a domain, sign in as a user of its internal user database, with basic auth.
+- **TLS.** The server checks the cluster's certificate and has no setting that skips the check. A cluster whose certificate is signed by a CA of your own (the security plugin's demo certificates are self-signed) is refused with the reason, such as `DEPTH_ZERO_SELF_SIGNED_CERT`; start the server with `NODE_EXTRA_CA_CERTS` set to that CA's PEM file to trust it. Redirects are not followed: a cluster that answers with one fails the call, so point `INFINO_MCP_URI` at the address that answers.
+- **Tools.** `infino_list_tables` lists the indices the person may read; `infino_describe_table`, the keyword, semantic and hybrid searches, `infino_token_match`, `infino_exact_match`, `infino_count` and `infino_sql` read them. Their descriptions and the server's instructions are the same as on any other connection.
+- **Always read-only.** The connection is in [read-only mode](#read-only-mode) whatever `INFINO_MCP_READ_ONLY` says: no tool that writes is offered, and `infino_sql` runs reads only. Write to the indices through OpenSearch's own APIs.
+- **Refusals reach the agent as refusals.** When OpenSearch security answers 401, the tool says the person's credentials were not accepted. When it answers 403, the tool names the action the person's role does not allow and the table it was for, and says nothing was read. No call is retried as anyone else.
+- **Searches by meaning** embed the query in this server, as on Infino Cloud, so `INFINO_MCP_EMBED_MODEL` must match the model that produced the index's vectors.
+- **Answered only on a cluster connected to Infino Cloud:** a semantic search with `filter`, and a hybrid search with a `mode` other than `"or"` (such as `"and"`). The plugin hands these to Infino Cloud, so a cluster that is not connected to it refuses them.
+- **The column a search reads by default** is the index's first full-text (`text`) field, as the plugin's description of the index marks it. A keyword field is never taken for one: when the description marks no field as full-text, the keyword, hybrid and token-match searches and `infino_count` ask for `column` rather than search a keyword field. Pass `column` to name the field to search.
+- **Not offered on this connection:** the agent tools (`infino_find`, `infino_read`, `infino_table_card`, `infino_validate`, `infino_ask`, the database listing and pages).
 
 ---
 
@@ -549,7 +585,8 @@ This server runs locally, beside the client, and keeps data and credentials on t
 - **Local execution, no inbound listener.** It runs as a subprocess of your MCP client over stdio and opens no network listener. In the default local/bucket mode it contacts no remote service. When `INFINO_MCP_URI` is a hosted `https://` endpoint, it makes **outbound** TLS calls to that endpoint to serve searches, SQL, and (if enabled) writes — so the data in those requests reaches the hosted service you configured, and nothing else.
 - **No data sent for embedding, by default.** With the default provider, query and document embedding uses a local model, so text is never sent to a third-party embedding API and there is no embedding API key to provision or leak. In hosted mode only the resulting vector, not the text, reaches the Infino Cloud endpoint. If you configure the OpenAI-compatible provider, the text being embedded is sent to the endpoint you name.
 - **A repository's code is sent only when you name where.** The code index is built and read on this machine. Its contents go to Infino Cloud only with `INFINO_MCP_CODE_DATABASE` set, and then only for the repository named by `INFINO_MCP_CODE_ROOT`.
-- **Credentials stay in the environment.** Storage credentials (`AWS_*`/`AZURE_*`) and the hosted API key (`INFINO_API_KEY`) are read from environment variables and used only to reach the store or endpoint you configured. They are never logged or returned in tool output.
+- **Through OpenSearch, the person's own access.** With an `opensearch+https://` URI every call reaches the cluster as the person whose OpenSearch credentials the server holds, so the cluster's index permissions and document, field and masking rules decide what the agent reads, and the connection never writes. See [Connecting through OpenSearch](#connecting-through-opensearch).
+- **Credentials stay in the environment.** Storage credentials (`AWS_*`/`AZURE_*`), the hosted API key (`INFINO_API_KEY`) and OpenSearch credentials (`INFINO_OPENSEARCH_*`) are read from environment variables and used only to reach the store or endpoint you configured. They are never logged or returned in tool output.
 - **Who can write is decided outside the server, unless you turn on read-only mode.** By default every data tool, writes included, is available to the agent; with `INFINO_MCP_READ_ONLY` set the write tools are not offered and `infino_sql` runs reads only (see [Read-only mode](#read-only-mode)). On Infino Cloud the API key's capabilities bound what the connection may do (a read-scoped key is refused every write). Locally, point the server only at data the agent may change. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`) so your client can ask for confirmation on its own terms.
 - **Least privilege.** Point `INFINO_MCP_URI` at the narrowest dataset the task needs, and supply storage credentials scoped to that bucket/prefix.
 

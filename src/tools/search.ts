@@ -13,7 +13,13 @@ import { embed } from "../embedding.js";
 import { LocalTables, type CompanionVectors } from "../local.js";
 import type { PlatformDb, RowRecord } from "../platform/client.js";
 import { resolveTableShape, type TableShape } from "../platform/table-shape.js";
-import { assertVectorWidth, inferTextColumn, vectorColumns, type SchemaHandle } from "./columns.js";
+import {
+  assertVectorWidth,
+  declaredTextColumn,
+  inferTextColumn,
+  vectorColumns,
+  type SchemaHandle,
+} from "./columns.js";
 import { searchLeadText } from "./supergrep-text.js";
 import {
   agentErrFor,
@@ -195,7 +201,9 @@ export function registerSearchTools(
   // the shape's, as the service describes the table; everywhere else, and
   // where that names none, it is read from the engine's schema document,
   // which says which columns are indexed. null when that document indexes
-  // no text column; where it cannot be read, the pick by type stands in.
+  // no text column; where it cannot be read, the column the table names
+  // itself (an OpenSearch index, which refuses when it names none), else
+  // the pick by type, stands in.
   async function textColumnOf(handle: SchemaHandle, table: string): Promise<string | null | undefined> {
     if (data) {
       const described = await data.shape(undefined, table).then(
@@ -207,7 +215,7 @@ export function registerSearchTools(
     try {
       return byBinding.shape(table).primaryText || null;
     } catch {
-      return inferTextColumn(handle);
+      return declaredTextColumn(handle) ?? inferTextColumn(handle);
     }
   }
   // The tables as the binding's schema documents describe them.
