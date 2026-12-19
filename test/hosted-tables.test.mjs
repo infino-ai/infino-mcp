@@ -321,6 +321,15 @@ test("with INFINO_MCP_API_TOOLS the API tool lines sit inside the routing list",
   }
 });
 
+test("with the agent tools on, the routing names infino_join_keys, which infino_sql sends the model to", async () => {
+  const { instructions, tools } = await serve();
+  assert.ok(tools.has("infino_join_keys"));
+  assert.ok(tools.get("infino_sql").description.includes("on a key infino_join_keys found"));
+  assert.ok(instructions.includes("- infino_join_keys - "), "infino_join_keys is not in the routing");
+  // infino_table_card and infino_validate are named only with INFINO_MCP_API_TOOLS.
+  assert.doesNotMatch(instructions, /- infino_table_card - |- infino_validate - /);
+});
+
 // --- a hybrid search of a table with no vectors ---------------------------------------
 
 test("on Infino Cloud a hybrid search of a table with no vector column ranks by keyword and says so", async () => {

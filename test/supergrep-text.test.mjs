@@ -79,6 +79,23 @@ const SUPERGREP = {
     " A column whose type is a list - list<...> in a column list, List(...) on a card - holds several " +
     "values in each row: test it with array_has(column, 'value') or unnest it, never compare it with = " +
     "or LIKE as if it were text.",
+  // SuperGrep's `rowCitation`, for a table with a link column and for one
+  // without.
+  LINKED_ROW_CITATION:
+    "Cite a row as a markdown link to its <link column>, with words naming the row as the text - " +
+    "[<the row>](<link column>) - never by an id such as its <key column> or _id. A row that came without its " +
+    "<link column> is named by its own values, never given a link it did not carry.",
+  UNLINKED_ROW_CITATION:
+    "Cite no row by an id: its <key column> or _id looks a row up and never goes in the answer as a reference - " +
+    "answer with the rows' own values.",
+  // SuperGrep's sql is infino_sql here.
+  ARITHMETIC_SENTENCE:
+    "Compute every figure your answer reports with a statement, never by hand: infino_sql sums and differences are " +
+    "exact over CAST(x AS DECIMAL(38,6)) values (a bare literal with a fraction is read as a float), and ratios, " +
+    "products and powers go through CAST(x AS DOUBLE), where a DECIMAL division can overflow; so growth rates, " +
+    "averages and every other figure over the values you read are one SELECT over them, and a series - a running " +
+    "total, a moving or exponential average - is one statement with a window or WITH RECURSIVE (name its columns in " +
+    "the first SELECT).",
   // The hybrid lead on a local catalog (no infino_find), composed from
   // SuperGrep's sentences with this server's names. Not a module export.
   SEARCH_LEAD_TEXT:
@@ -87,7 +104,9 @@ const SUPERGREP = {
     "about X, rows like this one, the best matches for a description. Answer from the hits. Cite a row as a " +
     "markdown link to its <link column>, with words naming the row as the text - [<the row>](<link column>) - " +
     "never by an id such as its <key column> or _id. A row that came without its <link column> is named by " +
-    "its own values, never given a link it did not carry. The whole of a row is one infino_sql away " +
+    "its own values, never given a link it did not carry. On a table with no link column: Cite no row by an " +
+    "id: its <key column> or _id looks a row up and never goes in the answer as a reference - answer with the " +
+    "rows' own values. The whole of a row is one infino_sql away " +
     "(SELECT * FROM <table> WHERE <key column> = '...'). When one search is not enough, refine the query and " +
     "search again. For every row holding an exact phrase use infino_token_match; for counts, rankings and " +
     "filters use infino_sql.",
@@ -99,10 +118,6 @@ const { SEARCH_LEAD_TEXT, ...PORTED } = SUPERGREP;
 
 test("the ported sentences are SuperGrep's, word for word", () => {
   for (const [name, sentence] of Object.entries(PORTED)) assert.equal(sg[name], sentence, name);
-  assert.match(
-    sg.ARITHMETIC_SENTENCE,
-    /^Compute every figure your answer reports with a statement, never by hand: infino_sql sums/,
-  );
   assert.match(sg.READING_HABITS, /^Reading figures from documents: build one series first/);
   assert.match(
     sg.CALL_BY_LISTED_NAME,

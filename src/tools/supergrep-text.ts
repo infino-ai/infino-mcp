@@ -145,10 +145,19 @@ export const SEVERAL_TERMS_SENTENCE =
 
 /** SuperGrep's `rowCitation` for a table with a link column and no title
  * column, over the named parts. */
-export const ROW_CITATION =
+export const LINKED_ROW_CITATION =
   `Cite a row as a markdown link to its ${link}, with words naming the row as the text - [<the row>](${link}) - ` +
   `never by an id such as its ${key} or _id. ` +
   `A row that came without its ${link} is named by its own values, never given a link it did not carry.`;
+
+/** SuperGrep's `rowCitation` for a table with no link column, over the named parts. */
+export const UNLINKED_ROW_CITATION =
+  `Cite no row by an id: its ${key} or _id looks a row up and never goes in the answer as a reference - answer ` +
+  `with the rows' own values.`;
+
+/** How a row is cited: SuperGrep says one of the two for its one table; here
+ * no table is fixed, so both, each for the tables it is SuperGrep's for. */
+export const ROW_CITATION = `${LINKED_ROW_CITATION} On a table with no link column: ${UNLINKED_ROW_CITATION}`;
 
 /** SuperGrep's `citeRows`, over the named parts. */
 export function citeRows(from = "hits"): string {
@@ -207,15 +216,28 @@ export function routingText(o: RoutingOptions, others: string[]): string {
 
 /** SuperGrep's routing lines for the platform's routes offered as tools
  * (`apiToolsInstruction` over rows). */
-export const API_TOOLS_LINES = [
+export const TABLE_CARD_LINE =
   "- infino_table_card - what a model needs to know about the table before its first query: its columns with " +
-    "their index roles, per-column statistics and sample rows, as the platform measured them. Call it once, first.\n",
+  "their index roles, per-column statistics and sample rows, as the platform measured them. Call it once, first.\n";
+export const JOIN_KEYS_LINE =
   "- infino_join_keys - the keys two or more tables join on, found on their values: name the tables, get each join's " +
-    "ON clause ready to paste. Call it before writing a statement across tables; never guess a key from a column name.\n",
+  "ON clause ready to paste. Call it before writing a statement across tables; never guess a key from a column name.\n";
+export const VALIDATE_LINE =
   "- infino_validate - did this result answer this question? The same check the platform's own retrieval loop " +
-    "gates itself on: pass the question, the statement that ran and the rows it returned; a refusal names " +
-    "the question's terms the index does not hold (do not search for those again) and a statement to run instead.\n",
-];
+  "gates itself on: pass the question, the statement that ran and the rows it returned; a refusal names " +
+  "the question's terms the index does not hold (do not search for those again) and a statement to run instead.\n";
+
+/** The lines of those tools this connection offers, in SuperGrep's order:
+ * infino_join_keys comes with the agent tools (tools/agent.ts), which
+ * infino_sql's text also sends the model to; infino_table_card and
+ * infino_validate only when INFINO_MCP_API_TOOLS asks for them too. */
+export function apiToolsLines(o: { joins: boolean; cardAndValidate: boolean }): string[] {
+  return [
+    ...(o.cardAndValidate ? [TABLE_CARD_LINE] : []),
+    ...(o.joins ? [JOIN_KEYS_LINE] : []),
+    ...(o.cardAndValidate ? [VALIDATE_LINE] : []),
+  ];
+}
 
 /** What the SQL text is built with. */
 export interface SqlRulesOptions {

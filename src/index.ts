@@ -72,7 +72,7 @@ import { anyTablePaged, registerPageTools } from "./tools/pages.js";
 import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
-import { API_TOOLS_LINES, routingText } from "./tools/supergrep-text.js";
+import { apiToolsLines, routingText } from "./tools/supergrep-text.js";
 import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 
 /** The budgets of one request by the tools that read rows over the service's
@@ -243,7 +243,7 @@ const server = new McpServer(
         "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
           "'filter' restricts the ranking to rows matching a keyword predicate first.\n",
         "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n",
-        ...(ctx.apiTools ? API_TOOLS_LINES : []),
+        ...apiToolsLines({ joins: agentTools, cardAndValidate: Boolean(ctx.apiTools) }),
       ]) +
       "\n\n" +
       // How a window relative to now is read, after what the tables are and
