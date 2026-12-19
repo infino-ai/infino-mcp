@@ -38,14 +38,8 @@ import {
  *   name them.
  * - `database`: the connected database alone. No tool takes `database`, and
  *   infino_list_databases is not offered.
- * - `table`: the fixed table (INFINO_MCP_TABLE) of the connected database
- *   alone. The Infino Cloud tools take neither `database` nor `table`, every
- *   other tool refuses another table, infino_sql refuses a statement that
- *   names one, and the tools that span tables are not offered. This one also
- *   holds a local catalog (a path or a bucket), and an account without the
- *   features, to its fixed table.
  * A narrower scope is added here, after the ones it narrows. */
-export const SCOPES = ["account", "database", "table"] as const;
+export const SCOPES = ["account", "database"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export interface ServerConfig {
@@ -65,11 +59,6 @@ export interface ServerConfig {
   apiTools: boolean;
   /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
   scope: Scope;
-  /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
-  table: string | undefined;
-  /** The column of that table a search, count or find reads when a call
-   * names none (INFINO_MCP_TEXT_COLUMN), if the host named one. */
-  textColumn: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
   /** The OpenSearch cluster and the person's credentials, when `uri` is an
@@ -103,7 +92,35 @@ function defaultUri(): string {
   }
 }
 
+/** The settings a host may still pass that this server no longer has, each
+ * as it is named when it is set: a fixed table (INFINO_MCP_TABLE), its text
+ * column (INFINO_MCP_TEXT_COLUMN) and the scope held to it
+ * (INFINO_MCP_SCOPE=table). A blank value counts as unset. */
+export function removedSettings(env: NodeJS.ProcessEnv = process.env): string[] {
+  const named: string[] = [];
+  if (env.INFINO_MCP_TABLE?.trim()) named.push("INFINO_MCP_TABLE");
+  if (env.INFINO_MCP_TEXT_COLUMN?.trim()) named.push("INFINO_MCP_TEXT_COLUMN");
+  if ((env.INFINO_MCP_SCOPE ?? "").trim().toLowerCase() === "table") named.push("INFINO_MCP_SCOPE=table");
+  return named;
+}
+
 export function readConfig(): ServerConfig {
+  // A setting that was removed stops the server with one line saying so,
+  // before anything else is read: ignoring it would serve every table, with
+  // descriptions the host did not ask for, to someone the host meant to hold
+  // to one.
+  const removed = removedSettings();
+  if (removed.length > 0) {
+    const one = removed.length === 1;
+    console.error(
+      `${removed.join(", ")} ${one ? "is" : "are"} set, and ${one ? "that setting was" : "those settings were"} ` +
+        "removed: this server serves no fixed table, and the model lists and describes a table itself " +
+        "(infino_list_tables, infino_describe_table) before it queries it. Unset " +
+        `${one ? "it" : "them"} (INFINO_MCP_SCOPE takes account or database). The server did not start.`,
+    );
+    process.exit(1);
+  }
+
   // A blank value counts as unset. Clients that template the environment from
   // optional settings, such as the Claude Code plugin's userConfig, pass an empty
   // string when the user leaves the field blank, and that has to mean "use the
@@ -211,9 +228,8 @@ export function readConfig(): ServerConfig {
 
   // infino_table_card and infino_validate give a caller driving its own
   // retrieval the table's card and the check of a result as tools of their
-  // own; infino_sql then carries neither. Off, the card of a fixed table is in
-  // the infino_sql description and the check comes back with a statement's
-  // rows. It decides what the tools return, so a value it does not know stops
+  // own; infino_sql then carries neither. Off, the check comes back with a
+  // statement's rows. It decides what the tools return, so a value it does not know stops
   // the server, as read-only mode does.
   const apiToolsNamed = (process.env.INFINO_MCP_API_TOOLS ?? "").trim().toLowerCase();
   const apiTools = ["1", "true", "yes", "on"].includes(apiToolsNamed);
@@ -240,32 +256,6 @@ export function readConfig(): ServerConfig {
     process.exit(1);
   }
   const scope = scopeNamed as Scope;
-
-  // The one table a host points the server at for its user. Blank is unset.
-  // The `table` scope holds the session to it, so that scope with no table
-  // named stops the server, as a value that names no scope does.
-  const table = process.env.INFINO_MCP_TABLE?.trim() || undefined;
-  if (scope === "table" && table === undefined) {
-    console.error(
-      "INFINO_MCP_SCOPE=table holds the server to one table and INFINO_MCP_TABLE names none: set " +
-        "INFINO_MCP_TABLE to the table, or choose another scope. The server did not start.",
-    );
-    process.exit(1);
-  }
-
-  // The fixed table's main text column, where the host says which it is
-  // rather than leaving it to the table's card or its column names. It
-  // decides what a search, a count and a find read, so it stops the server
-  // when it cannot apply: here with no fixed table to name a column of, and
-  // at startup when the table has no such full-text indexed column.
-  const textColumn = process.env.INFINO_MCP_TEXT_COLUMN?.trim() || undefined;
-  if (textColumn !== undefined && table === undefined) {
-    console.error(
-      `INFINO_MCP_TEXT_COLUMN=${textColumn} names a column of the fixed table and INFINO_MCP_TABLE names ` +
-        "none: set INFINO_MCP_TABLE to the table, or drop INFINO_MCP_TEXT_COLUMN. The server did not start.",
-    );
-    process.exit(1);
-  }
 
   const connectOptions: ConnectOptions = {};
   if (openSearch) {
@@ -309,8 +299,6 @@ export function readConfig(): ServerConfig {
     readOnly,
     apiTools,
     scope,
-    table,
-    textColumn,
     connectOptions,
     openSearch,
   };

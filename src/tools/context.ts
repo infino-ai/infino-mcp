@@ -3,16 +3,12 @@
 //
 // What every tool module is handed, and the helpers they share.
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { connect } from "@infino-ai/infino";
 import { z } from "zod";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
 import type { Scope } from "../config.js";
 import { errText as translate } from "../guards.js";
-import type { RowRecord } from "../platform/client.js";
-import type { CompanionVectors, LocalTables } from "../local.js";
 import type { DataPlane } from "../platform/data.js";
-import type { TableShape } from "../platform/table-shape.js";
 
 /** A catalog opened with the binding's `connect`. */
 export type Db = ReturnType<typeof connect>;
@@ -35,144 +31,16 @@ export interface ToolContext {
   /** How much of the account the tools reach (INFINO_MCP_SCOPE). Absent
    * reads as `account`. */
   scope?: Scope;
-  /** The fixed table (INFINO_MCP_TABLE): the table of the connected database
-   * the tools that read a table by its shape read when a call names none.
-   * Set only where there is a `DataPlane`, or `local`; absent, every tool
-   * names its table as ever. */
-  table?: string;
-  /** The column of the fixed table a search, count or find reads when a
-   * call names none, where the host named it (INFINO_MCP_TEXT_COLUMN); set
-   * only with `table`. Absent, the table's shape picks it. */
-  textColumn?: string;
-  /** What startup read of the fixed table, for the tool descriptions. Absent
-   * with no fixed table, or when it could not be described in time. */
-  described?: FixedTable;
   /** Whether infino_table_card and infino_validate are offered
    * (INFINO_MCP_API_TOOLS), on an Infino Cloud account with the features on:
-   * infino_sql then folds in no card and asks for no check of its rows.
-   * Absent reads as off. */
+   * infino_sql then asks for no check of its rows. Absent reads as off. */
   apiTools?: boolean;
-  /** What startup read of the connected database's tables (tools/table-text.ts):
-   * whether any has pages, and, with a fixed table outside the `table`
-   * scope, the columns of the tables beside it. Absent where the tables are
-   * not read: a hosted connection with no `DataPlane`, a local catalog with
-   * no fixed table or held to it. */
-  tables?: DatabaseTables;
-  /** A catalog's tables read by the binding as the Infino Cloud tools read
-   * theirs (local.ts), for infino_find and infino_read over a path or a
-   * bucket, and over an Infino Cloud database whose account has no agent
-   * tools. Set only with a fixed table; never beside `data`. */
-  local?: LocalTables;
+  /** Whether startup heard the service say a table of the connected
+   * database has pages (tools/pages.ts, `anyTablePaged`): it decides whether
+   * infino_page is offered. Absent where the tables are not read: a
+   * connection with no `DataPlane`. */
+  paged?: boolean;
 }
-
-/** The fixed table as startup read it. */
-export interface FixedTable {
-  shape: TableShape;
-  /** Its card, laid out within the card budget, when the service has one. */
-  card?: RowRecord;
-  /** Whether the service embeds a query for its vector column. Absent when
-   * startup could not learn it (the service's embedding server was down or
-   * starting): the descriptions then name no embedder. */
-  serviceEmbeds?: boolean;
-  /** Whether the table is read by its schema alone, through the binding: a
-   * local catalog's, or an Infino Cloud account's without the agent tools.
-   * The tools that read cards and join keys are then not offered, so its
-   * descriptions name neither. */
-  local?: boolean;
-  /** A local table's vectors, when a table beside it holds them
-   * (`<table>_vectors`, local.ts): its searches by meaning rank those, and
-   * the descriptions say so. */
-  vectors?: CompanionVectors;
-}
-
-/** The connected database's tables as startup read them. */
-export interface DatabaseTables {
-  /** Whether the service says any table read has pages. */
-  pages: boolean;
-  /** The tables beside the fixed one whose columns were read, each with its
-   * columns as `name type` pairs in one string (empty when its schema could
-   * not be read); empty with no fixed table. */
-  others: { table: string; columns: string; documents?: boolean }[];
-  /** How many tables beside the fixed one the database holds, read or not. */
-  otherCount: number;
-  /** Whether any table beside the fixed one holds documents (rows a path
-   * column groups, which infino_read reads whole). Absent where startup
-   * cannot say: the tables beside it were not listed, or none read holds
-   * documents and one was left unread. */
-  documents?: boolean;
-}
-
-/** Whether infino_read is offered: where a table the session reaches may
- * hold documents. Decided from what startup read, like infino_page, and
- * never by asking again: with a fixed table that was described, when it
- * holds documents or, outside the `table` scope, when a table beside it
- * does; everywhere startup could not tell (no fixed table, one that was not
- * described, tables beside it left unread), it is offered as ever. */
-export function readOffered({
-  described,
-  tables,
-  table,
-  scope,
-}: Pick<ToolContext, "described" | "tables" | "table" | "scope">): boolean {
-  if (!described || described.shape.document) return true;
-  if (heldTable({ table, scope }) !== undefined) return false;
-  return tables?.documents ?? true;
-}
-
-/** The table the session is held to: the fixed table in the `table` scope
- * (INFINO_MCP_SCOPE), else undefined. */
-export const heldTable = ({ table, scope }: Pick<ToolContext, "table" | "scope">): string | undefined =>
-  scope === "table" ? table : undefined;
-
-/** Hold every tool registered on `server` after this to `table`, for the
- * `table` scope: a call whose `table` argument names another table is
- * refused before its handler runs, with nothing sent. One gate in front of
- * every tool rather than a check in each, so a tool added later is held
- * without being remembered here. The Infino Cloud tools take no `table` in
- * this scope (`tableArg`), so one sent to them never reaches a handler; this
- * is what holds the tools the binding runs, whose `table` stays. */
-export function holdToTable(server: McpServer, table: string): void {
-  const register = server.registerTool.bind(server) as (...registration: unknown[]) => unknown;
-  server.registerTool = ((name: string, config: unknown, handler: (...call: unknown[]) => unknown) =>
-    register(name, config, (...call: unknown[]) => {
-      const named = (call[0] as { table?: unknown } | undefined)?.table;
-      if (named !== undefined && named !== table) {
-        return fail(
-          `${name.replace(/^infino_/, "")} refused: this server is held to the ${table} table ` +
-            `(INFINO_MCP_SCOPE=table), and the call names ${String(named)}. Nothing was sent or run.`,
-        );
-      }
-      return handler(...call);
-    })) as typeof server.registerTool;
-}
-
-/** The `table` argument of an Infino Cloud tool, to spread into its schema:
- * `named`, the argument as the tool has always declared it, where there is
- * no fixed table; with one, the same argument made optional, its
- * description saying what a call that leaves it out reads; and in the
- * `table` scope no argument at all, so one sent anyway is dropped with the
- * rest of what a schema does not name. */
-export function tableArg(
-  { table, scope }: Pick<ToolContext, "table" | "scope">,
-  named: z.ZodString,
-): { table?: z.ZodOptional<z.ZodString> } {
-  // Typed optional either way, so one handler serves both: where the
-  // argument is required the schema has already refused a call without it.
-  if (table === undefined) return { table: named as unknown as z.ZodOptional<z.ZodString> };
-  if (scope === "table") return {};
-  return {
-    table: named
-      .optional()
-      .describe(`${named.description} Absent, ${table}, the table this server is set to.`),
-  };
-}
-
-/** The table a call acts on: the one it named, else the fixed table; in the
- * `table` scope the fixed table whatever it named. */
-export const tableOf =
-  ({ table, scope }: Pick<ToolContext, "table" | "scope">) =>
-  (named: string | undefined): string =>
-    ((scope === "table" ? undefined : named) ?? table) as string;
 
 /** Whether the tools reach the account's other databases: where there is a
  * `DataPlane` and the scope is the whole account. Only then is `database`

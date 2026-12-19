@@ -127,7 +127,7 @@ const TRACE_FIELDS = [
   { name: "tool_result", type: "large_utf8" },
   { name: "raw", type: "large_utf8" },
 ];
-const TRACES = tableShapeFrom("traces", TRACE_FIELDS, {
+const TRACES_CARD = {
   table: "traces",
   schema: [
     { name: "trace_id", index: "key" },
@@ -135,7 +135,8 @@ const TRACES = tableShapeFrom("traces", TRACE_FIELDS, {
     { name: "tool_result", index: "fts" },
     { name: "raw", index: "scalar" },
   ],
-});
+};
+const TRACES = tableShapeFrom("traces", TRACE_FIELDS, TRACES_CARD);
 const TRACES_SQL = (terms, limit) =>
   "WITH __infino_matched AS (" +
   "SELECT _id AS __infino_id, 0 AS __infino_at, 1 AS __infino_in_0, 0 AS __infino_in_1 " +
@@ -153,8 +154,9 @@ const TRACES_SQL = (terms, limit) =>
 test("a find matches in every full-text column the table's indexes name, in one statement", () => {
   assert.deepEqual(findColumns(TRACES), ["content", "tool_result"]);
   assert.equal(findRowsSql(TRACES, "o'neil", 40), TRACES_SQL("o''neil", 40));
-  // The main text column is one of them, wherever the host put it.
-  const byResult = tableShapeFrom("traces", TRACE_FIELDS, TRACES.card, null, { textColumn: "tool_result" });
+  // The main text column is one of them, whichever the card names.
+  const byResult = tableShapeFrom("traces", TRACE_FIELDS, { ...TRACES_CARD, text_column: "tool_result" });
+  assert.equal(byResult.primaryText, "tool_result");
   assert.equal(findRowsSql(byResult, "x", 5), TRACES_SQL("x", 5));
   // With no card the long-text columns only stand in for the indexed ones,
   // and one of them may carry no index: the main column alone is matched.
