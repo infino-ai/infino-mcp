@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // Read tools over the tables of an Infino Cloud database, for accounts with
-// the auto context layer on: find and read, and, when asked for
-// (INFINO_MCP_API_TOOLS), table_card and validate. Each names its table; a
+// the auto context layer on: find and read, table_card, validate and cite.
+// Each names its table; a
 // table's shape (its text column, its key, whether it holds documents) is
 // read from the service on the first call that needs it and kept for the
 // process. Each reads the connected database, or another of the account's
@@ -93,7 +93,7 @@ function tableGone(err: unknown): boolean {
 }
 
 export function registerPlatformTools(server: McpServer, ctx: ToolContext): void {
-  const { hosted, data, scope, apiTools } = ctx;
+  const { hosted, data, scope } = ctx;
   if (!data) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
@@ -282,10 +282,10 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
     },
   );
 
-  // The card and the check as tools of their own, for a caller driving its
-  // own retrieval: only when asked for (INFINO_MCP_API_TOOLS), on an Infino
-  // Cloud account with the features on. Off, infino_sql carries the check.
-  if (!apiTools) return;
+  // The card, the check of a result and the check of an answer's citations,
+  // on an Infino Cloud account with the features on: routes of the service,
+  // which a local catalog has none of.
+  if (!data) return;
 
   server.registerTool(
     "infino_table_card",
@@ -393,6 +393,57 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         );
       } catch (err) {
         return failed("validate", table, err, database);
+      }
+    },
+  );
+
+  server.registerTool(
+    "infino_cite",
+    {
+      title: "Check an answer's citations before giving it",
+      annotations: READ_ONLY,
+      description:
+        "Check a drafted answer's citations against the table its rows came from, before giving it. Over a " +
+        "table whose rows each have their own link (infino_describe_table names it as `link_column`), " +
+        "every link written in the answer is looked up among the table's rows: `unheld` names " +
+        "each link no row has - made up or copied wrong, so drop it or find the row it meant - and `held` counts " +
+        "the rest. Over a table of code, the answer's `path:line` citations are checked and repaired where the " +
+        "index says they belong. Where Infino Cloud runs its grading model, each cited sentence is also read " +
+        "against the row or lines it cites, and `graded.doubted` names the ones they do not bear out: rewrite " +
+        "those from the rows, or drop them. Call it once on the finished draft, then give the answer." +
+        databaseNote,
+      inputSchema: {
+        table: z.string().min(1).describe("The table the answer's rows came from."),
+        answer: z.string().min(1).describe("The drafted answer, whole, with its citations as written."),
+        question: z
+          .string()
+          .optional()
+          .describe(
+            "The question the answer is for, in the words it was asked: what the grading reads it against.",
+          ),
+        ...(account ? { database: databaseArg() } : {}),
+      },
+    },
+    async ({ table, answer, question, database }) => {
+      try {
+        const shape = await shapeOf(table, database);
+        if (shape.primaryText === "") {
+          return fail(
+            `cite failed: no column of ${table} is full-text indexed, so there is no row text to read a ` +
+              "citation against",
+          );
+        }
+        return ok({
+          ...from(database),
+          ...(await data.client(database).cite({
+            table,
+            column: shape.primaryText,
+            answer,
+            ...(question ? { question } : {}),
+          })),
+        });
+      } catch (err) {
+        return failed("cite", table, err, database);
       }
     },
   );

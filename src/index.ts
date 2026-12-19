@@ -33,8 +33,6 @@
 // connection. It is off unless asked for, and off is the design above.
 // INFINO_MCP_SCOPE is the other: `database` holds an Infino Cloud connection
 // to the database it was pointed at, whatever else the key could see.
-// INFINO_MCP_API_TOOLS offers infino_table_card and infino_validate, which
-// are otherwise not registered.
 //
 // A third backend: an OpenSearch cluster that runs the Infino plugin
 // (INFINO_MCP_URI=opensearch+https://<cluster>). The binding is not opened;
@@ -84,18 +82,8 @@ import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 const PLATFORM_TIMEOUT_MS = 40_000;
 const PLATFORM_COLD_START_SECS = 15;
 
-const {
-  uri,
-  isHosted,
-  apiKey,
-  askTool,
-  webFetchTool,
-  readOnly,
-  apiTools,
-  scope,
-  connectOptions,
-  openSearch,
-} = readConfig();
+const { uri, isHosted, apiKey, askTool, webFetchTool, readOnly, scope, connectOptions, openSearch } =
+  readConfig();
 
 let db: Db;
 try {
@@ -190,15 +178,6 @@ if (endpoint && apiKey && agentTools) {
   });
 }
 
-// infino_table_card and infino_validate (INFINO_MCP_API_TOOLS) are routes of
-// the same accounts, so the setting means something only there.
-if (apiTools && !ctx.data) {
-  console.error(
-    "INFINO_MCP_API_TOOLS is ignored: infino_table_card and infino_validate take an Infino Cloud " +
-      "connection whose account has the agent tools on.",
-  );
-} else if (apiTools) ctx.apiTools = true;
-
 // Whether a table of the connected database has pages decides whether
 // infino_page is offered (tools/pages.ts). It is asked here, once and within
 // a budget, before the tools are registered.
@@ -227,6 +206,15 @@ if (codeRoot) {
   console.error(`INFINO_MCP_CODE_DATABASE is ignored: ${reason}.`);
 }
 
+/** What citing a row needs on an Infino Cloud database, beyond how a row is
+ * cited, which the routing says in SuperGrep's words (tools/supergrep-text.ts,
+ * `citeRows`): where a row's link comes from, and the check of a draft. */
+const CITE_ROWS_TEXT =
+  "A row's link - a message's permalink, a page's URL - is in the column infino_describe_table names as " +
+  "`link_column`. Pass `links: true` to a search or infino_sql to have every row come back with it (a find always " +
+  "does). Before giving the answer, check the draft with infino_cite: it names every link no row has and every " +
+  "sentence its linked row does not bear out.";
+
 const server = new McpServer(
   { name: "infino", version },
   {
@@ -243,13 +231,14 @@ const server = new McpServer(
         "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
           "'filter' restricts the ranking to rows matching a keyword predicate first.\n",
         "- infino_token_match / infino_exact_match — unranked keyword / exact-equality filters.\n",
-        ...apiToolsLines({ joins: agentTools, cardAndValidate: Boolean(ctx.apiTools) }),
+        ...apiToolsLines({ joins: agentTools, cardAndValidate: Boolean(ctx.data) }),
       ]) +
       "\n\n" +
       // How a window relative to now is read, after what the tables are and
       // before the code and writing paragraphs (data-windows.ts).
       DATA_WINDOWS_TEXT +
       "\n\n" +
+      (ctx.data ? CITE_ROWS_TEXT + "\n\n" : "") +
       (codeRoot ? codeInstructions(codeCloud !== undefined) + "\n\n" : "") +
       // The last paragraph: how to write, or, in read-only mode, that there is no writing here.
       (readOnly

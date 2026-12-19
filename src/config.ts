@@ -55,8 +55,6 @@ export interface ServerConfig {
   webFetchTool: boolean;
   /** Whether the server offers nothing that changes data (INFINO_MCP_READ_ONLY). */
   readOnly: boolean;
-  /** Whether infino_table_card and infino_validate were asked for (INFINO_MCP_API_TOOLS). */
-  apiTools: boolean;
   /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
   scope: Scope;
   /** What to hand `connect`. */
@@ -226,22 +224,6 @@ export function readConfig(): ServerConfig {
   }
   const readOnly = readOnlyAsked || openSearch !== undefined;
 
-  // infino_table_card and infino_validate give a caller driving its own
-  // retrieval the table's card and the check of a result as tools of their
-  // own; infino_sql then carries neither. Off, the check comes back with a
-  // statement's rows. It decides what the tools return, so a value it does not know stops
-  // the server, as read-only mode does.
-  const apiToolsNamed = (process.env.INFINO_MCP_API_TOOLS ?? "").trim().toLowerCase();
-  const apiTools = ["1", "true", "yes", "on"].includes(apiToolsNamed);
-  if (!apiTools && !["", "0", "false", "no", "off"].includes(apiToolsNamed)) {
-    console.error(
-      `INFINO_MCP_API_TOOLS=${apiToolsNamed} is not understood: set it to 1, true, yes or on to offer ` +
-        "infino_table_card and infino_validate, to 0, false, no or off (or leave it unset) for neither. " +
-        "The server did not start.",
-    );
-    process.exit(1);
-  }
-
   // How much of the account the server reaches. Blank is the default, as for
   // every setting a client may template in empty. A value that names no scope
   // stops the server here, as one read-only mode does not know does: starting
@@ -297,7 +279,6 @@ export function readConfig(): ServerConfig {
     askTool,
     webFetchTool,
     readOnly,
-    apiTools,
     scope,
     connectOptions,
     openSearch,

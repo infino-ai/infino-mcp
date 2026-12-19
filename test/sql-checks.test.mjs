@@ -18,6 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { AgentApi, AgentApiError, searchedTextColumn, validationUnavailable } from "../dist/agent-api.js";
 import { joinGate, joinsTables, withoutComments } from "../dist/join-gate.js";
+import { LINK_KEY_ALIAS, linkLookupSql } from "../dist/tools/sql.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -231,6 +232,24 @@ test("only the deployment's own 'not available' reads as no check", () => {
     !validationUnavailable(new AgentApiError("query_sql", 400, "GROUP BY over bm25_search with k 10")),
   );
   assert.ok(!validationUnavailable(new Error("validation is not available on this deployment")));
+});
+
+// --- the link lookup, unit-level --------------------------------------------
+
+test("the link lookup compares an _id as a string and reads it back as one", () => {
+  const id = "32995980872922260363525666898294";
+  assert.equal(
+    linkLookupSql("mail", "_id", "permalink", [id, "7"]),
+    `SELECT CAST(_id AS VARCHAR) AS "${LINK_KEY_ALIAS}", "permalink" FROM "mail" ` +
+      `WHERE "_id" IN ('${id}', '7')`,
+  );
+});
+
+test("the link lookup quotes a table's own key the same way, quotes doubled", () => {
+  assert.equal(
+    linkLookupSql("mail", "message_id", "permalink", ["a'b"]),
+    `SELECT "message_id" AS "${LINK_KEY_ALIAS}", "permalink" FROM "mail" WHERE "message_id" IN ('a''b')`,
+  );
 });
 
 // --- the server, end to end -------------------------------------------------

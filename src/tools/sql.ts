@@ -31,6 +31,7 @@ import {
 } from "../platform/facts.js";
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
+import { ENGINE_ID_COLUMN, sqlIdentifier, sqlLiteral } from "../platform/table-shape.js";
 import { sqlRulesText } from "./supergrep-text.js";
 import {
   agentErrFor,
@@ -197,6 +198,9 @@ function searchedVectorColumns(sql: string): Map<number, VectorSlot> {
 // since a statement may name a table created a moment ago.
 const TABLES_TTL_MS = 60_000;
 
+// The name the link lookup reads each row's key under, as a string.
+export const LINK_KEY_ALIAS = "__infino_link_key";
+
 // A statement that reads: what can be ordered, budgeted and expanded on an
 // account with the agent tools on. A write's result is returned as it came.
 const READ_STATEMENT = /^\s*(?:select|with)\b/i;
@@ -223,15 +227,24 @@ export function writeWord(code: string): string | null {
   return WRITE_WORD.exec(code.replace(QUOTED, "''"))?.[0].toUpperCase() ?? null;
 }
 
+/** The statement that reads the link column `link` of the rows of `table`
+ * whose `key` is one of `values`, each row's key under LINK_KEY_ALIAS as a
+ * string. Every key travels as a string literal: an `_id` is too wide for a
+ * number, so it is compared as a string and read back as one, and the rows
+ * match on the same digits the read returned. */
+export function linkLookupSql(table: string, key: string, link: string, values: readonly string[]): string {
+  const keyRead = key === ENGINE_ID_COLUMN ? `CAST(${ENGINE_ID_COLUMN} AS VARCHAR)` : sqlIdentifier(key);
+  return (
+    `SELECT ${keyRead} AS ${sqlIdentifier(LINK_KEY_ALIAS)}, ${sqlIdentifier(link)} FROM ${sqlIdentifier(table)} ` +
+    `WHERE ${sqlIdentifier(key)} IN (${values.map(sqlLiteral).join(", ")})`
+  );
+}
+
 export function registerSqlTool(
   server: McpServer,
-  { db, hosted, data, readOnly, scope, apiTools }: ToolContext,
+  { db, hosted, data, readOnly, scope }: ToolContext,
   agent: AgentContext | null,
 ): void {
-  // Where infino_table_card and infino_validate are offered
-  // (INFINO_MCP_API_TOOLS), the card and the check are theirs to give: this
-  // tool folds in no card and asks for no check of its rows.
-  const cardsApart = data !== undefined && apiTools === true;
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const { READ_ONLY, DESTRUCTIVE } = annotations(hosted);
@@ -246,6 +259,64 @@ export function registerSqlTool(
       tablesListed = { at: performance.now(), names: db.listTables() };
     }
     return tablesListed.names;
+  }
+
+  // Each row's own link, where the one table a read names has a link column
+  // (`linkColumn`) and the statement did not select it: looked up by the key
+  // the rows do carry, the table's or the engine's `_id`, in one statement,
+  // and set on each row, so every row a read returns can be cited as its
+  // link. Rows that carry neither a link nor a key to look one up by - an
+  // aggregate's, or a selection that left both out - are said to be so when
+  // they hold the table's text, and a lookup that fails is said in the
+  // result: never a row passed off as having no link.
+  async function withLinks(
+    code: string,
+    rows: RowRecord[],
+    other?: string,
+  ): Promise<{ rows: RowRecord[]; links?: string }> {
+    if (!data || rows.length === 0) return { rows };
+    let named: string[];
+    let shape;
+    try {
+      const names = other === undefined ? knownTables() : await data.tableNames(other, true);
+      named = tablesNamed(code, names);
+      if (named.length !== 1) return { rows };
+      shape = await data.shape(other, named[0]);
+    } catch (err) {
+      return { rows, links: `the rows' links were not read: ${agentErr(err)}` };
+    }
+    const link = shape.linkColumn;
+    if (!link || rows.every((row) => typeof row[link] === "string")) return { rows };
+    const key = [shape.keyColumn, ENGINE_ID_COLUMN].find((k) => rows.some((row) => row[k] != null));
+    if (key === undefined) {
+      const textual = shape.textColumns.some((column) => rows.some((row) => row[column] !== undefined));
+      return textual
+        ? {
+            rows,
+            links: `these rows carry neither ${link} nor ${shape.keyColumn}: select ${link} to cite each row as its link`,
+          }
+        : { rows };
+    }
+    const values = [
+      ...new Set(
+        rows
+          .map((row) => row[key])
+          .filter((v) => v != null)
+          .map(String),
+      ),
+    ];
+    try {
+      const found = await data.client(other).querySql(linkLookupSql(shape.table, key, link, values));
+      const byKey = new Map(found.map((row) => [String(row[LINK_KEY_ALIAS]), row[link]]));
+      return {
+        rows: rows.map((row) => {
+          const at = row[key] == null ? undefined : byKey.get(String(row[key]));
+          return at === undefined || row[link] !== undefined ? row : { ...row, [link]: at };
+        }),
+      };
+    } catch (err) {
+      return { rows, links: `the rows' ${link} could not be read by ${key}: ${agentErr(err)}` };
+    }
   }
 
   // The service's keys among a set of tables, asked for once per set for the
@@ -293,6 +364,8 @@ export function registerSqlTool(
       // How many statements the call carries, when it carries `queries`:
       // they share the one size budget.
       share?: number;
+      // Whether each row's link is looked up where the statement left it out.
+      links?: boolean;
     },
     rows: RowRecord[],
     tookMs: number,
@@ -300,6 +373,8 @@ export function registerSqlTool(
     // The other database the rows were read from, said beside them.
     other?: string,
   ) {
+    const linked = asked.links === true ? await withLinks(asked.code, rows, other) : { rows };
+    rows = linked.rows;
     let connected = null;
     // Why `expand` added nothing, said in the result in place of `connected`.
     let graph: string | undefined;
@@ -347,6 +422,7 @@ export function registerSqlTool(
       ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
       ...(connected ? { connected } : graph ? { graph } : {}),
       ...(validation ? { validation } : {}),
+      ...(linked.links ? { links: linked.links } : {}),
       took_ms: tookMs,
     });
   }
@@ -406,8 +482,8 @@ export function registerSqlTool(
     // table the call named, else the column the statement's own text search
     // names. A named table that cannot be described, or has no full-text
     // column, leaves it to the statement.
-    let searched = cardsApart ? null : searchedTextColumn(asked.code);
-    if (about !== undefined && !cardsApart) {
+    let searched = searchedTextColumn(asked.code);
+    if (about !== undefined) {
       try {
         const column = (await data!.shape(other, about)).primaryText;
         if (column !== "") searched = { table: about, column };
@@ -470,7 +546,7 @@ export function registerSqlTool(
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
-        (agentApi && !cardsApart
+        (agentApi
           ? " On Infino Cloud a query that searches a text column has its rows checked against `question`: the " +
             "result's `validation` says whether they answer it, and what the column holds nowhere if not. A GROUP BY " +
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
@@ -499,10 +575,6 @@ export function registerSqlTool(
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
             "by the service, with the model that filled the table, not by this server."
-          : "") +
-        (cardsApart
-          ? " The result is the rows alone: read a table's measured shape with infino_table_card before " +
-            "your first statement over it, and check a result against the question with infino_validate."
           : ""),
       inputSchema: {
         ...queryArgs(
@@ -530,14 +602,11 @@ export function registerSqlTool(
                 .string()
                 .optional()
                 .describe(
-                  cardsApart
-                    ? "The question these rows are meant to answer, in the words it was asked. Used only by the " +
-                        "service's grader, which orders a read's rows for it; put nothing else here."
-                    : "The question these rows are meant to answer, in the words it was asked. Used only to check the " +
-                        "rows against it; put nothing else here." +
-                        (agentTools
-                          ? " On this account the service's grader also orders a read's rows for it."
-                          : ""),
+                  "The question these rows are meant to answer, in the words it was asked. Used only to check the " +
+                    "rows against it; put nothing else here." +
+                    (agentTools
+                      ? " On this account the service's grader also orders a read's rows for it."
+                      : ""),
                 ),
             }
           : {}),
@@ -579,7 +648,7 @@ export function registerSqlTool(
             }
           : {}),
         // Beside `database`, where a statement's rows are checked at all.
-        ...(account && !cardsApart
+        ...(account
           ? {
               table: z
                 .string()
@@ -592,11 +661,24 @@ export function registerSqlTool(
                 ),
             }
           : {}),
+        // Each row's own link, read by its key where a statement left it
+        // out: an Infino Cloud read, over a table with a link column.
+        ...(data
+          ? {
+              links: z
+                .boolean()
+                .optional()
+                .describe(
+                  "true: over a table whose rows each have their own link, every row of a read comes back with it, " +
+                    "read by the row's key where the statement did not select it. Pass it when the answer will cite rows.",
+                ),
+            }
+          : {}),
       },
     },
     batched(
       "sql",
-      async ({ query, embed: embeds, question, budget, expand, database, table: about, share }) => {
+      async ({ query, embed: embeds, question, budget, expand, database, table: about, share, links }) => {
         // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
         // here, before a placeholder is embedded or a request made. So is a
         // write among `queries` in any mode: the statements of a batch run at
@@ -644,13 +726,14 @@ export function registerSqlTool(
             budget,
             expand,
             share,
+            links: links === true,
           };
           if (other !== undefined) return await readOnDatabase(other, extras, sent, question, about);
           if (agentApi && agentTools) {
             const verdict = await joinGate(code, knownTables(), keysAmong);
             if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
           }
-          const searched = agentApi && !cardsApart ? searchedTextColumn(code) : null;
+          const searched = agentApi ? searchedTextColumn(code) : null;
           // The grader orders a read for its question, in the call that runs it.
           const asked = reads ? question?.trim() || undefined : undefined;
           if (agentApi && (searched || asked)) {
@@ -684,6 +767,15 @@ export function registerSqlTool(
               }
             : timed(() => db.querySql(sql));
           if (reads) return await readResult(extras, rows as RowRecord[], tookMs);
+          if (READ_STATEMENT.test(code)) {
+            const linked =
+              links === true ? await withLinks(code, rows as RowRecord[]) : { rows: rows as RowRecord[] };
+            return ok({
+              rows: linked.rows,
+              ...(linked.links ? { links: linked.links } : {}),
+              took_ms: tookMs,
+            });
+          }
           return ok({ rows, took_ms: tookMs });
         } catch (err) {
           return fail(`sql failed: ${errText(err)}`);

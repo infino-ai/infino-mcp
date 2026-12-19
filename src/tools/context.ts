@@ -31,10 +31,6 @@ export interface ToolContext {
   /** How much of the account the tools reach (INFINO_MCP_SCOPE). Absent
    * reads as `account`. */
   scope?: Scope;
-  /** Whether infino_table_card and infino_validate are offered
-   * (INFINO_MCP_API_TOOLS), on an Infino Cloud account with the features on:
-   * infino_sql then asks for no check of its rows. Absent reads as off. */
-  apiTools?: boolean;
   /** Whether startup heard the service say a table of the connected
    * database has pages (tools/pages.ts, `anyTablePaged`): it decides whether
    * infino_page is offered. Absent where the tables are not read: a

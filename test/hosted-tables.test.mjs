@@ -228,7 +228,6 @@ async function standIn({ features = { agent_apis: true }, tables = Object.keys(T
 const ENV = {
   INFINO_API_KEY: "inf_test",
   INFINO_MCP_SCOPE: "",
-  INFINO_MCP_API_TOOLS: "",
   INFINO_MCP_READ_ONLY: "",
 };
 
@@ -279,39 +278,31 @@ test("with the agent tools on, a search that names no column reads the card's ma
   assert.equal(last(other, "count").body.field_name, "body");
 });
 
-// --- infino_sql, with and without the card and check tools ------------------------------
+// --- infino_sql beside the card, check and cite tools -----------------------------------
 
-test("with INFINO_MCP_API_TOOLS infino_sql asks for no check of its rows, and says where the check is", async () => {
+test("the card, the check and cite are tools, and infino_sql still checks a search's rows", async () => {
   const query = "SELECT trace_id FROM bm25_search('traces', 'content', 'timeout', 10)";
   const question = "what timed out?";
-  const off = await serve();
-  const on = await serve({ INFINO_MCP_API_TOOLS: "1" });
-  for (const name of ["infino_table_card", "infino_validate"]) {
-    assert.ok(!off.tools.has(name), `${name} offered without the setting`);
+  const on = await serve();
+  for (const name of ["infino_table_card", "infino_validate", "infino_cite"])
     assert.ok(on.tools.has(name), name);
-  }
-  const [was, is] = [off, on].map((served) => served.tools.get("infino_sql").description);
-  assert.match(was, /has its rows checked against `question`/);
-  assert.doesNotMatch(is, /has its rows checked against `question`/);
-  assert.match(
-    is,
-    /The result is the rows alone: read a table's measured shape with infino_table_card before your first statement over it, and check a result against the question with infino_validate\.$/,
-  );
-  const checked = await off.call("infino_sql", { query, question });
+  assert.match(on.instructions, /Before giving the answer, check the draft with infino_cite/);
+  // How a row is cited is said once, in SuperGrep's words; the paragraph beside it adds the link and the check.
+  assert.equal(on.instructions.split("Cite a row as a markdown link").length, 2);
+  assert.match(on.instructions, /Pass `links: true` to a search or infino_sql/);
+  assert.match(on.tools.get("infino_sql").description, /has its rows checked against `question`/);
+  const checked = await on.call("infino_sql", { query, question });
   assert.ok(checked.ok, checked.text);
   assert.deepEqual(last(checked, "query_sql").body.validate, {
     table_name: "traces",
     field_name: "content",
     question,
   });
-  const alone = await on.call("infino_sql", { query, question });
-  assert.ok(alone.ok, alone.text);
-  assert.equal(last(alone, "query_sql").body.validate, undefined);
-  assert.ok(!("validation" in alone.body));
+  assert.ok("validation" in checked.body);
 });
 
-test("with INFINO_MCP_API_TOOLS the API tool lines sit inside the routing list", async () => {
-  const { instructions } = await serve({ INFINO_MCP_API_TOOLS: "1" });
+test("the API tool lines sit inside the routing list", async () => {
+  const { instructions } = await serve();
   const checklist = instructions.indexOf(TASK_CHECKLIST_SENTENCE);
   assert.notEqual(checklist, -1);
   for (const name of ["infino_table_card", "infino_join_keys", "infino_validate"]) {
@@ -326,8 +317,9 @@ test("with the agent tools on, the routing names infino_join_keys, which infino_
   assert.ok(tools.has("infino_join_keys"));
   assert.ok(tools.get("infino_sql").description.includes("on a key infino_join_keys found"));
   assert.ok(instructions.includes("- infino_join_keys - "), "infino_join_keys is not in the routing");
-  // infino_table_card and infino_validate are named only with INFINO_MCP_API_TOOLS.
-  assert.doesNotMatch(instructions, /- infino_table_card - |- infino_validate - /);
+  // infino_table_card and infino_validate are offered beside it, and named in the routing too.
+  assert.match(instructions, /- infino_table_card - /);
+  assert.match(instructions, /- infino_validate - /);
 });
 
 // --- a hybrid search of a table with no vectors ---------------------------------------
@@ -496,9 +488,9 @@ const bindingTools = ({ hybrid = "", sql = "" } = {}) => [
   "infino_create_database()",
   "infino_create_table(table, columns, fts?, vector?)",
   "infino_drop_table(table, purge?)",
-  "infino_semantic_search(table, query?, queries?, k?, column?, vectorColumn?, columns?, filter?)",
-  "infino_keyword_search(table, query?, queries?, k?, column?, mode?, columns?)",
-  `infino_hybrid_search(table, query?, queries?, k?, column?, vectorColumn?, mode?, columns?${hybrid})`,
+  "infino_semantic_search(table, query?, queries?, k?, column?, vectorColumn?, columns?, links?, filter?)",
+  "infino_keyword_search(table, query?, queries?, k?, column?, mode?, columns?, links?)",
+  `infino_hybrid_search(table, query?, queries?, k?, column?, vectorColumn?, mode?, columns?, links?${hybrid})`,
   "infino_token_match(table, query, column?, mode?, limit?)",
   "infino_exact_match(table, value, column?, limit?)",
   "infino_count(table, query, column?, mode?)",
@@ -517,7 +509,7 @@ const PINNED = {
   "hosted, agent tools": [
     ...bindingTools({
       hybrid: ", question?, expand?, database?",
-      sql: ", question?, budget?, expand?, database?, table?",
+      sql: ", question?, budget?, expand?, database?, table?, links?",
     }),
     "infino_describe_columns(table, pattern?, question?, limit?, database?)",
     "infino_join_keys(tables, database?)",
@@ -528,6 +520,9 @@ const PINNED = {
     "infino_hydrate_cancel(table, database?)",
     "infino_find(table, query?, queries?, limit?, skip?, question?, database?)",
     "infino_read(table, paths, from?, to?, database?)",
+    "infino_table_card(table, tier?, whole?, families?, database?)",
+    "infino_validate(table, question, statement, rows, database?)",
+    "infino_cite(table, answer, question?, database?)",
   ],
   "hosted, no agent tools": bindingTools({ sql: ", question?" }),
 };

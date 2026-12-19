@@ -230,7 +230,8 @@ export const VALIDATE_LINE =
 /** The lines of those tools this connection offers, in SuperGrep's order:
  * infino_join_keys comes with the agent tools (tools/agent.ts), which
  * infino_sql's text also sends the model to; infino_table_card and
- * infino_validate only when INFINO_MCP_API_TOOLS asks for them too. */
+ * infino_validate on every Infino Cloud connection with the read tools
+ * (tools/platform.ts). */
 export function apiToolsLines(o: { joins: boolean; cardAndValidate: boolean }): string[] {
   return [
     ...(o.cardAndValidate ? [TABLE_CARD_LINE] : []),
