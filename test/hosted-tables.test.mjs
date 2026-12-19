@@ -20,6 +20,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { TASK_CHECKLIST_SENTENCE } from "../dist/tools/supergrep-text.js";
 
 // The Arrow the binding itself reads with.
 const require = createRequire(import.meta.url);
@@ -307,6 +308,26 @@ test("with INFINO_MCP_API_TOOLS infino_sql asks for no check of its rows, and sa
   assert.ok(alone.ok, alone.text);
   assert.equal(last(alone, "query_sql").body.validate, undefined);
   assert.ok(!("validation" in alone.body));
+});
+
+test("with INFINO_MCP_API_TOOLS the API tool lines sit inside the routing list", async () => {
+  const { instructions } = await serve({ INFINO_MCP_API_TOOLS: "1" });
+  const checklist = instructions.indexOf(TASK_CHECKLIST_SENTENCE);
+  assert.notEqual(checklist, -1);
+  for (const name of ["infino_table_card", "infino_join_keys", "infino_validate"]) {
+    const at = instructions.indexOf(`- ${name} -`);
+    assert.notEqual(at, -1, `${name} is not in the instructions`);
+    assert.ok(at < checklist, `${name} comes after the task checklist`);
+  }
+});
+
+test("with the agent tools on, the routing names infino_join_keys, which infino_sql sends the model to", async () => {
+  const { instructions, tools } = await serve();
+  assert.ok(tools.has("infino_join_keys"));
+  assert.ok(tools.get("infino_sql").description.includes("on a key infino_join_keys found"));
+  assert.ok(instructions.includes("- infino_join_keys - "), "infino_join_keys is not in the routing");
+  // infino_table_card and infino_validate are named only with INFINO_MCP_API_TOOLS.
+  assert.doesNotMatch(instructions, /- infino_table_card - |- infino_validate - /);
 });
 
 // --- a hybrid search of a table with no vectors ---------------------------------------

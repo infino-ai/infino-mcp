@@ -20,6 +20,7 @@ import {
   vectorColumns,
   type SchemaHandle,
 } from "./columns.js";
+import { searchLeadText } from "./supergrep-text.js";
 import {
   agentErrFor,
   annotations,
@@ -451,8 +452,9 @@ export function registerSearchTools(
       title: "Hybrid (keyword + semantic) search",
       annotations: READ_ONLY,
       description:
-        "Use when a query carries both specific terms and an intent — you want exact-term precision without giving up " +
-        "paraphrase recall. Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
+        // SuperGrep's search text, word for word (tools/supergrep-text.ts).
+        searchLeadText(data ? "infino_find" : "infino_token_match") +
+        " Fuses BM25 over a text column with vector similarity over the embedding column in a single " +
         "ranking pass, so rows matching the literal terms AND the meaning rank highest; the score is the fused rank " +
         "(higher is better) plus the columns you project ('columns'; the full text column by default). Embeds the query with a local " +
         "model (no API key). Sits between infino_keyword_search (literal only) and infino_semantic_search (meaning only). " +
