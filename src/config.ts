@@ -8,6 +8,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ConnectOptions } from "@infino-ai/infino";
 import { errText as translate } from "./guards.js";
+import {
+  isOpenSearchUri,
+  openSearchTarget,
+  strayOpenSearchSettings,
+  type OpenSearchTarget,
+} from "./opensearch/config.js";
 
 // --- connection (env-configured, opened once at startup) -------------------
 //
@@ -18,7 +24,12 @@ import { errText as translate } from "./guards.js";
 //     (AWS S3 uses the default endpoint; for an S3-compatible store — Cloudflare
 //     R2, MinIO, Backblaze B2 — set AWS_ENDPOINT_URL alongside the AWS_* keys);
 //   - an https://<host>/<database> URI       → the hosted Infino Cloud service,
-//     authenticated with an API key (INFINO_API_KEY).
+//     authenticated with an API key (INFINO_API_KEY);
+//   - an opensearch+https://<cluster> URI    → an OpenSearch cluster that runs
+//     the Infino plugin, called as the person the server serves, with their
+//     own OpenSearch credentials (INFINO_OPENSEARCH_USER and _PASSWORD, or
+//     INFINO_OPENSEARCH_TOKEN), so the cluster's security applies to every
+//     call. Always read-only.
 
 /** How much of an Infino Cloud account a connection with the features on
  * reaches (INFINO_MCP_SCOPE), widest first:
@@ -27,14 +38,8 @@ import { errText as translate } from "./guards.js";
  *   name them.
  * - `database`: the connected database alone. No tool takes `database`, and
  *   infino_list_databases is not offered.
- * - `table`: the fixed table (INFINO_MCP_TABLE) of the connected database
- *   alone. The Infino Cloud tools take neither `database` nor `table`, every
- *   other tool refuses another table, infino_sql refuses a statement that
- *   names one, and the tools that span tables are not offered. This one also
- *   holds a local catalog (a path or a bucket), and an account without the
- *   features, to its fixed table.
  * A narrower scope is added here, after the ones it narrows. */
-export const SCOPES = ["account", "database", "table"] as const;
+export const SCOPES = ["account", "database"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export interface ServerConfig {
@@ -50,17 +55,13 @@ export interface ServerConfig {
   webFetchTool: boolean;
   /** Whether the server offers nothing that changes data (INFINO_MCP_READ_ONLY). */
   readOnly: boolean;
-  /** Whether infino_table_card and infino_validate were asked for (INFINO_MCP_API_TOOLS). */
-  apiTools: boolean;
   /** How much of the account the server reaches (INFINO_MCP_SCOPE). */
   scope: Scope;
-  /** The table the server is set to (INFINO_MCP_TABLE), if one is named. */
-  table: string | undefined;
-  /** The column of that table a search, count or find reads when a call
-   * names none (INFINO_MCP_TEXT_COLUMN), if the host named one. */
-  textColumn: string | undefined;
   /** What to hand `connect`. */
   connectOptions: ConnectOptions;
+  /** The OpenSearch cluster and the person's credentials, when `uri` is an
+   * opensearch+https:// address; the binding is then not opened at all. */
+  openSearch: OpenSearchTarget | undefined;
 }
 
 // When INFINO_MCP_URI is unset or blank, default to a durable per-user directory so a
@@ -89,7 +90,35 @@ function defaultUri(): string {
   }
 }
 
+/** The settings a host may still pass that this server no longer has, each
+ * as it is named when it is set: a fixed table (INFINO_MCP_TABLE), its text
+ * column (INFINO_MCP_TEXT_COLUMN) and the scope held to it
+ * (INFINO_MCP_SCOPE=table). A blank value counts as unset. */
+export function removedSettings(env: NodeJS.ProcessEnv = process.env): string[] {
+  const named: string[] = [];
+  if (env.INFINO_MCP_TABLE?.trim()) named.push("INFINO_MCP_TABLE");
+  if (env.INFINO_MCP_TEXT_COLUMN?.trim()) named.push("INFINO_MCP_TEXT_COLUMN");
+  if ((env.INFINO_MCP_SCOPE ?? "").trim().toLowerCase() === "table") named.push("INFINO_MCP_SCOPE=table");
+  return named;
+}
+
 export function readConfig(): ServerConfig {
+  // A setting that was removed stops the server with one line saying so,
+  // before anything else is read: ignoring it would serve every table, with
+  // descriptions the host did not ask for, to someone the host meant to hold
+  // to one.
+  const removed = removedSettings();
+  if (removed.length > 0) {
+    const one = removed.length === 1;
+    console.error(
+      `${removed.join(", ")} ${one ? "is" : "are"} set, and ${one ? "that setting was" : "those settings were"} ` +
+        "removed: this server serves no fixed table, and the model lists and describes a table itself " +
+        "(infino_list_tables, infino_describe_table) before it queries it. Unset " +
+        `${one ? "it" : "them"} (INFINO_MCP_SCOPE takes account or database). The server did not start.`,
+    );
+    process.exit(1);
+  }
+
   // A blank value counts as unset. Clients that template the environment from
   // optional settings, such as the Claude Code plugin's userConfig, pass an empty
   // string when the user leaves the field blank, and that has to mean "use the
@@ -103,6 +132,27 @@ export function readConfig(): ServerConfig {
   // object store's own AWS_*/AZURE_* variables — so the scheme selects which
   // credential we hand to connect below.
   const isHosted = /^https?:\/\//i.test(uri);
+
+  // An OpenSearch cluster is called as the person, with credentials of their
+  // own. Settings that do not name exactly one way to sign in stop the
+  // server: calling the cluster as anyone else, or as no one, is not a
+  // fallback this backend has. So do OpenSearch credentials beside a URI
+  // that is not an OpenSearch address: the server would otherwise open
+  // something other than the cluster they were set for.
+  let openSearch: OpenSearchTarget | undefined;
+  const stray = strayOpenSearchSettings(uri, process.env);
+  if (stray) {
+    console.error(`${stray}. The server did not start.`);
+    process.exit(1);
+  }
+  if (isOpenSearchUri(uri)) {
+    try {
+      openSearch = openSearchTarget(uri, process.env);
+    } catch (err) {
+      console.error(`${(err as Error).message}. The server did not start.`);
+      process.exit(1);
+    }
+  }
 
   // For an embedded catalog, infino reads no credentials from the environment, so
   // gather the standard provider variables here and hand them to connect as
@@ -157,31 +207,22 @@ export function readConfig(): ServerConfig {
   // settings above a value it does not know stops the server: a typo read as
   // off would serve writes to someone who was meant to have none.
   const readOnlyNamed = (process.env.INFINO_MCP_READ_ONLY ?? "").trim().toLowerCase();
-  const readOnly = ["1", "true", "yes", "on"].includes(readOnlyNamed);
-  if (!readOnly && !["", "0", "false", "no", "off"].includes(readOnlyNamed)) {
+  const readOnlyAsked = ["1", "true", "yes", "on"].includes(readOnlyNamed);
+  if (!readOnlyAsked && !["", "0", "false", "no", "off"].includes(readOnlyNamed)) {
     console.error(
       `INFINO_MCP_READ_ONLY=${readOnlyNamed} is not understood: set it to 1, true, yes or on for read-only ` +
         "mode, to 0, false, no or off (or leave it unset) for none. The server did not start.",
     );
     process.exit(1);
   }
-
-  // infino_table_card and infino_validate give a caller driving its own
-  // retrieval the table's card and the check of a result as tools of their
-  // own; infino_sql then carries neither. Off, the card of a fixed table is in
-  // the infino_sql description and the check comes back with a statement's
-  // rows. It decides what the tools return, so a value it does not know stops
-  // the server, as read-only mode does.
-  const apiToolsNamed = (process.env.INFINO_MCP_API_TOOLS ?? "").trim().toLowerCase();
-  const apiTools = ["1", "true", "yes", "on"].includes(apiToolsNamed);
-  if (!apiTools && !["", "0", "false", "no", "off"].includes(apiToolsNamed)) {
+  // An OpenSearch connection is always read-only: the cluster takes writes
+  // through its own APIs (bulk indexing), and the plugin serves none here.
+  if (openSearch && readOnlyNamed !== "" && !readOnlyAsked) {
     console.error(
-      `INFINO_MCP_API_TOOLS=${apiToolsNamed} is not understood: set it to 1, true, yes or on to offer ` +
-        "infino_table_card and infino_validate, to 0, false, no or off (or leave it unset) for neither. " +
-        "The server did not start.",
+      `INFINO_MCP_READ_ONLY=${readOnlyNamed} is overridden: an OpenSearch connection is always read-only.`,
     );
-    process.exit(1);
   }
+  const readOnly = readOnlyAsked || openSearch !== undefined;
 
   // How much of the account the server reaches. Blank is the default, as for
   // every setting a client may template in empty. A value that names no scope
@@ -198,34 +239,11 @@ export function readConfig(): ServerConfig {
   }
   const scope = scopeNamed as Scope;
 
-  // The one table a host points the server at for its user. Blank is unset.
-  // The `table` scope holds the session to it, so that scope with no table
-  // named stops the server, as a value that names no scope does.
-  const table = process.env.INFINO_MCP_TABLE?.trim() || undefined;
-  if (scope === "table" && table === undefined) {
-    console.error(
-      "INFINO_MCP_SCOPE=table holds the server to one table and INFINO_MCP_TABLE names none: set " +
-        "INFINO_MCP_TABLE to the table, or choose another scope. The server did not start.",
-    );
-    process.exit(1);
-  }
-
-  // The fixed table's main text column, where the host says which it is
-  // rather than leaving it to the table's card or its column names. It
-  // decides what a search, a count and a find read, so it stops the server
-  // when it cannot apply: here with no fixed table to name a column of, and
-  // at startup when the table has no such full-text indexed column.
-  const textColumn = process.env.INFINO_MCP_TEXT_COLUMN?.trim() || undefined;
-  if (textColumn !== undefined && table === undefined) {
-    console.error(
-      `INFINO_MCP_TEXT_COLUMN=${textColumn} names a column of the fixed table and INFINO_MCP_TABLE names ` +
-        "none: set INFINO_MCP_TABLE to the table, or drop INFINO_MCP_TEXT_COLUMN. The server did not start.",
-    );
-    process.exit(1);
-  }
-
   const connectOptions: ConnectOptions = {};
-  if (isHosted) {
+  if (openSearch) {
+    // Nothing is handed to `connect`: the binding is not opened. The
+    // object-store variables do not apply to a cluster.
+  } else if (isHosted) {
     // Hosted (Infino Cloud): authenticate with the API key; the platform owns the
     // storage, so the object-store credentials don't apply.
     // A plain http:// address to a host other than this machine is refused
@@ -261,10 +279,8 @@ export function readConfig(): ServerConfig {
     askTool,
     webFetchTool,
     readOnly,
-    apiTools,
     scope,
-    table,
-    textColumn,
     connectOptions,
+    openSearch,
   };
 }

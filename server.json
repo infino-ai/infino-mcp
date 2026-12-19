@@ -18,15 +18,36 @@
       "environmentVariables": [
         {
           "name": "INFINO_MCP_URI",
-          "description": "Data to serve: a local path, an s3://|az:// bucket URI, or a hosted https://<host>/<database> endpoint (Infino Cloud). Optional — defaults to a durable per-user directory (~/.infino/mcp) so data persists across restarts, falling back to an ephemeral memory:// catalog only if that directory can't be created.",
+          "description": "Data to serve: a local path, an s3://|az:// bucket URI, a hosted https://<host>/<database> endpoint (Infino Cloud), or an opensearch+https://<host>:<port> cluster that runs the Infino plugin (read-only, as the person whose OpenSearch credentials are set). Optional — defaults to a durable per-user directory (~/.infino/mcp) so data persists across restarts, falling back to an ephemeral memory:// catalog only if that directory can't be created.",
           "isRequired": false,
           "format": "string"
         },
         {
           "name": "INFINO_API_KEY",
-          "description": "API key for a hosted (https://) Infino Cloud endpoint. Required when INFINO_MCP_URI is an https:// URI; ignored for local and object-storage connections.",
+          "description": "API key for a hosted (https://) Infino Cloud endpoint. Required when INFINO_MCP_URI is an https:// URI; ignored for local and object-storage connections. Set beside an opensearch+https:// URI it stops the server: that connection never uses an Infino key.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "INFINO_OPENSEARCH_USER",
+          "description": "With an opensearch+https:// INFINO_MCP_URI: the OpenSearch user the server calls the cluster as, the person the agent works for. Goes with INFINO_OPENSEARCH_PASSWORD (basic auth).",
           "isRequired": false,
           "format": "string"
+        },
+        {
+          "name": "INFINO_OPENSEARCH_PASSWORD",
+          "description": "That OpenSearch user's password, sent with basic auth.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "INFINO_OPENSEARCH_TOKEN",
+          "description": "With an opensearch+https:// INFINO_MCP_URI, instead of a user and password: a bearer token the cluster's security plugin accepts for the person. Setting both ways, or neither, stops the server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
         },
         {
           "name": "INFINO_MCP_EMBED_PROVIDER",
@@ -101,12 +122,6 @@
           "format": "string"
         },
         {
-          "name": "INFINO_MCP_API_TOOLS",
-          "description": "Set (1/true/yes/on) to offer infino_table_card and infino_validate on an Infino Cloud account with the agent tools on; infino_sql then folds in no card and returns its rows without a check.",
-          "isRequired": false,
-          "format": "string"
-        },
-        {
           "name": "INFINO_MCP_ALLOW_HTTP",
           "description": "Set (1/true/yes/on) to connect to a hosted http:// address on a host other than this machine, such as a service inside a private network with no TLS. The API key and the data are then sent unencrypted.",
           "isRequired": false,
@@ -120,19 +135,7 @@
         },
         {
           "name": "INFINO_MCP_SCOPE",
-          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database; table holds every call to the table INFINO_MCP_TABLE names, on Infino Cloud or a local catalog.",
-          "isRequired": false,
-          "format": "string"
-        },
-        {
-          "name": "INFINO_MCP_TABLE",
-          "description": "The one table of the connected database the server is for, on Infino Cloud or on a local catalog (a path or a bucket): the tools that read a table by its shape read it when a call names no table, and the infino_sql, infino_find and infino_hybrid_search descriptions and the server instructions are written from its columns (and, on an Infino Cloud account with the agent tools on, its card).",
-          "isRequired": false,
-          "format": "string"
-        },
-        {
-          "name": "INFINO_MCP_TEXT_COLUMN",
-          "description": "With INFINO_MCP_TABLE: the full-text indexed column of the fixed table that a search, count, match or find reads when a call names no column, in place of the one the server would pick. A column the table cannot search by, or the setting without INFINO_MCP_TABLE, stops the server at startup.",
+          "description": "How much of an Infino Cloud account the server reaches: account (default) lets a call name another database of the account; database holds every call to the connected database.",
           "isRequired": false,
           "format": "string"
         },

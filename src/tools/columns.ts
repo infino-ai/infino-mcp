@@ -21,6 +21,22 @@ export function inferTextColumn(table: SchemaHandle): string | undefined {
   return any?.name;
 }
 
+/** A table whose catalog says itself which column a full-text search reads
+ * by default: an index of an OpenSearch cluster (opensearch/connection.ts),
+ * where a keyword and a text field are both strings and only the cluster's
+ * description tells them apart. `fullTextColumn` names the column, or throws
+ * with the reason when the description marks none. */
+export interface FullTextHandle extends SchemaHandle {
+  fullTextColumn(): string;
+}
+
+/** The full-text column `table` names itself (`FullTextHandle`), or
+ * undefined for a table that leaves the pick to its types. */
+export function declaredTextColumn(table: SchemaHandle): string | undefined {
+  const own = (table as Partial<FullTextHandle>).fullTextColumn;
+  return typeof own === "function" ? own.call(table) : undefined;
+}
+
 // A vector column as the binding's schema prints its type: a fixed-size list
 // of floats, `FixedSizeList[384]<Float32>`. A `List<Utf8>` of tags or a
 // fixed-size list of integers is a list and not a vector.

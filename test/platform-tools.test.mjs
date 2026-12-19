@@ -10,7 +10,6 @@
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn as spawnProcess } from "node:child_process";
 import { createServer } from "node:http";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +17,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
-const PLATFORM_TOOLS = ["infino_find", "infino_read", "infino_table_card", "infino_validate"];
+const PLATFORM_TOOLS = ["infino_find", "infino_read", "infino_table_card", "infino_validate", "infino_cite"];
 
 // --- the stand-in service ---------------------------------------------------------
 
@@ -143,15 +142,15 @@ async function standIn(features) {
         }
         return send(200, { valid: false, reason: "no rows", absent: ["zebra"] });
       }
+      if (route === "cite") {
+        return send(200, { answer: sent.answer, citations: 1, held: 0, unheld: ["https://x.example/1"] });
+      }
       send(404, { error: `no route ${req.url}` });
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { seen, state, server, uri: `http://127.0.0.1:${server.address().port}/catalog` };
 }
-
-/** The setting that offers infino_table_card and infino_validate. */
-const API_TOOLS = { INFINO_MCP_API_TOOLS: "1" };
 
 async function serve(features, env = {}) {
   const svc = await standIn(features);
@@ -160,10 +159,8 @@ async function serve(features, env = {}) {
     new StdioClientTransport({
       command: process.execPath,
       args: [SERVER],
-      // INFINO_MCP_API_TOOLS is the test's to set, whatever the shell has.
       env: {
         ...process.env,
-        INFINO_MCP_API_TOOLS: "",
         INFINO_MCP_URI: svc.uri,
         INFINO_API_KEY: "inf_test",
         ...env,
@@ -187,37 +184,8 @@ async function serve(features, env = {}) {
 
 // --- when the tools are offered ---------------------------------------------------------
 
-test("find and read are offered by default, and table_card and validate only when asked for", async () => {
+test("an account with the features on is offered the five tools, read-only, after the others", async () => {
   const { client } = await serve({ agent_apis: true });
-  const names = (await client.listTools()).tools.map((t) => t.name);
-  assert.deepEqual(names.slice(-2), ["infino_find", "infino_read"]);
-  assert.ok(!names.includes("infino_table_card") && !names.includes("infino_validate"));
-  // An off value is off; the setting means nothing without the features.
-  for (const [features, value] of [
-    [{ agent_apis: true }, "off"],
-    [{ agent_apis: false }, "1"],
-  ]) {
-    const served = await serve(features, { INFINO_MCP_API_TOOLS: value });
-    const offered = (await served.client.listTools()).tools.map((t) => t.name);
-    assert.ok(!offered.includes("infino_table_card") && !offered.includes("infino_validate"), value);
-  }
-});
-
-test("a value INFINO_MCP_API_TOOLS does not understand stops the server and says why", async () => {
-  const child = spawnProcess(process.execPath, [SERVER], {
-    env: { ...process.env, INFINO_MCP_URI: "memory://", INFINO_MCP_API_TOOLS: "maybe" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const code = await new Promise((resolve) => child.on("close", resolve));
-  assert.equal(code, 1, stderr);
-  assert.match(stderr, /INFINO_MCP_API_TOOLS=maybe is not understood: .*The server did not start\./);
-  assert.doesNotMatch(stderr, /ready on stdio/);
-});
-
-test("an account with the features on is offered the four tools, read-only, after the others", async () => {
-  const { client } = await serve({ agent_apis: true }, API_TOOLS);
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
   assert.deepEqual(names.slice(-PLATFORM_TOOLS.length), PLATFORM_TOOLS);
@@ -236,7 +204,7 @@ for (const [why, features] of [
   ["the service has no features route (404)", 404],
   ["the features check fails (500)", 500],
 ]) {
-  test(`none of the four tools is offered when ${why}`, async () => {
+  test(`none of the five tools is offered when ${why}`, async () => {
     const { client } = await serve(features);
     const names = (await client.listTools()).tools.map((t) => t.name);
     for (const tool of PLATFORM_TOOLS) assert.ok(!names.includes(tool), `${tool} offered when ${why}`);
@@ -351,7 +319,7 @@ test("read over a table with no document column says so clearly, and sends no st
 });
 
 test("table_card asks for the card at the tier named, laid out within the default budget or the one given", async () => {
-  const { svc, call } = await serve({ agent_apis: true }, API_TOOLS);
+  const { svc, call } = await serve({ agent_apis: true });
   const card = await call("infino_table_card", { table: "docs", tier: "enriched" });
   assert.ok(card.ok, card.text);
   assert.deepEqual(card.routes, ["table_card"]);
@@ -371,7 +339,7 @@ test("table_card asks for the card at the tier named, laid out within the defaul
 });
 
 test("validate sends the statement and rows against the table's text column and returns the verdict", async () => {
-  const { svc, call } = await serve({ agent_apis: true }, API_TOOLS);
+  const { svc, call } = await serve({ agent_apis: true });
   const args = {
     table: "docs",
     question: "which contracts mention a zebra?",
@@ -397,8 +365,29 @@ test("validate sends the statement and rows against the table's text column and 
   assert.ok(!noText.routes.includes("validate"));
 });
 
+test("cite sends the draft against the table's text column and returns what the service found", async () => {
+  const { svc, call } = await serve({ agent_apis: true });
+  const answer = "The cap is twelve months ([msa](https://x.example/1)).";
+  const checked = await call("infino_cite", { table: "docs", answer, question: "what is the cap?" });
+  assert.ok(checked.ok, checked.text);
+  assert.equal(checked.routes.at(-1), "cite");
+  assert.equal(svc.seen.at(-1).method, "POST");
+  assert.deepEqual(svc.seen.at(-1).body, {
+    table_name: "docs",
+    field_name: "content",
+    answer,
+    question: "what is the cap?",
+  });
+  assert.deepEqual(JSON.parse(checked.text).unheld, ["https://x.example/1"]);
+
+  const noText = await call("infino_cite", { table: "accounts", answer });
+  assert.ok(!noText.ok);
+  assert.match(noText.text, /^cite failed: no column of accounts is full-text indexed/);
+  assert.ok(!noText.routes.includes("cite"));
+});
+
 test("a refusal keeps the service's words, on every tool", async () => {
-  const { call } = await serve({ agent_apis: true }, API_TOOLS);
+  const { call } = await serve({ agent_apis: true });
   const refused = await call("infino_validate", {
     table: "tickets",
     question: "q",

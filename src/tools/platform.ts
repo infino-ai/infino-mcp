@@ -2,15 +2,12 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // Read tools over the tables of an Infino Cloud database, for accounts with
-// the auto context layer on: find and read, and, when asked for
-// (INFINO_MCP_API_TOOLS), table_card and validate. Each names its table; a
+// the auto context layer on: find and read, table_card, validate and cite.
+// Each names its table; a
 // table's shape (its text column, its key, whether it holds documents) is
 // read from the service on the first call that needs it and kept for the
 // process. Each reads the connected database, or another of the account's
-// when the call names it in `database`. Find and read also run over a local
-// catalog set to a table (INFINO_MCP_TABLE), and over an Infino Cloud
-// database of an account without those features set to one, by the shape
-// its schema gives.
+// when the call names it in `database`.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -38,12 +35,8 @@ import {
   otherDatabase,
   queriesArg,
   reachesAccount,
-  readOffered,
-  tableArg,
-  tableOf,
   type ToolContext,
 } from "./context.js";
-import { fixedFindDescription, fixedTableLacks } from "./table-text.js";
 
 /** The bytes a read's numbered lines may take as sent, JSON-escaped and
  * UTF-8 encoded, before each path's share (`readBudget`). MCP clients
@@ -100,21 +93,13 @@ function tableGone(err: unknown): boolean {
 }
 
 export function registerPlatformTools(server: McpServer, ctx: ToolContext): void {
-  const { hosted, data, local, scope, described, apiTools } = ctx;
-  // Find and read run wherever a table's shape can be read: over the service
-  // on an Infino Cloud account with the features on, over the binding on a
-  // local catalog or an account without them, where a fixed table is set.
-  if (!data && !local) return;
-  // With a fixed table (INFINO_MCP_TABLE) a call may leave `table` out.
-  const pick = tableOf(ctx);
+  const { hosted, data, scope } = ctx;
+  if (!data) return;
   const { READ_ONLY } = annotations(hosted);
   const agentErr = agentErrFor(hosted);
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
   const databaseNote = account ? DATABASE_NOTE : "";
-  // infino_read is offered where a table in reach may hold documents, as
-  // startup read it; nothing here names it where it is not.
-  const reads = readOffered(ctx);
 
   // Each call reads the database it names, the connected one when it names
   // none. Each table's shape, read on the first call that names it and kept
@@ -123,12 +108,10 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
   // service is not asked whether it embeds queries for the table's vector
   // column. A shape that could not be read is not remembered: the next call
   // asks again.
-  // A local catalog's shape is read from its schema on every call.
-  const shapeOf = async (table: string, database?: string): Promise<TableShape> =>
-    data ? data.shape(database, table) : local!.shape(table);
-  const rowsOf = (database?: string) => (data ? data.client(database) : local!);
+  const shapeOf = (table: string, database?: string): Promise<TableShape> => data.shape(database, table);
+  const rowsOf = (database?: string) => data.client(database);
   const failed = (tool: string, table: string, err: unknown, database?: string) => {
-    if (tableGone(err)) data?.forget(database, table);
+    if (tableGone(err)) data.forget(database, table);
     return fail(`${tool} failed: ${agentErr(err)}`);
   };
   // Said beside a result read from another database, so it is not taken for
@@ -144,32 +127,27 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
       title: "Find exact text in a table (every row, like grep)",
       annotations: READ_ONLY,
       description:
-        // Written from the fixed table's own columns where startup read them.
-        ((described && fixedFindDescription(described)) ??
-          "Every row of a table whose text holds every word of an exact string, like grep over a table: complete " +
-            "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole " +
-            "words, punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the " +
-            "literal is not checked character by character. Use it where you would grep: a name, a product, an " +
-            "error code, a phrase that must appear. The words are matched in the table's full-text columns, " +
-            "the main one named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
-            `columns, and the text columns as snippets of at most ${SNIPPET_CHARS} characters; the whole row is one ` +
-            "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
-            "`truncated` and gives `next_skip`, the `skip` that returns the next rows. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
-            "use infino_sql." +
-            (reads
-              ? " Where the table holds documents (a path column), read the ones a find names whole with " +
-                "infino_read, never page one through infino_sql."
-              : "")) +
+        "Every row of a table whose text holds every word of an exact string, like grep over a table: complete " +
+        "and unranked, with the table-wide total. Matching is by the index's words - case-insensitive, whole " +
+        "words, punctuation ignored - so a match holds the words, not necessarily the phrase in that order; the " +
+        "literal is not checked character by character. Use it where you would grep: a name, a product, an " +
+        "error code, a phrase that must appear. The words are matched in the table's full-text columns, " +
+        "the main one named in the result as `column`. Each match is a row: its key (`key` names the column), the scalar " +
+        `columns, and the text columns as snippets of at most ${SNIPPET_CHARS} characters; the whole row is one ` +
+        "infino_sql statement away by its key. `total` counts every matching row; a result cut at `limit` says " +
+        "`truncated` and gives `next_skip`, the `skip` that returns the next rows. For meaning or 'which rows are about X' use infino_hybrid_search; for counts and rankings " +
+        "use infino_sql." +
+        " Where the table holds documents (a path column), read the ones a find names whole with " +
+        "infino_read, never page one through infino_sql." +
         " Several finds at once: pass `queries`." +
         // A table is matched in every full-text column it has, on every
         // connection (platform/rows.ts).
         " In a table with several full-text columns the words are looked for in each, and a row matches " +
         "when one of them holds every word: `column` is then the main one, `columns` names them all, and " +
         "each match says which held the words (`matched_in`)." +
-        (described ? fixedTableLacks(described, "full text") : "") +
         databaseNote,
       inputSchema: {
-        ...tableArg(ctx, z.string().min(1).describe("The table to look in.")),
+        table: z.string().min(1).describe("The table to look in."),
         query: z
           .string()
           .min(1)
@@ -200,29 +178,21 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
               "pass the `next_skip` the last result gave. Every page comes in the same order, so pages neither " +
               "repeat nor miss a row of a table that has not changed between them. A skip past the last match " +
               "returns no matches and no `total`." +
-              (data
-                ? ` With \`question\`, pages follow the grader's order, which covers the first ${RERANK_POOL_ROWS} ` +
-                  "matches: the page that reaches their end is cut there and says `pages_end` in place of `next_skip`, " +
-                  "and a skip past them is refused. Without `question` every match can be paged."
-                : ""),
+              ` With \`question\`, pages follow the grader's order, which covers the first ${RERANK_POOL_ROWS} ` +
+              "matches: the page that reaches their end is cut there and says `pages_end` in place of `next_skip`, " +
+              "and a skip past them is refused. Without `question` every match can be paged.",
           ),
-        // The grader is the service's: a local catalog has none to order by.
-        ...(data
-          ? {
-              question: z
-                .string()
-                .optional()
-                .describe(
-                  "The question you are answering, in the words it was asked. With it, the service's grader orders " +
-                    "the matches for that question before they come back, and the first `limit` of that order are returned.",
-                ),
-            }
-          : {}),
+        question: z
+          .string()
+          .optional()
+          .describe(
+            "The question you are answering, in the words it was asked. With it, the service's grader orders " +
+              "the matches for that question before they come back, and the first `limit` of that order are returned.",
+          ),
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    batched("find", async ({ table: named, query, limit, skip, question, database }) => {
-      const table = pick(named);
+    batched("find", async ({ table, query, limit, skip, question, database }) => {
       try {
         const shape = await shapeOf(table, database);
         if (shape.primaryText === "") {
@@ -231,8 +201,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
               "infino_sql filters its columns",
           );
         }
-        // One statement over every full-text column, on the service or over
-        // the binding, which has no grader to hand the question to.
+        // One statement over every full-text column.
         const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
         return ok({ ...from(database), ...found });
       } catch (err) {
@@ -241,87 +210,82 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
     }),
   );
 
-  // Offered only where a table in reach may hold documents (`readOffered`):
-  // everywhere else the tool could only answer that there are none.
-  if (reads)
-    server.registerTool(
-      "infino_read",
-      {
-        title: "Read whole documents of a table (several at once)",
-        annotations: READ_ONLY,
-        description:
-          "The whole text of the documents named, several in one call, from a table that holds documents as " +
-          "rows: a document is every row sharing a path (the table's text column named `path`, or ending in " +
-          "`_path`), put in passage order and joined, each row starting a line, and comes back numbered by line. " +
-          "Use it after infino_find, a search or infino_sql has named the documents you want, by their path " +
-          "values, for every document at once, in place of paging one through infino_sql. from and to cut every " +
-          "document to a line range; lists in both name several ranges in one call, paired in order (from " +
-          "[559, 1938], to [610, 1975] reads 559-610 and 1938-1975), for the windows around several places in a " +
-          `document - never one read per range. A document over ${READ_LINES_CAP} lines, or past the result's ` +
-          "budget, comes back a page at a time, with `more` saying where its next page starts, and the result's " +
-          "`next` lists the infino_read calls that fetch the rest of every document cut short - make them, all in " +
-          "one reply. A path the table does not hold comes back as a miss beside the others. A table with no " +
-          "path column holds no documents, and the call says so: read its rows with infino_sql by their key." +
-          (described ? fixedTableLacks(described, "documents") : "") +
-          databaseNote,
-        inputSchema: {
-          ...tableArg(ctx, z.string().min(1).describe("The table holding the documents.")),
-          paths: z
-            .array(z.string().min(1))
-            .min(1)
-            .max(READ_PATHS_MAX)
-            .describe(
-              "The documents' path values, as infino_find, a search or infino_sql returned them - every " +
-                "document you want, in one call.",
-            ),
-          from: lineOrLines
-            .optional()
-            .describe(
-              "First line to return, in every document named - or a list, one per range, paired with to. Default 1.",
-            ),
-          to: lineOrLines
-            .optional()
-            .describe(
-              "Last line to return, in every document named - or a list, one per range, paired with from. " +
-                "Default the end.",
-            ),
-          ...(account ? { database: databaseArg() } : {}),
-        },
+  server.registerTool(
+    "infino_read",
+    {
+      title: "Read whole documents of a table (several at once)",
+      annotations: READ_ONLY,
+      description:
+        "The whole text of the documents named, several in one call, from a table that holds documents as " +
+        "rows: a document is every row sharing a path (the table's text column named `path`, or ending in " +
+        "`_path`), put in passage order and joined, each row starting a line, and comes back numbered by line. " +
+        "Use it after infino_find, a search or infino_sql has named the documents you want, by their path " +
+        "values, for every document at once, in place of paging one through infino_sql. from and to cut every " +
+        "document to a line range; lists in both name several ranges in one call, paired in order (from " +
+        "[559, 1938], to [610, 1975] reads 559-610 and 1938-1975), for the windows around several places in a " +
+        `document - never one read per range. A document over ${READ_LINES_CAP} lines, or past the result's ` +
+        "budget, comes back a page at a time, with `more` saying where its next page starts, and the result's " +
+        "`next` lists the infino_read calls that fetch the rest of every document cut short - make them, all in " +
+        "one reply. A path the table does not hold comes back as a miss beside the others. A table with no " +
+        "path column holds no documents, and the call says so: read its rows with infino_sql by their key." +
+        databaseNote,
+      inputSchema: {
+        table: z.string().min(1).describe("The table holding the documents."),
+        paths: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(READ_PATHS_MAX)
+          .describe(
+            "The documents' path values, as infino_find, a search or infino_sql returned them - every " +
+              "document you want, in one call.",
+          ),
+        from: lineOrLines
+          .optional()
+          .describe(
+            "First line to return, in every document named - or a list, one per range, paired with to. Default 1.",
+          ),
+        to: lineOrLines
+          .optional()
+          .describe(
+            "Last line to return, in every document named - or a list, one per range, paired with from. " +
+              "Default the end.",
+          ),
+        ...(account ? { database: databaseArg() } : {}),
       },
-      async ({ table: named, paths, from: first, to, database }) => {
-        const table = pick(named);
-        try {
-          const ranges = readRanges(first, to);
-          const shape = await shapeOf(table, database);
-          if (!shape.document) {
-            return fail(
-              `read failed: ${table} has no document column (a text column named path, or ending in _path, ` +
-                "beside a full-text column), so it holds no documents to read; read its rows with infino_sql by " +
-                `${shape.keyColumn}`,
-            );
-          }
-          // The calls `next` lists name the database too, so the rest of a
-          // document is read from where its first page was; their share of the
-          // budget grows by that much.
-          const there = from(database);
-          const named =
-            there.database === undefined ? 0 : paths.length * Buffer.byteLength(JSON.stringify(there));
-          const files = await readRows(rowsOf(database), shape, paths, {
-            ranges,
-            budget: readBudget(table, paths) - named,
-          });
-          const next = readNextCalls(files).map((call) => ({ table, ...there, ...call }));
-          return ok({ table, ...there, files, ...(next.length > 0 ? { next } : {}) });
-        } catch (err) {
-          return failed("read", table, err, database);
+    },
+    async ({ table, paths, from: first, to, database }) => {
+      try {
+        const ranges = readRanges(first, to);
+        const shape = await shapeOf(table, database);
+        if (!shape.document) {
+          return fail(
+            `read failed: ${table} has no document column (a text column named path, or ending in _path, ` +
+              "beside a full-text column), so it holds no documents to read; read its rows with infino_sql by " +
+              `${shape.keyColumn}`,
+          );
         }
-      },
-    );
+        // The calls `next` lists name the database too, so the rest of a
+        // document is read from where its first page was; their share of the
+        // budget grows by that much.
+        const there = from(database);
+        const named =
+          there.database === undefined ? 0 : paths.length * Buffer.byteLength(JSON.stringify(there));
+        const files = await readRows(rowsOf(database), shape, paths, {
+          ranges,
+          budget: readBudget(table, paths) - named,
+        });
+        const next = readNextCalls(files).map((call) => ({ table, ...there, ...call }));
+        return ok({ table, ...there, files, ...(next.length > 0 ? { next } : {}) });
+      } catch (err) {
+        return failed("read", table, err, database);
+      }
+    },
+  );
 
-  // The card and the check as tools of their own, for a caller driving its
-  // own retrieval: only when asked for (INFINO_MCP_API_TOOLS), on an Infino
-  // Cloud account with the features on. Off, infino_sql carries both.
-  if (!data || !apiTools) return;
+  // The card, the check of a result and the check of an answer's citations,
+  // on an Infino Cloud account with the features on: routes of the service,
+  // which a local catalog has none of.
+  if (!data) return;
 
   server.registerTool(
     "infino_table_card",
@@ -339,7 +303,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         "gives its columns." +
         databaseNote,
       inputSchema: {
-        ...tableArg(ctx, z.string().min(1).describe("The table to describe.")),
+        table: z.string().min(1).describe("The table to describe."),
         tier: z
           .enum(["lean", "enriched"])
           .optional()
@@ -364,8 +328,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table: named, tier, whole, families, database }) => {
-      const table = pick(named);
+    async ({ table, tier, whole, families, database }) => {
       try {
         const record = await data.client(database).tableCard(table, tier, {
           whole: whole ?? WHOLE_COLUMNS,
@@ -395,7 +358,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         "the table's main full-text column." +
         databaseNote,
       inputSchema: {
-        ...tableArg(ctx, z.string().min(1).describe("The table the statement ran over.")),
+        table: z.string().min(1).describe("The table the statement ran over."),
         question: z
           .string()
           .min(1)
@@ -414,8 +377,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table: named, question, statement, rows, database }) => {
-      const table = pick(named);
+    async ({ table, question, statement, rows, database }) => {
       try {
         const shape = await shapeOf(table, database);
         if (shape.primaryText === "") {
@@ -431,6 +393,57 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         );
       } catch (err) {
         return failed("validate", table, err, database);
+      }
+    },
+  );
+
+  server.registerTool(
+    "infino_cite",
+    {
+      title: "Check an answer's citations before giving it",
+      annotations: READ_ONLY,
+      description:
+        "Check a drafted answer's citations against the table its rows came from, before giving it. Over a " +
+        "table whose rows each have their own link (infino_describe_table names it as `link_column`), " +
+        "every link written in the answer is looked up among the table's rows: `unheld` names " +
+        "each link no row has - made up or copied wrong, so drop it or find the row it meant - and `held` counts " +
+        "the rest. Over a table of code, the answer's `path:line` citations are checked and repaired where the " +
+        "index says they belong. Where Infino Cloud runs its grading model, each cited sentence is also read " +
+        "against the row or lines it cites, and `graded.doubted` names the ones they do not bear out: rewrite " +
+        "those from the rows, or drop them. Call it once on the finished draft, then give the answer." +
+        databaseNote,
+      inputSchema: {
+        table: z.string().min(1).describe("The table the answer's rows came from."),
+        answer: z.string().min(1).describe("The drafted answer, whole, with its citations as written."),
+        question: z
+          .string()
+          .optional()
+          .describe(
+            "The question the answer is for, in the words it was asked: what the grading reads it against.",
+          ),
+        ...(account ? { database: databaseArg() } : {}),
+      },
+    },
+    async ({ table, answer, question, database }) => {
+      try {
+        const shape = await shapeOf(table, database);
+        if (shape.primaryText === "") {
+          return fail(
+            `cite failed: no column of ${table} is full-text indexed, so there is no row text to read a ` +
+              "citation against",
+          );
+        }
+        return ok({
+          ...from(database),
+          ...(await data.client(database).cite({
+            table,
+            column: shape.primaryText,
+            answer,
+            ...(question ? { question } : {}),
+          })),
+        });
+      } catch (err) {
+        return failed("cite", table, err, database);
       }
     },
   );

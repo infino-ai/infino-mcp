@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
 // The parts of the join check a statement is read with: which tables it
-// names or reaches, the aliases it gives them, whether a key's predicate is
+// names, the aliases it gives them, whether a key's predicate is
 // written in it either way round, and what the check asks for and says when
 // it refuses. Unit-level over the built module.
 // Requires `npm run build` first (the pretest script handles that).
@@ -16,7 +16,6 @@ import {
   joinsTables,
   predicateHolds,
   tablesNamed,
-  tablesReached,
   withoutGraphCalls,
 } from "../dist/join-gate.js";
 
@@ -41,60 +40,6 @@ const keys = (joins) => {
     },
   };
 };
-
-// --- the table-scope check ---------------------------------------------------
-
-const JOBS = "jobs";
-const PAYROLL = "payroll";
-
-test("a table is reached bare, joined, as a search function's table, quoted or qualified", () => {
-  for (const sql of [
-    `SELECT * FROM ${PAYROLL}`,
-    `SELECT j.title FROM ${JOBS} j JOIN ${PAYROLL} p ON j.id = p.employee_id`,
-    `SELECT * FROM bm25_search('${PAYROLL}', 'employee_id', 'x', 5)`,
-    `WITH p AS (SELECT * FROM "${PAYROLL}") SELECT COUNT(*) FROM p`,
-    // Qualified by a schema or by the database's own name, quoted or not.
-    `SELECT * FROM public.${PAYROLL}`,
-    `SELECT * FROM hr.${PAYROLL}`,
-    `SELECT * FROM ${JOBS} j JOIN public.${PAYROLL} p ON j.id = p.employee_id`,
-    `SELECT * FROM "public"."${PAYROLL}"`,
-    `select * from PAYROLL`,
-  ]) {
-    assert.deepEqual(tablesReached(sql, [PAYROLL]), [PAYROLL], sql);
-  }
-});
-
-test("a statement over other tables reaches none of the tables asked about", () => {
-  for (const sql of [
-    `SELECT COUNT(*) AS n FROM ${JOBS}`,
-    // A longer name that only contains the table's is another name.
-    `SELECT * FROM ${PAYROLL}_2024`,
-    `SELECT * FROM old_${PAYROLL}`,
-  ]) {
-    assert.deepEqual(tablesReached(sql, [PAYROLL]), [], sql);
-  }
-  assert.deepEqual(tablesReached(`SELECT * FROM ${PAYROLL}`, []), []);
-  assert.deepEqual(tablesReached(`SELECT * FROM ${PAYROLL}`, [""]), []);
-});
-
-test("the table-scope check errs toward refusing where the join check's naming does not", () => {
-  // A qualified name is not a mention to `tablesNamed`, and is a reach.
-  const qualified = `SELECT * FROM hr.${PAYROLL}`;
-  assert.deepEqual(tablesNamed(qualified, [PAYROLL]), []);
-  assert.deepEqual(tablesReached(qualified, [PAYROLL]), [PAYROLL]);
-  // A column that shares the table's name, and the name in a string literal.
-  for (const sql of [
-    `SELECT p.${PAYROLL} FROM ${JOBS} p`,
-    `SELECT * FROM ${JOBS} WHERE note = 'see ${PAYROLL}'`,
-  ]) {
-    assert.deepEqual(tablesReached(sql, [PAYROLL]), [PAYROLL], sql);
-  }
-});
-
-test("each table reached is listed once, in the order of the tables given", () => {
-  const sql = `SELECT * FROM ${PAYROLL} p JOIN ${JOBS} j ON j.id = p.employee_id JOIN ${PAYROLL} q ON q.employee_id = p.employee_id`;
-  assert.deepEqual(tablesReached(sql, [JOBS, PAYROLL, "reviews"]), [JOBS, PAYROLL]);
-});
 
 // --- the tables a statement names, and their aliases -------------------------
 
