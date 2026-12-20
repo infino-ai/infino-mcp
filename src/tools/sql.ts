@@ -721,7 +721,9 @@ export function registerSqlTool(
           return fail(
             `sql refused: this statement reads ${catalog}. List the tables with infino_list_tables, and a ` +
               `table's columns with infino_describe_table` +
-              (agentApi && agentTools ? " or, for the columns a question needs, infino_describe_columns" : "") +
+              (agentApi && agentTools
+                ? " or, for the columns a question needs, infino_describe_columns"
+                : "") +
               ". Nothing was sent or run.",
           );
         }
