@@ -227,6 +227,24 @@ export function writeWord(code: string): string | null {
   return WRITE_WORD.exec(code.replace(QUOTED, "''"))?.[0].toUpperCase() ?? null;
 }
 
+// The catalog views a statement can list tables and columns from:
+// information_schema, and the SHOW statements DataFusion answers from it. An
+// agent reads them through infino_list_tables, infino_describe_table and, with
+// the agent tools on, infino_describe_columns, which answer from what the
+// service keeps about each table rather than from every table's schema at once.
+// Looked for outside quoted strings, so a value naming them still runs; a
+// double-quoted "information_schema" is the view itself, so it is looked for too.
+const CATALOG_VIEWS = /\binformation_schema\b/i;
+const SHOW_STATEMENT = /^\s*show\b/i;
+const QUOTED_STRING = /'[^']*'/g;
+
+/** What in `code` (a statement without its comments) reads the catalog's
+ * views, or null when it reads none of them. */
+export function catalogRead(code: string): string | null {
+  if (SHOW_STATEMENT.test(code)) return "a SHOW statement";
+  return CATALOG_VIEWS.test(code.replace(QUOTED_STRING, "''")) ? "information_schema" : null;
+}
+
 /** The statement that reads the link column `link` of the rows of `table`
  * whose `key` is one of `values`, each row's key under LINK_KEY_ALIAS as a
  * string. Every key travels as a string literal: an `_id` is too wide for a
@@ -546,6 +564,8 @@ export function registerSqlTool(
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
+        " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
+        "infino_describe_table list the tables and their columns." +
         (agentApi
           ? " On Infino Cloud a query that searches a text column has its rows checked against `question`: the " +
             "result's `validation` says whether they answer it, and what the column holds nowhere if not. A GROUP BY " +
@@ -694,6 +714,15 @@ export function registerSqlTool(
           return fail(
             "sql refused: `queries` runs reads only (a SELECT, or a WITH that only selects), and this " +
               `statement names ${refused}. Send a statement that writes alone, as \`query\`. Nothing was sent or run.`,
+          );
+        }
+        const catalog = catalogRead(withoutComments(query));
+        if (catalog !== null) {
+          return fail(
+            `sql refused: this statement reads ${catalog}. List the tables with infino_list_tables, and a ` +
+              `table's columns with infino_describe_table` +
+              (agentApi && agentTools ? " or, for the columns a question needs, infino_describe_columns" : "") +
+              ". Nothing was sent or run.",
           );
         }
         try {

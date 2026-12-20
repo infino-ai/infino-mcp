@@ -18,7 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { AgentApi, AgentApiError, searchedTextColumn, validationUnavailable } from "../dist/agent-api.js";
 import { joinGate, joinsTables, withoutComments } from "../dist/join-gate.js";
-import { LINK_KEY_ALIAS, linkLookupSql } from "../dist/tools/sql.js";
+import { LINK_KEY_ALIAS, catalogRead, linkLookupSql } from "../dist/tools/sql.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -252,6 +252,33 @@ test("the link lookup quotes a table's own key the same way, quotes doubled", ()
   );
 });
 
+// --- the catalog views, unit-level ------------------------------------------
+
+test("a statement reading information_schema, or a SHOW statement, reads the catalog's views", () => {
+  for (const sql of [
+    "SELECT table_name, column_name FROM information_schema.columns WHERE column_name ILIKE '%app%' LIMIT 50",
+    'SELECT * FROM "information_schema"."tables"',
+    "select * from INFORMATION_SCHEMA.TABLES",
+    "WITH c AS (SELECT * FROM information_schema.columns) SELECT count(*) FROM c",
+  ]) {
+    assert.equal(catalogRead(withoutComments(sql)), "information_schema", sql);
+  }
+  for (const sql of ["SHOW TABLES", "  show columns from events", "SHOW CREATE TABLE events"]) {
+    assert.equal(catalogRead(withoutComments(sql)), "a SHOW statement", sql);
+  }
+});
+
+test("a value or a comment naming information_schema is not a read of it", () => {
+  for (const sql of [
+    "SELECT * FROM events WHERE note = 'see information_schema.columns'",
+    "SELECT * FROM events -- not information_schema",
+    "SELECT show_count FROM events",
+    "DESCRIBE events",
+  ]) {
+    assert.equal(catalogRead(withoutComments(sql)), null, sql);
+  }
+});
+
 // --- the server, end to end -------------------------------------------------
 
 /** A stand-in for the service: the features route answers `features`, the
@@ -359,4 +386,22 @@ test("without the agent tools, a join is not checked and the tool text does not 
     arguments: { query: "SELECT * FROM events e JOIN visitors v ON e.account = v.account" },
   });
   assert.ok(!svc.seen.some((r) => r.url === "/v1/join_keys/catalog"));
+});
+
+test("a statement reading information_schema is refused before it is sent, naming the tools to use", async () => {
+  for (const [features, columnsTool] of [
+    [{ agent_apis: true }, true],
+    [{ agent_apis: false }, false],
+  ]) {
+    const { client, svc } = await serve(features);
+    for (const query of ["SELECT table_name FROM information_schema.columns", "SHOW TABLES"]) {
+      const result = await client.callTool({ name: "infino_sql", arguments: { query } });
+      assert.ok(result.isError, query);
+      assert.match(result.content[0].text, /infino_list_tables/);
+      assert.match(result.content[0].text, /infino_describe_table/);
+      if (columnsTool) assert.match(result.content[0].text, /infino_describe_columns/);
+      else assert.doesNotMatch(result.content[0].text, /infino_describe_columns/);
+    }
+    assert.ok(!svc.seen.some((r) => r.url === "/v1/query_sql/catalog"), "the refused statements never ran");
+  }
 });
