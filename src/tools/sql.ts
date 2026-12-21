@@ -236,13 +236,17 @@ export function writeWord(code: string): string | null {
 // double-quoted "information_schema" is the view itself, so it is looked for too.
 const CATALOG_VIEWS = /\binformation_schema\b/i;
 const SHOW_STATEMENT = /^\s*show\b/i;
-const QUOTED_STRING = /'[^']*'/g;
+// Quoted runs, read left to right in one pass so an apostrophe inside a
+// double-quoted name ("don't") is not taken for the start of a string.
+const QUOTED_RUN = /"[^"]*"|'[^']*'/g;
 
 /** What in `code` (a statement without its comments) reads the catalog's
  * views, or null when it reads none of them. */
 export function catalogRead(code: string): string | null {
   if (SHOW_STATEMENT.test(code)) return "a SHOW statement";
-  return CATALOG_VIEWS.test(code.replace(QUOTED_STRING, "''")) ? "information_schema" : null;
+  // Blank string values; keep double-quoted names, which can name the view.
+  const names = code.replace(QUOTED_RUN, (run) => (run.startsWith('"') ? run : "''"));
+  return CATALOG_VIEWS.test(names) ? "information_schema" : null;
 }
 
 /** The statement that reads the link column `link` of the rows of `table`

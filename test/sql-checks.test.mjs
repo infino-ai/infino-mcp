@@ -260,6 +260,8 @@ test("a statement reading information_schema, or a SHOW statement, reads the cat
     'SELECT * FROM "information_schema"."tables"',
     "select * from INFORMATION_SCHEMA.TABLES",
     "WITH c AS (SELECT * FROM information_schema.columns) SELECT count(*) FROM c",
+    // An apostrophe in a double-quoted name must not pair with a later quote.
+    `SELECT "don't" FROM information_schema.columns WHERE x = 'a'`,
   ]) {
     assert.equal(catalogRead(withoutComments(sql)), "information_schema", sql);
   }
@@ -271,6 +273,7 @@ test("a statement reading information_schema, or a SHOW statement, reads the cat
 test("a value or a comment naming information_schema is not a read of it", () => {
   for (const sql of [
     "SELECT * FROM events WHERE note = 'see information_schema.columns'",
+    `SELECT "it's" FROM events WHERE note = 'information_schema'`,
     "SELECT * FROM events -- not information_schema",
     "SELECT show_count FROM events",
     "DESCRIBE events",
