@@ -44,7 +44,9 @@ import {
   otherDatabase,
   queryArgs,
   reachesAccount,
+  RESULT_CHAR_BUDGET,
   timed,
+  toText,
   type AgentContext,
   type ToolContext,
 } from "./context.js";
@@ -200,6 +202,31 @@ const TABLES_TTL_MS = 60_000;
 
 // The name the link lookup reads each row's key under, as a string.
 export const LINK_KEY_ALIAS = "__infino_link_key";
+
+/** `body` held to `budget` characters as sent, so the client hands it to the
+ * model whole instead of keeping it in a file: its last rows are left out
+ * until it fits, and `more` says how many and the statement that returns
+ * them. Every row stays one call away. */
+export function pageRows<B extends { rows: unknown[] }>(body: B, budget: number): B & { more?: string } {
+  if (toText(body).length <= budget) return body;
+  const all = body.rows;
+  const shaped = (shown: number) => ({
+    ...body,
+    rows: all.slice(0, shown),
+    more:
+      `${all.length - shown} of ${all.length} rows were left out to keep the result under ${RESULT_CHAR_BUDGET} ` +
+      `characters, the size an agent client shows whole. Run the statement again with OFFSET ${shown} added ` +
+      "(to any OFFSET it has, under the same ORDER BY) for the next rows, or select fewer rows or columns.",
+  });
+  let lo = 0;
+  let hi = all.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (toText(shaped(mid)).length <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return shaped(lo);
+}
 
 // A statement that reads: what can be ordered, budgeted and expanded on an
 // account with the agent tools on. A write's result is returned as it came.
@@ -471,16 +498,21 @@ export function registerSqlTool(
     // taken for every row there is.
     const reranked = checked.rerank !== undefined && checked.rerank.skipped === undefined;
     const cut = reranked ? overPool(checked.rerank) : 0;
-    return ok({
-      ...(other === undefined ? {} : { database: other }),
-      rows: out,
-      ...(hint ? { hint } : {}),
-      ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
-      ...(connected ? { connected } : graph ? { graph } : {}),
-      ...(validation ? { validation } : {}),
-      ...(linked.links ? { links: linked.links } : {}),
-      took_ms: tookMs,
-    });
+    return ok(
+      pageRows(
+        {
+          ...(other === undefined ? {} : { database: other }),
+          rows: out,
+          ...(hint ? { hint } : {}),
+          ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
+          ...(connected ? { connected } : graph ? { graph } : {}),
+          ...(validation ? { validation } : {}),
+          ...(linked.links ? { links: linked.links } : {}),
+          took_ms: tookMs,
+        },
+        RESULT_CHAR_BUDGET / (asked.share ?? 1),
+      ),
+    );
   }
 
   // A statement over another database of the account, named on the call. Only
@@ -841,7 +873,12 @@ export function registerSqlTool(
                   rerank: checked.rerank,
                 });
               }
-              return ok({ rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs });
+              return ok(
+                pageRows(
+                  { rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs },
+                  RESULT_CHAR_BUDGET / (share ?? 1),
+                ),
+              );
             } catch (err) {
               // A statement with no text search of its own (checked against its
               // table's text column, or sent for its order alone): whatever kept
@@ -863,13 +900,16 @@ export function registerSqlTool(
           if (READ_STATEMENT.test(code)) {
             const linked =
               links === true ? await withLinks(code, rows as RowRecord[]) : { rows: rows as RowRecord[] };
-            return ok({
-              rows: linked.rows,
-              ...(linked.links ? { links: linked.links } : {}),
-              took_ms: tookMs,
-            });
+            return ok(
+              pageRows(
+                { rows: linked.rows, ...(linked.links ? { links: linked.links } : {}), took_ms: tookMs },
+                RESULT_CHAR_BUDGET / (share ?? 1),
+              ),
+            );
           }
-          return ok({ rows, took_ms: tookMs });
+          return ok(
+            pageRows({ rows: rows as unknown[], took_ms: tookMs }, RESULT_CHAR_BUDGET / (share ?? 1)),
+          );
         } catch (err) {
           return fail(`sql failed: ${errText(err)}`);
         }

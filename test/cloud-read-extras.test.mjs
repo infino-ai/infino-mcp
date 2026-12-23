@@ -526,9 +526,13 @@ test("an account without the agent tools gets none of it: the check alone, the r
     batch.sent.map((r) => [r.route, r.body]),
     Array(2).fill(["query_sql", { query: SEARCH, validate: { ...VALIDATE, question } }]),
   );
+  // Two statements share the result budget: each keeps the rows that fit, and says the OFFSET for the rest.
   for (const one of batch.body.results) {
-    assert.deepEqual(one, { query: SEARCH, rows: wide, validation, took_ms: one.took_ms });
+    assert.deepEqual(one.rows, wide.slice(0, one.rows.length));
+    assert.deepEqual(one.validation, validation);
+    assert.match(one.more, new RegExp(`^${3 - one.rows.length} of 3 rows were left out`));
   }
+  assert.ok(batch.text.length < 50_000, "under the size an agent client keeps in a file");
   // Arguments the account is not offered change nothing when sent anyway.
   const extras = await call("infino_sql", { query: SEARCH, expand: true });
   assert.deepEqual(

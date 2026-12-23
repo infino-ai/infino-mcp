@@ -119,7 +119,50 @@ export const toText = (value: unknown) =>
     2,
   );
 
-export const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: toText(value) }] });
+/** The characters one tool result may take as sent. An MCP client keeps a
+ * result past about 50,000 characters in a file and hands the model only its
+ * path (Claude Code and Hermes both do, at 50,000), so a result is held under
+ * that, at the budget SuperGrep's read pages within (READ_BUDGET_BYTES), and
+ * what it leaves out is named with the call that fetches it. */
+export const RESULT_CHAR_BUDGET = 45_000;
+
+// The lists of a result that hold its rows, in the names the tools use.
+const ROW_LISTS = ["rows", "hits", "matches", "results", "files", "columns", "tables"] as const;
+
+/** `value` held to RESULT_CHAR_BUDGET as sent, for every tool: a tool that
+ * holds its own result to the budget (infino_sql, infino_describe_columns)
+ * comes as it is, and any other result past it keeps the first entries of its
+ * longest list of rows that fit, with `more` saying how many were left out
+ * and how to ask for them. A result with no such list comes as it is. */
+export function fitResult(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  if (toText(value).length <= RESULT_CHAR_BUDGET) return value;
+  const body = value as Record<string, unknown>;
+  const lists = ROW_LISTS.filter((key) => Array.isArray(body[key]) && (body[key] as unknown[]).length > 1);
+  if (lists.length === 0) return value;
+  const key = lists.reduce((a, b) => (toText(body[a]).length >= toText(body[b]).length ? a : b));
+  const all = body[key] as unknown[];
+  const shaped = (shown: number) => ({
+    ...body,
+    [key]: all.slice(0, shown),
+    more:
+      `${all.length - shown} of ${all.length} ${key} were left out to keep the result under ` +
+      `${RESULT_CHAR_BUDGET} characters, the size an agent client shows whole. Call again for the rest: ` +
+      "fewer at a time (a smaller k or limit, or skip where the tool takes it) or narrower (a filter, fewer columns).",
+  });
+  let lo = 0;
+  let hi = all.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (toText(shaped(mid)).length <= RESULT_CHAR_BUDGET) lo = mid;
+    else hi = mid - 1;
+  }
+  return shaped(lo);
+}
+
+export const ok = (value: unknown) => ({
+  content: [{ type: "text" as const, text: toText(fitResult(value)) }],
+});
 
 export const fail = (message: string) => ({
   content: [{ type: "text" as const, text: message }],
