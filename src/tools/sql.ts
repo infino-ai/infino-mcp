@@ -594,7 +594,10 @@ export function registerSqlTool(
         (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
             "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
-            "is refused there, and `expand` does not go with it."
+            "is refused there, and `expand` does not go with it. infino_list_tables and infino_describe_table " +
+            "read the connected database only: for another database's tables and columns, call " +
+            "infino_list_databases with `database` (and `table`)" +
+            (agentApi && agentTools ? ", or infino_describe_columns with `database`." : ".")
           : "") +
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
@@ -722,11 +725,19 @@ export function registerSqlTool(
         }
         const catalog = catalogRead(withoutComments(query));
         if (catalog !== null) {
+          // infino_list_tables and infino_describe_table read the connected
+          // database only, so a statement over another one is sent to the
+          // tools that take `database`.
+          const elsewhere = account ? otherDatabase(data, database) : undefined;
           return fail(
-            `sql refused: this statement reads ${catalog}. List the tables with infino_list_tables, and a ` +
-              `table's columns with infino_describe_table` +
+            `sql refused: this statement reads ${catalog}. ` +
+              (elsewhere === undefined
+                ? "List the tables with infino_list_tables, and a table's columns with infino_describe_table"
+                : `List the tables of ${elsewhere} with infino_list_databases and \`database\`, and a table's ` +
+                  "columns there with `database` and `table`") +
               (agentApi && agentTools
-                ? " or, for the columns a question needs, infino_describe_columns"
+                ? " or, for the columns a question needs, infino_describe_columns" +
+                  (elsewhere === undefined ? "" : " with `database`")
                 : "") +
               ". Nothing was sent or run.",
           );
