@@ -18,8 +18,8 @@ import {
   otherDatabase,
   reachesAccount,
   RESULT_CHAR_BUDGET,
-  toText,
   type ToolContext,
+  sentSize,
 } from "./context.js";
 import { rowCitation } from "./row-citation.js";
 import { fetchCard } from "../platform/table-shape.js";
@@ -40,7 +40,7 @@ import {
  * the whole card is a call away. Cards that are not the service's list of
  * tables come as they are. */
 export function fitCards(result: Record<string, unknown>): Record<string, unknown> {
-  if (toText(result).length <= RESULT_CHAR_BUDGET) return result;
+  if (sentSize(result) <= RESULT_CHAR_BUDGET) return result;
   const cards = result.cards as { tables?: unknown } | undefined;
   if (!cards || typeof cards !== "object" || !Array.isArray(cards.tables)) return result;
   const tables = cards.tables as Record<string, unknown>[];
@@ -60,7 +60,7 @@ export function fitCards(result: Record<string, unknown>): Record<string, unknow
     call: call(nameOf(t)),
   }));
   const shaped = () => ({ ...result, cards: { ...cards, tables: kept }, left_out: leftOut });
-  const fits = () => toText(shaped()).length <= RESULT_CHAR_BUDGET;
+  const fits = () => sentSize(shaped()) <= RESULT_CHAR_BUDGET;
   for (const table of tables) {
     const name = nameOf(table);
     const entry = leftOut.shift()!;

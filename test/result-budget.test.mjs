@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RESULT_CHAR_BUDGET, fitResult, ok, toText } from "../dist/tools/context.js";
+import { RESULT_CHAR_BUDGET, fitResult, ok, sentSize, toText } from "../dist/tools/context.js";
 import { fitCards } from "../dist/tools/agent.js";
 import { pageRows } from "../dist/tools/sql.js";
 
@@ -25,6 +25,15 @@ const card = (table, columns, width) => ({
 
 test("the budget is under the 50,000 characters past which a client keeps a result in a file", () => {
   assert.ok(RESULT_CHAR_BUDGET < 50_000);
+  // A client that escapes the result into a JSON string inside a notice, as
+  // Hermes does, still counts it under 50,000.
+  const rows = Array.from({ length: 2_000 }, (_, i) => ({ id: `r${i}`, body: `line "${i}"\nnext` }));
+  const sent = ok({ rows }).content[0].text;
+  assert.ok(sent.length <= RESULT_CHAR_BUDGET);
+  assert.ok(
+    JSON.stringify({ result: sent }).length + 400 < 50_000,
+    String(JSON.stringify({ result: sent }).length),
+  );
 });
 
 test("cards that fit come as they are", () => {
@@ -37,7 +46,7 @@ test("cards past the budget keep the ranked tables that fit, and name the call f
     card(t, 20, 600),
   );
   const fitted = fitCards({ question: "q", cards: { dataset: "d", tables } });
-  assert.ok(toText(fitted).length <= RESULT_CHAR_BUDGET, String(toText(fitted).length));
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET, String(sentSize(fitted)));
   const kept = fitted.cards.tables.map((t) => t.table);
   // Kept in the service's order, most relevant first.
   assert.equal(kept[0], "messages");
@@ -61,7 +70,7 @@ test("cards past the budget keep the ranked tables that fit, and name the call f
 test("a table that does not fit whole keeps the columns that fit, and names the rest", () => {
   const big = card("messages", 60, 1_000);
   const fitted = fitCards({ question: "q", cards: { dataset: "d", tables: [big, card("traces", 5, 100)] } });
-  assert.ok(toText(fitted).length <= RESULT_CHAR_BUDGET);
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET);
   const part = fitted.cards.tables[0];
   assert.equal(part.table, "messages");
   assert.ok(part.schema.length > 0 && part.schema.length < 60);
@@ -84,7 +93,7 @@ test("a table whose joins leave no room for a column keeps its columns, and name
   }));
   assert.ok(toText(wide.joins).length > RESULT_CHAR_BUDGET, "the joins alone pass the budget");
   const fitted = fitCards({ question: "q", cards: { dataset: "d", tables: [wide] } });
-  assert.ok(toText(fitted).length <= RESULT_CHAR_BUDGET);
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET);
   const part = fitted.cards.tables[0];
   assert.equal(part.table, "events");
   assert.ok(!("joins" in part), "the joins are left out");
@@ -98,7 +107,7 @@ test("a table whose joins leave no room for a column keeps its columns, and name
 test("rows past the budget leave the last rows out, and say the OFFSET that returns them", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
   const paged = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET);
-  assert.ok(toText(paged).length <= RESULT_CHAR_BUDGET);
+  assert.ok(sentSize(paged) <= RESULT_CHAR_BUDGET);
   const shown = paged.rows.length;
   assert.ok(shown > 0 && shown < 300);
   assert.deepEqual(paged.rows, rows.slice(0, shown));
@@ -112,13 +121,13 @@ test("rows past the budget leave the last rows out, and say the OFFSET that retu
 test("statements sent together share the budget", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
   const half = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET / 2);
-  assert.ok(toText(half).length <= RESULT_CHAR_BUDGET / 2);
+  assert.ok(sentSize(half) <= RESULT_CHAR_BUDGET / 2);
 });
 
 test("any other tool's result past the budget keeps the first entries of its longest list, and says how to ask for the rest", () => {
   const hits = Array.from({ length: 100 }, (_, i) => ({ id: i, body: "b".repeat(2_000) }));
   const fitted = fitResult({ table: "docs", hits, took_ms: 1 });
-  assert.ok(toText(fitted).length <= RESULT_CHAR_BUDGET);
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET);
   assert.deepEqual(fitted.hits, hits.slice(0, fitted.hits.length));
   assert.match(fitted.more, new RegExp(`^${100 - fitted.hits.length} of 100 hits were left out`));
   // ok() sends what fitResult keeps.

@@ -121,10 +121,18 @@ export const toText = (value: unknown) =>
 
 /** The characters one tool result may take as sent. An MCP client keeps a
  * result past about 50,000 characters in a file and hands the model only its
- * path (Claude Code and Hermes both do, at 50,000), so a result is held under
- * that, at the budget SuperGrep's read pages within (READ_BUDGET_BYTES), and
- * what it leaves out is named with the call that fetches it. */
-export const RESULT_CHAR_BUDGET = 45_000;
+ * path (Claude Code and Hermes both do, at 50,000), and a client may count the
+ * result after wrapping it: Hermes escapes it into a JSON string inside a
+ * notice, which took a 42,539-character result to 46,135. So a result is held
+ * to 40,000 as escaped (sentSize), and what it leaves out is named with the
+ * call that fetches it. */
+export const RESULT_CHAR_BUDGET = 40_000;
+
+/** A result's size as a client that escapes it into a JSON string counts it
+ * (every quote and line break doubled), never less than its size as sent, so
+ * a result held to RESULT_CHAR_BUDGET by this measure stays under it however
+ * the client wraps it. */
+export const sentSize = (value: unknown) => JSON.stringify(toText(value)).length;
 
 // The lists of a result that hold its rows, in the names the tools use.
 const ROW_LISTS = ["rows", "hits", "matches", "results", "files", "columns", "tables"] as const;
@@ -136,7 +144,7 @@ const ROW_LISTS = ["rows", "hits", "matches", "results", "files", "columns", "ta
  * and how to ask for them. A result with no such list comes as it is. */
 export function fitResult(value: unknown): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  if (toText(value).length <= RESULT_CHAR_BUDGET) return value;
+  if (sentSize(value) <= RESULT_CHAR_BUDGET) return value;
   const body = value as Record<string, unknown>;
   const lists = ROW_LISTS.filter((key) => Array.isArray(body[key]) && (body[key] as unknown[]).length > 1);
   if (lists.length === 0) return value;
@@ -154,7 +162,7 @@ export function fitResult(value: unknown): unknown {
   let hi = all.length - 1;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (toText(shaped(mid)).length <= RESULT_CHAR_BUDGET) lo = mid;
+    if (sentSize(shaped(mid)) <= RESULT_CHAR_BUDGET) lo = mid;
     else hi = mid - 1;
   }
   return shaped(lo);

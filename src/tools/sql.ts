@@ -46,9 +46,9 @@ import {
   reachesAccount,
   RESULT_CHAR_BUDGET,
   timed,
-  toText,
   type AgentContext,
   type ToolContext,
+  sentSize,
 } from "./context.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
@@ -208,7 +208,7 @@ export const LINK_KEY_ALIAS = "__infino_link_key";
  * until it fits, and `more` says how many and the statement that returns
  * them. Every row stays one call away. */
 export function pageRows<B extends { rows: unknown[] }>(body: B, budget: number): B & { more?: string } {
-  if (toText(body).length <= budget) return body;
+  if (sentSize(body) <= budget) return body;
   const all = body.rows;
   const shaped = (shown: number) => ({
     ...body,
@@ -222,7 +222,7 @@ export function pageRows<B extends { rows: unknown[] }>(body: B, budget: number)
   let hi = all.length - 1;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (toText(shaped(mid)).length <= budget) lo = mid;
+    if (sentSize(shaped(mid)) <= budget) lo = mid;
     else hi = mid - 1;
   }
   return shaped(lo);
