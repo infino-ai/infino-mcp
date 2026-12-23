@@ -290,6 +290,10 @@ test("the card, the check and cite are tools, and infino_sql still checks a sear
   // How a row is cited is said once, in SuperGrep's words; the paragraph beside it adds the link and the check.
   assert.equal(on.instructions.split("Cite a row as a markdown link").length, 2);
   assert.match(on.instructions, /Pass `links: true` to a search or infino_sql/);
+  assert.match(
+    on.instructions,
+    /A row's link - a message's permalink, a page's URL - is in the column infino_describe_columns names as `link_column`/,
+  );
   assert.match(on.tools.get("infino_sql").description, /has its rows checked against `question`/);
   const checked = await on.call("infino_sql", { query, question });
   assert.ok(checked.ok, checked.text);

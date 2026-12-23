@@ -206,13 +206,18 @@ if (codeRoot) {
   console.error(`INFINO_MCP_CODE_DATABASE is ignored: ${reason}.`);
 }
 
+// On an account with the agent tools a table is read from its card
+// (infino_describe_columns), and infino_describe_table is not offered.
+const describeTool = agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table";
+
 /** What citing a row needs on an Infino Cloud database, beyond how a row is
  * cited, which the routing says in SuperGrep's words (tools/supergrep-text.ts,
  * `citeRows`): where a row's link comes from, and the check of a draft. */
 const CITE_ROWS_TEXT =
-  "Pass `links: true` to a search or infino_sql to have every row come back with its own link - a message's " +
-  "permalink, a page's URL (a find always does). Before giving the answer, check the draft with infino_cite: it " +
-  "names every link no row has and every sentence its linked row does not bear out.";
+  `A row's link - a message's permalink, a page's URL - is in the column ${describeTool} names as ` +
+  "`link_column`. Pass `links: true` to a search or infino_sql to have every row come back with it (a find always " +
+  "does). Before giving the answer, check the draft with infino_cite: it names every link no row has and every " +
+  "sentence its linked row does not bear out.";
 
 const server = new McpServer(
   { name: "infino", version },
@@ -262,9 +267,6 @@ const server = new McpServer(
   },
 );
 
-// On an account with the agent tools a table is read from its card
-// (infino_describe_columns), and infino_describe_table is not offered.
-const describeTool = agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table";
 registerCatalogTools(server, ctx, { describeTable: describeTool === "infino_describe_table" });
 
 // The search tools come second in the list; on an account with the agent
