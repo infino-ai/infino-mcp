@@ -348,8 +348,8 @@ export function registerAgentTools(
           "Use it for most questions, before your own infino_sql or search. " +
           `${PREFER_SEVERAL_ASKS} ${TARGETED_ASKS} ` +
           "A question that spans tables is one ask per part: follow up from the rows they return. " +
-          "A question over a large database splits the same way: one ask per " +
-          "table with `table` naming it. If an ask did not bring back what " +
+          "Leave `table` and `tables` out unless a result has already named the table: the ask reads the " +
+          "tables' cards and picks the tables itself. If an ask did not bring back what " +
           "you wanted, rephrase it - more specific, or broader - and ask again; a second ask is cheaper than " +
           "reading the rows yourself. Every row holding one exact string is infino_find's. Answer from the rows and " +
           "cite each row by its link.",
@@ -360,13 +360,20 @@ export function registerAgentTools(
             .describe(
               "One targeted question or task, in plain language: what you need back, not your whole task.",
             ),
-          table: z.string().min(1).optional().describe("The one table the question is about."),
+          table: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("The one table the question is about, only when a result has already named it."),
           tables: z
             .array(z.string().min(1))
             .min(1)
             .max(8)
             .optional()
-            .describe("The few tables the question is about, which the agent may join."),
+            .describe(
+              "The few tables the question is about, which the agent may join, only when a result has already " +
+                "named them.",
+            ),
           k: z.number().int().min(1).max(1000).optional().describe("Rows to return at most (default 10)."),
           context: z
             .string()
