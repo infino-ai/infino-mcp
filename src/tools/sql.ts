@@ -249,6 +249,15 @@ export function catalogRead(code: string): string | null {
   return CATALOG_VIEWS.test(names) ? "information_schema" : null;
 }
 
+/** The question a read with none is ordered for: the texts its statement
+ * embeds, the query it searches by meaning, or nothing where it embeds none. */
+function embedQuestion(embeds: Record<string, string> | undefined): string | undefined {
+  const texts = Object.values(embeds ?? {})
+    .map((t) => t.trim())
+    .filter((t) => t !== "");
+  return texts.length > 0 ? texts.join(" ") : undefined;
+}
+
 /** The statement that reads the link column `link` of the rows of `table`
  * whose `key` is one of `values`, each row's key under LINK_KEY_ALIAS as a
  * string. Every key travels as a string literal: an `_id` is too wide for a
@@ -549,7 +558,7 @@ export function registerSqlTool(
         );
       }
     }
-    const order = question?.trim() || undefined;
+    const order = question?.trim() || embedQuestion(asked.embeds);
     if (searched || order) {
       const t0 = performance.now();
       try {
@@ -671,7 +680,8 @@ export function registerSqlTool(
                     "the rows against it - the result's 'validation' then says whether they answer it and what " +
                     "is missing if not." +
                     (agentTools
-                      ? " On this account the service's grader also orders a read's rows for it."
+                      ? " On this account the service's grader also orders a read's rows for it; absent, a read " +
+                        "that embeds a text is ordered for that text."
                       : ""),
                 ),
             }
@@ -829,8 +839,10 @@ export function registerSqlTool(
               ? await checkedColumn(code, knownTables)
               : searchedTextColumn(code)
             : null;
-          // The grader orders a read for its question, in the call that runs it.
-          const asked = reads ? question?.trim() || undefined : undefined;
+          // The grader orders a read for its question, in the call that runs it:
+          // every query is a question, so a read without one is ordered for the
+          // texts its statement embeds.
+          const asked = reads ? question?.trim() || embedQuestion(texts) : undefined;
           if (agentApi && (searched || asked)) {
             const t0 = performance.now();
             try {

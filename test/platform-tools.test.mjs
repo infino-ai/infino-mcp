@@ -224,10 +224,12 @@ test("find reads the table's shape once, then matches every word in its text col
   assert.deepEqual(schema.body, { table_name: "docs" });
   assert.deepEqual(card.query, { table: "docs", tier: "lean" });
   assert.deepEqual(load.query, { table: "docs" });
+  // Every query is a question: the grader orders the matches for the query.
   assert.deepEqual(statement.body, {
     query:
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "title", "chunk" ' +
-      "FROM token_match('docs', 'content', 'indemnity  cap  fees ', 'and') ORDER BY _id LIMIT 1",
+      "FROM token_match('docs', 'content', 'indemnity  cap  fees ', 'and') ORDER BY _id LIMIT 1000",
+    rerank: { question: 'indemnity -cap "fees"', k: 1 },
   });
   assert.deepEqual(JSON.parse(found.text), {
     query: 'indemnity -cap "fees"',

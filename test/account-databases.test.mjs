@@ -377,10 +377,12 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
   const found = await call("infino_find", { table: "docs", query: "indemnity", limit: 5 });
   // The table's shape was read for the plain read's check above, and is kept.
   assert.deepEqual(found.routes, ["query_sql/catalog"]);
+  // Every query is a question: the grader orders the matches for the query.
   assert.deepEqual(found.sent.at(-1).body, {
     query:
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "chunk" ' +
-      "FROM token_match('docs', 'content', 'indemnity', 'and') ORDER BY _id LIMIT 5",
+      "FROM token_match('docs', 'content', 'indemnity', 'and') ORDER BY _id LIMIT 1000",
+    rerank: { question: "indemnity", k: 5 },
   });
   assert.deepEqual(Object.keys(found.body), ["query", "table", "column", "key", "matches", "total"]);
   const again = await call("infino_find", {
@@ -412,7 +414,7 @@ test("find, read, table_card and validate with a database read that database, by
   // The other database's `docs` is searched by its own text column.
   assert.match(
     found.sent.at(-1).body.query,
-    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) ORDER BY _id LIMIT 5$/,
+    /FROM token_match\('docs', 'body', 'indemnity', 'and'\) ORDER BY _id LIMIT 1000$/,
   );
   assert.equal(found.body.database, "archive");
   assert.equal(found.body.column, "body");
