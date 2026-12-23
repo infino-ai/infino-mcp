@@ -123,8 +123,17 @@ async function standIn(features) {
         return fields ? send(200, fields) : send(404, { error: `table ${body.table_name} not found` });
       }
       if (route === "table_card") {
-        // The shape's read (a card at a tier, as stored) finds none; a card
-        // laid out or looked up is served for `docs` alone.
+        // Several tables' cards, as the service's loop renders them for a
+        // question; a shape's read (a card at a tier, as stored) finds none.
+        if (query.tables !== undefined) {
+          const tables = query.tables.split(",");
+          return send(200, {
+            cards: JSON.stringify(Object.fromEntries(tables.map((table) => [table, { table }]))),
+            shown: tables,
+            listed: [],
+          });
+        }
+        // A card laid out or looked up is served for `docs` alone.
         if (query.table !== "docs" || (query.pattern === undefined && query.whole === undefined)) {
           return send(404, { error: `no lean card for table ${query.table}: it has not been optimized yet` });
         }
@@ -453,16 +462,40 @@ test("find, read, table_card and validate with a database read that database, by
   assert.deepEqual(verdict.body, { valid: true, served_by: "archive" });
 });
 
-test("describe_columns names its table even beside a question", async () => {
+test("describe_columns with a question and no table asks for the tables' cards", async () => {
   const { client, call, svc } = await serve(ON);
   const tool = (await client.listTools()).tools.find((t) => t.name === "infino_describe_columns");
-  assert.deepEqual(tool.inputSchema.required, ["table"]);
+  assert.deepEqual(tool.inputSchema.required ?? [], []);
   assert.doesNotMatch(tool.inputSchema.properties.table.description, /across the database/);
-  const asked = svc.seen.length;
-  const refused = await call("infino_describe_columns", { question: "who visited last week?" });
-  assert.ok(!refused.ok);
-  assert.match(refused.text, /Input validation error.* at table/);
-  assert.equal(svc.seen.length, asked, "a call the schema refused reached the service");
+  const cards = await call("infino_describe_columns", { question: "who visited last week?" });
+  assert.ok(cards.ok, cards.text);
+  assert.deepEqual(cards.routes, ["list_tables/catalog", "table_card/catalog"]);
+  const asked = cards.sent.find((r) => r.route === "table_card");
+  assert.deepEqual(asked.query, {
+    tables: "docs,events,visitors",
+    tier: "enriched",
+    question: "who visited last week?",
+  });
+  assert.deepEqual(cards.body, {
+    question: "who visited last week?",
+    cards: {
+      docs: { table: "docs" },
+      events: { table: "events" },
+      visitors: { table: "visitors" },
+    },
+  });
+  // Neither a table nor a question is still refused before anything is sent.
+  const before = svc.seen.length;
+  for (const args of [{}, { question: "   " }]) {
+    const refused = await call("infino_describe_columns", args);
+    assert.ok(!refused.ok);
+    assert.equal(
+      refused.text,
+      "describe_columns needs `question` (what you need the columns for) or `pattern`",
+    );
+    assert.deepEqual(refused.routes, []);
+  }
+  assert.equal(svc.seen.length, before, "a call the handler refused reached the service");
 });
 
 test("describe_columns and join_keys with a database ask that database", async () => {
