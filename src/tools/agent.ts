@@ -237,22 +237,25 @@ export function registerAgentTools(
     server.registerTool(
       "infino_ask",
       {
-        title: "Ask a question of the data: one retrieval, the rows back",
+        title: "Ask the database: one retrieval, the rows back",
         annotations: READ_ONLY,
         description:
-          "Ask a question about this database in plain language. A retrieval agent on Infino Cloud reads the " +
-          "tables' cards, chooses and runs the searches and SQL itself (joins included), checks the result " +
-          "against the question, and returns the rows it found (`facts`), the statement whose rows answer the " +
-          "question (`statement`), and how many rows that statement returned (`coverage`) - never a summary: " +
-          "read the rows, and reuse `statement` with infino_sql to go further. " +
-          // SuperGrep's ask text from here, word for word, its tool names mapped;
-          // the sentences about a code index (path:line, files, `under`) are left out.
+          // SuperGrep's ask text, word for word, its tool names mapped and its
+          // code wording (repository, path:line, files, `under`) said of a
+          // database's tables and rows.
+          "Ask the database a question or task in plain language: a read-only retrieval subagent " +
+          "on the platform chooses and runs the searches itself - keyword, hybrid, vector and SQL, as the " +
+          "question needs - over the database's tables and returns the rows it found (`facts`), " +
+          "plus aggregate rows (counts, rankings) and the SQL whose rows answer the question (`statement`) - " +
+          "never a summary. " +
           "Use it for most questions, before your own infino_sql or search. " +
           `${PREFER_SEVERAL_ASKS} ${TARGETED_ASKS} ` +
-          "If an ask did not bring back what you wanted, rephrase it - more specific, or broader - and ask " +
-          "again; a second ask is cheaper than reading files yourself. When the database holds several tables " +
-          "and the question is about one or a few, name them in `table` or `tables`. A loop that found no " +
-          "answer still returns, with `terminate` saying why.",
+          "A question that spans tables is one ask per part: follow up from the rows they return. " +
+          "A question over a large database splits the same way: one ask per " +
+          "table with `table` naming it. If an ask did not bring back what " +
+          "you wanted, rephrase it - more specific, or broader - and ask again; a second ask is cheaper than " +
+          "reading the rows yourself. Every row holding one exact string is infino_find's. Answer from the rows and " +
+          "cite each row by its link.",
         inputSchema: {
           question: z
             .string()
