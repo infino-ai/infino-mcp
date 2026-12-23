@@ -216,6 +216,8 @@ test("infino_sql leaves the placeholder of a table the service embedded for the 
   assert.deepEqual(first.sent, [
     { route: "vector_search", binding: false, body: CHECK("docs", "embedding") },
     { route: "list_tables", binding: true, body: {} },
+    // The table's shape, for the main text column its rows are checked against.
+    SHAPE("docs"),
     {
       route: "query_sql",
       binding: false,
@@ -458,8 +460,18 @@ const LOCAL_CALLS = [
 test("a table this server embedded is searched as it always was, on either kind of account", async () => {
   const on = await serve(ON);
   const off = await serve(OFF);
+  // What infino_sql reads to find what a read's rows are checked against: the
+  // tables, to know the one it reads, and that table's shape, for its main
+  // text column. `notes` has none, so the statement runs unchecked, as before.
+  const checkReads = (sent) =>
+    sent.filter(
+      (r) =>
+        !(r.route === "list_tables" && r.binding) &&
+        !(["schema", "table_card", "hydrate"].includes(r.route) && !r.binding),
+    );
   for (const { tool, args, route, carries } of LOCAL_CALLS) {
-    const plain = await off.call(tool, args);
+    const plain = { ...(await off.call(tool, args)) };
+    if (tool === "infino_sql") plain.sent = checkReads(plain.sent);
     // An account without the features never asks who embeds.
     assert.ok(
       plain.sent.every((r) => r.binding),
@@ -471,8 +483,10 @@ test("a table this server embedded is searched as it always was, on either kind 
 
     // With the features on, the service is asked once who embeds a query for
     // the column; it says not the service, and that is the one request more.
-    const first = await on.call(tool, args);
-    const second = await on.call(tool, args);
+    const first = { ...(await on.call(tool, args)) };
+    if (tool === "infino_sql") first.sent = checkReads(first.sent);
+    const second = { ...(await on.call(tool, args)) };
+    if (tool === "infino_sql") second.sent = checkReads(second.sent);
     const check = { route: "vector_search", binding: false, body: CHECK("notes", "vec") };
     // A hybrid search that names no column also asks the table's shape which
     // column is full-text indexed, on each call while it is not served.

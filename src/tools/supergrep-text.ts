@@ -13,6 +13,41 @@
 
 import { SNIPPET_CHARS } from "../platform/table-shape.js";
 
+/** SuperGrep's CARD_TIER default (config.ts DEFAULT_CARD_TIER): the enriched
+ * card, or the lean one where a table has no enriched card yet (fetchCard).
+ * The owner, 2026-10-01: "lean card for inner loop and enriched card for
+ * outer loop". */
+export const AGENT_CARD_TIER = "enriched";
+
+/** SuperGrep's DESCRIBE_COLUMNS_QUESTION_RULE. */
+export const DESCRIBE_COLUMNS_QUESTION_RULE =
+  " Pass the question you are answering as `question`: without `table` it returns the cards of the " +
+  "tables that question needs, best first, with the columns it needs listed whole; with `table`, that " +
+  "table's columns the question needs first. A `pattern` narrows the columns to names you already know.";
+
+/** SuperGrep's DESCRIBE_COLUMNS_DESCRIPTION. */
+export const DESCRIBE_COLUMNS_DESCRIPTION =
+  "List a table's column entries from its card, whole: type, index role, rows with a value, distinct " +
+  "count, range, most frequent values, and, where the card names a `kind_column`, `kinds`: which kinds " +
+  "of record hold a value in the column and how many of each. The infino_sql tool's text lists a wide table's " +
+  "columns only as far as its budget reaches and stands in for the rest with one `<head>_*` entry per " +
+  "name family, and lists no column's kinds; call this with the family's prefix (`property_*`) or a " +
+  "column's name before a statement names one of them, and before counting a column of a table with a " +
+  "`kind_column`. Returns how many columns matched and the first 40 by rows with a value, or `limit` " +
+  "of them." +
+  DESCRIBE_COLUMNS_QUESTION_RULE;
+
+/** SuperGrep's DESCRIBE_COLUMNS_QUESTION_PARAM. */
+export const DESCRIBE_COLUMNS_QUESTION_PARAM =
+  "What you need the columns for, in a sentence: the matching columns that question needs come first, " +
+  "best first, the rest after by rows with a value.";
+
+/** SuperGrep's describe_columns `pattern` parameter. */
+export const DESCRIBE_COLUMNS_PATTERN_PARAM =
+  "A column name, matched whole; `*` matches any run of characters, for a prefix (`property_report*`) or a word " +
+  "anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter. Every column when a question " +
+  "is given and this is absent.";
+
 export const KEEP_CONDITIONS_SENTENCE =
   "Keep every condition the question names in the statement: a question about some of the rows (the village " +
   "articles, one project's files) is answered over those rows alone, never over the whole table. ";
@@ -344,3 +379,18 @@ export function searchLeadText(find: string): string {
     `over ${vectorColumn}, so it works whether or not you know the words. ${searchUseText(find)}`
   );
 }
+
+/** What `sql` says about its verdict, word for word from SuperGrep
+ * (src/mcp/server.ts, VALIDATION_NOTE): every read's rows come back checked,
+ * and the question passed as 'question' is what they are checked against.
+ * SuperGrep's last sentence, that every row of a ranking grouped by path
+ * carries file_lines and term_lines, is left out: this server puts them on
+ * the rows only with `budget: true`, which infino_sql's text says. */
+export const VALIDATION_NOTE =
+  " Pass the question you are answering as 'question' and the result carries 'validation': " +
+  "whether these rows would be accepted as answering it - no rows, an aggregate of zeros, or rows " +
+  "naming nothing the question named are refused, with the reason. A refusal names the question's " +
+  "terms that occur nowhere in the index ('absent': no query will find them, so do not search for " +
+  "them again) and the ones that do (query for those), and carries a 'suggestion' statement when " +
+  "the one that ran should be rewritten. Query again on a refusal rather than answering from it. " +
+  "Valid means the result answers the question's terms, not that it is correct.";
