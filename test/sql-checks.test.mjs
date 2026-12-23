@@ -337,8 +337,22 @@ test("a text search on Cloud comes back with its verdict, whatever the account's
   }
 });
 
-test("a read with no text search is checked too, against its table's main text column", async () => {
+test("without the agent tools, a read with no text search of its own runs unchecked", async () => {
   const { client, svc } = await serve({ agent_apis: false });
+  // The stand-in answers no binding read, so only what was asked is checked.
+  await client.callTool({
+    name: "infino_sql",
+    arguments: { query: "SELECT id FROM events WHERE id > 1", question: "who frobnicates?" },
+  });
+  const checked = svc.seen.filter((r) => r.url === "/v1/query_sql/catalog").map((r) => JSON.parse(r.body));
+  assert.ok(
+    checked.every((b) => b.validate === undefined),
+    JSON.stringify(checked),
+  );
+});
+
+test("with the agent tools, a read with no text search is checked too, against its table's main text column", async () => {
+  const { client, svc } = await serve({ agent_apis: true });
   const result = await client.callTool({
     name: "infino_sql",
     arguments: { query: "SELECT id FROM events WHERE id > 1", question: "who frobnicates?" },

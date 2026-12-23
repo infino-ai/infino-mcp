@@ -493,7 +493,7 @@ test("describe_columns with a question and no table asks for the tables' cards",
     assert.ok(!refused.ok);
     assert.equal(
       refused.text,
-      "describe_columns needs `question` (what you need the columns for) or `pattern`",
+      "describe_columns needs `table`, or `question` (what you need the columns for)",
     );
     assert.deepEqual(refused.routes, []);
   }

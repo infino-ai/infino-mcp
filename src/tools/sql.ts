@@ -513,7 +513,9 @@ export function registerSqlTool(
     // names. A named table that cannot be described, or has no full-text
     // column, leaves it to the statement.
     let searched =
-      about === undefined ? await checkedColumn(asked.code, names, other) : searchedTextColumn(asked.code);
+      about === undefined && agentTools
+        ? await checkedColumn(asked.code, names, other)
+        : searchedTextColumn(asked.code);
     if (about !== undefined) {
       try {
         const column = (await data!.shape(other, about)).primaryText;
@@ -769,7 +771,13 @@ export function registerSqlTool(
             const verdict = await joinGate(code, knownTables(), keysAmong);
             if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
           }
-          const searched = agentApi ? await checkedColumn(code, knownTables) : null;
+          // Every read over a table is checked on an account with the agent
+          // tools; elsewhere only a statement's own text search is.
+          const searched = agentApi
+            ? agentTools
+              ? await checkedColumn(code, knownTables)
+              : searchedTextColumn(code)
+            : null;
           // The grader orders a read for its question, in the call that runs it.
           const asked = reads ? question?.trim() || undefined : undefined;
           if (agentApi && (searched || asked)) {
