@@ -646,12 +646,11 @@ test("a search with a question asks the graph only when expand says so", async (
       "took_ms",
     ]);
   }
-  // expand belongs to the service-run search: alone it is refused, and
-  // nothing is asked of the service.
+  // Every query is a question: without one the search the service runs is
+  // ordered for the query, and expand asks the graph as with a question.
   const alone = await call("infino_hybrid_search", { table: "docs", query: "indemnity cap", expand: true });
-  assert.ok(!alone.ok);
-  assert.match(alone.text, /'expand' goes with 'question'/);
-  assert.deepEqual(alone.sent, []);
+  assert.ok(alone.ok, alone.text);
+  assert.equal(to(alone.sent, "graph_expand").length, 1);
 });
 
 test("a table whose vectors the service does not fill is ranked by keywords, and says so", async () => {
@@ -695,20 +694,15 @@ test("the service's refusal of a search reaches the caller in its words", async 
   assert.match(result.text, /^hybrid_search failed: .*column content has no full-text index/);
 });
 
-test("without a question, a search takes the path it takes on an account without the agent tools", async () => {
+test("without a question, a search the service runs is ordered for the query itself", async () => {
   const args = { table: "docs", query: "indemnity cap", k: 3, columns: ["id"] };
-  const taken = [];
-  for (const features of [ON, OFF]) {
-    const { call } = await serve(features);
-    // A blank question is no question.
-    const asked = features === ON ? { ...args, question: "  " } : args;
-    const result = await call("infino_hybrid_search", asked);
-    taken.push({ ok: result.ok, text: result.text, sent: result.sent });
-  }
-  // The binding opens the table (the stand-in cannot answer it), and nothing
-  // is asked of the routes the service-run search uses.
-  assert.ok(taken[0].sent.length > 0);
-  assert.ok(taken[0].sent.every((r) => r.binding));
-  assert.match(taken[0].text, /^hybrid_search failed: /);
-  assert.deepEqual(taken[0], taken[1]);
+  // Every query is a question; a blank question is no question.
+  const { call } = await serve(ON);
+  const result = await call("infino_hybrid_search", { ...args, question: "  " });
+  assert.ok(result.ok, result.text);
+  assert.deepEqual(to(result.sent, "hybrid_search")[0].body.rerank, { question: "indemnity cap", k: 3 });
+  // Without the features, the binding opens the table, as before.
+  const off = await (await serve(OFF)).call("infino_hybrid_search", args);
+  assert.ok(off.sent.length > 0);
+  assert.ok(off.sent.every((r) => r.binding));
 });

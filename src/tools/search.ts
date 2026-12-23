@@ -516,7 +516,7 @@ export function registerSearchTools(
             "says which). " +
             "With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
             "the service's graph links to the hits, for one more request to the service, which may be metered. " +
-            "Without `question` nothing changes."
+            "Without `question`, on a table whose vector column the service fills, the grader orders the hits for the query itself."
           : "") +
         (agent && account
           ? " With `question` and `database`, the service searches that database of the account instead of " +
@@ -557,7 +557,8 @@ export function registerSearchTools(
                   "The question you are answering, in the words it was asked. With it, Infino Cloud runs the " +
                     "search and its grader orders the hits for that question before they come back. The " +
                     "keyword half then matches any query token, so it does not go with mode 'and'. Absent, the " +
-                    "search runs as it always has.",
+                    "grader orders the hits for the query itself on a table whose vector column the service fills, except " +
+                    "under mode 'and'.",
                 ),
             }
           : {}),
@@ -587,10 +588,29 @@ export function registerSearchTools(
     batched("hybrid_search", async (args) => {
       const { table, query, k, column, vectorColumn, mode, columns, links, question, expand, database } =
         args;
-      const asked = agent ? question?.trim() : undefined;
+      const given = question?.trim();
+      let asked = agent ? given : undefined;
       // Another database is searched by the service alone: the search without
       // a question runs in the binding, which reaches the connected database.
       const other = agent ? otherDatabase(data, database) : undefined;
+      // Every query is a question: without one the grader orders the hits for
+      // the query itself, wherever the service runs the whole search - a table
+      // whose vector column the service fills. A query with mode 'and' keeps
+      // its every-term match, and a table this server embedded, or one with no
+      // vector column, is searched here as before.
+      if (agent && !given && mode !== "and") {
+        try {
+          const shape =
+            other === undefined
+              ? await shapeOf(table)
+              : await data!.shape(other, table, { checkVector: true });
+          if (shape.vectorColumn && (vectorColumn === undefined || vectorColumn === shape.vectorColumn)) {
+            asked = query.trim() || undefined;
+          }
+        } catch {
+          // The search below reads the table itself, and says why it cannot.
+        }
+      }
       if (other !== undefined && !asked) {
         return fail(
           "hybrid_search: 'database' goes with 'question', since only the search the service runs reaches " +
@@ -606,7 +626,7 @@ export function registerSearchTools(
         return fail("hybrid_search: 'expand' goes with 'question'; pass the question, or drop 'expand'.");
       }
       if (agent && asked) {
-        if (mode === "and") {
+        if (mode === "and" && given) {
           return fail(
             "hybrid_search: with 'question' the keyword half matches any query token; " +
               "drop mode 'and', or drop 'question' to search as before.",
