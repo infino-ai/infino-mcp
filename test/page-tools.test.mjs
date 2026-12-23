@@ -158,10 +158,11 @@ test("page is not offered where no table has pages, or where the tables cannot b
   const offered = await none.names();
   assert.ok(!offered.includes("infino_page"), "page offered with no paged table");
   assert.ok(offered.includes("infino_web_fetch"), "web_fetch goes with its own variable alone");
-  // Startup asked for each table's card once, through the route the shape is read by.
+  // Startup asked for each table's card once, through the route the shape is read by,
+  // then for the tables' cards as the service renders them, for infino_sql's text.
   assert.deepEqual(
     none.svc.seen.map((r) => r.route),
-    ["account/features", "list_tables", "table_card"],
+    ["account/features", "list_tables", "table_card", "list_tables", "table_card"],
   );
 
   const unlisted = await serve({ agent_apis: true }, {}, null);
