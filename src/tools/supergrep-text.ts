@@ -11,7 +11,6 @@
 // infino_join_keys here (find is infino_token_match where infino_find is
 // not offered).
 
-import type { TableCards } from "../platform/client.js";
 import { SNIPPET_CHARS } from "../platform/table-shape.js";
 
 /** SuperGrep's CARD_TIER default (config.ts DEFAULT_CARD_TIER): the enriched
@@ -403,61 +402,6 @@ export function searchLeadText(find: string): string {
   return (
     `Ranked search over the rows of ${table}, fusing exact keyword matching over ${text} with semantic similarity ` +
     `over ${vectorColumn}, so it works whether or not you know the words. ${searchUseText(find)}`
-  );
-}
-
-/** SuperGrep's DESCRIBE_COLUMNS_LINE, its tool names mapped: the
- * infino_describe_columns line, one wording over every shape whose
- * infino_sql text folds a laid-out card in. */
-export const DESCRIBE_COLUMNS_LINE =
-  "- infino_describe_columns - the entries of a wide table's columns the infino_sql text maps rather than lists, whole, " +
-  "and on a table whose card names a `kind_column` which kinds of record hold a value in each column: by a " +
-  "family's prefix (`property_*`), a column's name, or `*`; call it before a statement names a mapped " +
-  "column, and before counting a column of a table with a `kind_column`.\n";
-
-/** SuperGrep's CARD_PREAMBLE, its tool name mapped: what introduces the
- * cards the service rendered (`TableCards`), each table's own measured shape. */
-export const CARD_PREAMBLE =
-  ` Each table's own measured shape, computed from it - use it to choose columns and write the ` +
-  `statement without discovering the shape first. A wide table's card lists its columns whole only as far ` +
-  "as its budget reaches: a `<head>_*` entry stands for a family of columns named by that prefix, " +
-  "`(other columns)` for the rest, and `(empty columns)` for the columns with no value in any row; " +
-  "infino_describe_columns lists what an entry stands for, whole:\n";
-
-/** SuperGrep's NARROW_CARD_PREAMBLE: what introduces the one card of a table
- * none of whose columns the card maps. */
-export const NARROW_CARD_PREAMBLE =
-  ` The table's own measured shape, computed from it - use it to choose columns and write the ` +
-  `statement without discovering the shape first:\n`;
-
-/** SuperGrep's OVERVIEW_PREAMBLE, its tool name mapped: what introduces the
- * overview, every table in a line and no card, when the cards do not fit
- * as they are. */
-export const OVERVIEW_PREAMBLE =
-  " The database's tables, one line each - no card is shown until a question needs one: call " +
-  "infino_describe_columns with your question for the cards of the tables it needs, then with a table for its " +
-  "columns:\n";
-
-/** SuperGrep's promptCardsMap: whether the service's rendering leaves
- * anything to infino_describe_columns - a table it lists without its card,
- * or a map entry standing in for columns it does not list whole. */
-export function promptCardsMap(rendered: TableCards): boolean {
-  return (
-    rendered.listed.length > 0 || /"name": "(?:[^"]*_\*|\((?:other|empty) columns\))"/.test(rendered.cards)
-  );
-}
-
-/** SuperGrep's fold of the service's rendering into the sql text: the
- * overview with its preamble when no card is shown, otherwise the cards
- * with the narrow preamble for one card that maps nothing, or the card
- * preamble, and the vocabulary after them. */
-export function foldCards(rendered: TableCards): string {
-  if (rendered.shown.length === 0) return OVERVIEW_PREAMBLE + rendered.cards;
-  const narrow = rendered.shown.length === 1 && !promptCardsMap(rendered);
-  return (
-    (narrow ? NARROW_CARD_PREAMBLE : CARD_PREAMBLE) +
-    rendered.cards +
-    (rendered.vocabulary ? `\n\n${rendered.vocabulary}` : "")
   );
 }
 

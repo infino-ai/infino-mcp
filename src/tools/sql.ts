@@ -21,7 +21,7 @@ import {
   withoutGraphCalls,
   type Join,
 } from "../join-gate.js";
-import type { RowRecord, TableCards } from "../platform/client.js";
+import type { RowRecord } from "../platform/client.js";
 import { NO_CONNECTED } from "../platform/graph-expand.js";
 import {
   SQL_RESULT_CHAR_BUDGET,
@@ -32,7 +32,7 @@ import {
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
 import { ENGINE_ID_COLUMN, sqlIdentifier, sqlLiteral } from "../platform/table-shape.js";
-import { foldCards, sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
+import { sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
 import {
   agentErrFor,
   annotations,
@@ -253,7 +253,6 @@ export function registerSqlTool(
   server: McpServer,
   { db, hosted, data, readOnly, scope }: ToolContext,
   agent: AgentContext | null,
-  cards: TableCards | null = null,
 ): void {
   // `database` is offered, and said, only where the scope is the account.
   const account = reachesAccount({ data, scope });
@@ -622,10 +621,7 @@ export function registerSqlTool(
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
             "by the service, with the model that filled the table, not by this server."
-          : "") +
-        // The cards as the service's loop renders them, folded in last as
-        // SuperGrep's sql text folds them (supergrep-text.ts, foldCards).
-        (cards ? foldCards(cards) : ""),
+          : ""),
       inputSchema: {
         ...queryArgs(
           "A single SQL statement. May use search TVFs and {{name}} vector placeholders.",

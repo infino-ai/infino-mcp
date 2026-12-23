@@ -53,7 +53,7 @@ import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
 import { readConfig } from "./config.js";
 import { BlockingPlatform } from "./opensearch/blocking.js";
 import { OPENSEARCH_DATABASE, openSearchCatalog } from "./opensearch/connection.js";
-import { OPENSEARCH_PREFIX, type TableCards } from "./platform/client.js";
+import { OPENSEARCH_PREFIX } from "./platform/client.js";
 import { embedderInfo, warmEmbedder } from "./embedding.js";
 import { errText as translate } from "./guards.js";
 import { DataPlane } from "./platform/data.js";
@@ -70,12 +70,7 @@ import { anyTablePaged, registerPageTools } from "./tools/pages.js";
 import { registerPlatformTools } from "./tools/platform.js";
 import { registerSearchTools } from "./tools/search.js";
 import { registerSqlTool } from "./tools/sql.js";
-import {
-  AGENT_CARD_TIER,
-  DESCRIBE_COLUMNS_LINE,
-  apiToolsLines,
-  routingText,
-} from "./tools/supergrep-text.js";
+import { apiToolsLines, routingText } from "./tools/supergrep-text.js";
 import { DATA_WINDOWS_TEXT } from "./data-windows.js";
 
 /** The budgets of one request by the tools that read rows over the service's
@@ -188,30 +183,6 @@ if (endpoint && apiKey && agentTools) {
 // a budget, before the tools are registered.
 if (ctx.data) ctx.paged = await anyTablePaged(ctx.data, agentErrFor(isHosted));
 
-// The cards of the connected database's tables as the service's loop renders
-// them for its prompt - one call for all of them - folded into infino_sql's
-// text as SuperGrep folds them (supergrep-text.ts, foldCards). Without a
-// question at start-up there is nothing to rank for: cards that do not fit as
-// they are come back ranked, and the text then names every table in a line
-// instead (overview), and infino_describe_columns with the model's question
-// returns the cards it needs.
-let renderedCards: TableCards | null = null;
-if (ctx.data) {
-  try {
-    const tables = await ctx.data.tableNames();
-    if (tables.length > 0) {
-      const client = ctx.data.client();
-      renderedCards = await client.tableCards(tables, AGENT_CARD_TIER);
-      if (renderedCards.ranked)
-        renderedCards = await client.tableCards(tables, AGENT_CARD_TIER, undefined, true);
-    }
-  } catch (err) {
-    console.error(
-      `The service did not render the cards (${agentErrFor(isHosted)(err)}); infino_sql's text carries none.`,
-    );
-  }
-}
-
 // The repository whose code the code tools answer over, when the host named one.
 const codeRoot = codeRootFromEnv();
 const codeDatabase = codeDatabaseFromEnv();
@@ -259,12 +230,13 @@ const server = new McpServer(
       // SuperGrep's routing, word for word (tools/supergrep-text.ts); the
       // lines for the tools SuperGrep does not have are infino-mcp's own.
       routingText({ rows: Boolean(ctx.data), ask: Boolean(agentApi && agentTools && askTool) }, [
-        // SuperGrep's DESCRIBE_COLUMNS_LINE on an account with the agent tools,
-        // where a table is read from its card; the overview that sends the
-        // model to infino_describe_columns with its question is in infino_sql's
-        // text, as in SuperGrep's.
+        // SuperGrep's OVERVIEW_PREAMBLE, its tool's name mapped: on an account with
+        // infino_describe_columns the cards are how a table is read, and
+        // infino_describe_table's names and types say nothing a card does not.
         agentApi && agentTools
-          ? DESCRIBE_COLUMNS_LINE
+          ? "- infino_describe_columns — no card is shown until a question needs one: call " +
+            "infino_describe_columns with your question for the cards of the tables it needs, then with a table " +
+            "for its columns.\n"
           : "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n",
         "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n",
         "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
@@ -300,7 +272,7 @@ registerCatalogTools(server, ctx, { describeTable: describeTool === "infino_desc
 // The search tools come second in the list; on an account with the agent
 // tools on, the hybrid search can also be run by the service.
 registerSearchTools(server, ctx, agentApi && agentTools ? agentApi : null);
-registerSqlTool(server, ctx, agentApi ? { api: agentApi, tools: agentTools } : null, renderedCards);
+registerSqlTool(server, ctx, agentApi ? { api: agentApi, tools: agentTools } : null);
 if (!readOnly) registerDocumentTools(server, ctx);
 
 // --- agent tools (Infino Cloud accounts with the agent routes on) ----------

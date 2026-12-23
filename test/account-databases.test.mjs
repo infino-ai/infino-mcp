@@ -196,33 +196,6 @@ async function serve(features, env = {}) {
   return { client, svc, call };
 }
 
-// --- the cards in infino_sql's text --------------------------------------------------
-
-test("start-up folds the tables' cards, as the service renders them, into infino_sql's text", async () => {
-  const { client, svc } = await serve(ON);
-  const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");
-  const asked = svc.seen.find((r) => r.route === "table_card" && r.query.tables !== undefined);
-  // One call for every table, at SuperGrep's card tier, with no question to rank for.
-  assert.deepEqual(asked.query, { tables: "docs,events,visitors", tier: "enriched" });
-  // Three cards shown and nothing mapped: SuperGrep's CARD_PREAMBLE, then the cards as rendered.
-  assert.ok(
-    sql.description.endsWith(
-      " Each table's own measured shape, computed from it - use it to choose columns and write the statement " +
-        "without discovering the shape first. A wide table's card lists its columns whole only as far as its " +
-        "budget reaches: a `<head>_*` entry stands for a family of columns named by that prefix, `(other columns)` " +
-        "for the rest, and `(empty columns)` for the columns with no value in any row; infino_describe_columns " +
-        'lists what an entry stands for, whole:\n{"docs":{"table":"docs"},"events":{"table":"events"},' +
-        '"visitors":{"table":"visitors"}}',
-    ),
-    sql.description.slice(-400),
-  );
-  // The routing names infino_describe_columns in SuperGrep's DESCRIBE_COLUMNS_LINE.
-  assert.match(
-    client.getInstructions(),
-    /- infino_describe_columns - the entries of a wide table's columns the infino_sql text maps/,
-  );
-});
-
 // --- infino_list_databases ----------------------------------------------------------
 
 test("the listing tool is offered, read-only, on an account with the features on, and nowhere else", async () => {
@@ -250,9 +223,12 @@ test("with no argument, it lists the account's databases with their tables and n
   const { call } = await serve(ON);
   const listed = await call("infino_list_databases", {});
   assert.ok(listed.ok, listed.text);
-  // The connected database's tables were listed at start-up, for the cards
-  // folded into infino_sql's text, and that listing is still fresh.
-  assert.deepEqual([...listed.routes].sort(), ["databases", "list_tables/archive", "list_tables/cold"]);
+  assert.deepEqual([...listed.routes].sort(), [
+    "databases",
+    "list_tables/archive",
+    "list_tables/catalog",
+    "list_tables/cold",
+  ]);
   assert.ok(listed.sent.every((r) => !r.binding));
   assert.equal(listed.body.connected, "catalog");
   assert.match(listed.body.service, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -497,8 +473,7 @@ test("describe_columns with a question and no table asks for the tables' cards",
   assert.doesNotMatch(tool.inputSchema.properties.table.description, /across the database/);
   const cards = await call("infino_describe_columns", { question: "who visited last week?" });
   assert.ok(cards.ok, cards.text);
-  // The tables were listed at start-up and that listing is still fresh.
-  assert.deepEqual(cards.routes, ["table_card/catalog"]);
+  assert.deepEqual(cards.routes, ["list_tables/catalog", "table_card/catalog"]);
   const asked = cards.sent.find((r) => r.route === "table_card");
   assert.deepEqual(asked.query, {
     tables: "docs,events,visitors",
