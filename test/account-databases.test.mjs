@@ -657,7 +657,11 @@ test("a catalog read over another database is sent to the tools that read that d
   for (const extra of [{}, { database: "catalog" }]) {
     const here = await call("infino_sql", { query, ...extra });
     assert.ok(!here.ok);
-    assert.match(here.text, /infino_list_tables, and a table's columns with infino_describe_table/);
+    assert.match(
+      here.text,
+      /infino_list_tables, and a table's columns, or the columns a question needs, with infino_describe_columns/,
+    );
+    assert.doesNotMatch(here.text, /infino_describe_table\b/);
     assert.deepEqual(here.routes, []);
   }
 });

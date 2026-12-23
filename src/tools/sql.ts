@@ -606,7 +606,8 @@ export function registerSqlTool(
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
         " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
-        "infino_describe_table list the tables and their columns." +
+        (agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table") +
+        " list the tables and their columns." +
         (agentApi
           ? VALIDATION_NOTE +
             " A GROUP BY " +
@@ -765,18 +766,22 @@ export function registerSqlTool(
         if (catalog !== null) {
           // infino_list_tables and infino_describe_table read the connected
           // database only, so a statement over another one is sent to the
-          // tools that take `database`.
+          // tools that take `database`. With the agent tools there is no
+          // infino_describe_table: infino_describe_columns reads the columns.
           const elsewhere = account ? otherDatabase(data, database) : undefined;
+          const agentic = agentApi !== null && agentTools;
           return fail(
             `sql refused: this statement reads ${catalog}. ` +
               (elsewhere === undefined
-                ? "List the tables with infino_list_tables, and a table's columns with infino_describe_table"
+                ? agentic
+                  ? "List the tables with infino_list_tables, and a table's columns, or the columns a question " +
+                    "needs, with infino_describe_columns"
+                  : "List the tables with infino_list_tables, and a table's columns with infino_describe_table"
                 : `List the tables of ${elsewhere} with infino_list_databases and \`database\`, and a table's ` +
-                  "columns there with `database` and `table`") +
-              (agentApi && agentTools
-                ? " or, for the columns a question needs, infino_describe_columns" +
-                  (elsewhere === undefined ? "" : " with `database`")
-                : "") +
+                  "columns there with `database` and `table`" +
+                  (agentic
+                    ? " or, for the columns a question needs, infino_describe_columns with `database`"
+                    : "")) +
               ". Nothing was sent or run.",
           );
         }
