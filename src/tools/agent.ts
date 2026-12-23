@@ -19,6 +19,7 @@ import {
   reachesAccount,
   type ToolContext,
 } from "./context.js";
+import { rowCitation } from "./row-citation.js";
 
 export function registerAgentTools(
   server: McpServer,
@@ -43,14 +44,22 @@ export function registerAgentTools(
       description:
         "List a table's column entries from its card, as Infino Cloud last computed them from the table itself: " +
         "type, index role, rows with a value, distinct count, range and most frequent values. A wide table has " +
-        "more columns than infino_describe_table usefully shows; call this with a column's name, or a family " +
+        "many columns; call this with a column's name, or a family " +
         "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
         "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
         "its schema, names and types only, with `card: false`. With `question`, the matching columns that " +
-        "question needs come first, and `pattern` may be left out to rank every column." +
+        "question needs come first, and `pattern` may be left out to rank every column. With `question` and no " +
+        "table, the cards of the tables the question needs, best first: call it that way first, before searching." +
         databaseNote,
       inputSchema: {
-        table: z.string().min(1).describe("The table to describe."),
+        table: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "The table to describe. With a `question` and no table, the question is asked across the database " +
+              "instead: the result is `cards`, the cards of the tables the question needs.",
+          ),
         pattern: z
           .string()
           .min(1)
@@ -77,13 +86,56 @@ export function registerAgentTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table, pattern: named, limit, question, database }) => {
+    async ({ table: namedTable, pattern: named, limit, question, database }) => {
       const asked = question?.trim() || undefined;
       if (named === undefined && !asked) {
         return fail("describe_columns needs `pattern`, or `question` (what you need the columns for)");
       }
       const other = otherDatabase(data, database);
       const there = other === undefined ? {} : { database: other };
+      // A question and no table: the cards of the tables the question needs,
+      // ranked and laid out by the service, as SuperGrep's describe_columns
+      // answers it. A database of one table is described as that table.
+      let table = namedTable;
+      if (table === undefined) {
+        if (!asked)
+          return fail("describe_columns needs `table`, or `question` (what you need the columns for)");
+        if (!data) return fail("describe_columns needs `table` on this connection");
+        try {
+          const names = await data.tableNames(other);
+          if (names.length !== 1) {
+            const rendered = await data.quick(other).tableCards(names, undefined, asked);
+            let cards: unknown = rendered.cards;
+            try {
+              cards = JSON.parse(rendered.cards);
+            } catch {
+              // Not JSON: handed over as it came.
+            }
+            return ok({
+              ...there,
+              question: asked,
+              cards,
+              ...(rendered.note ? { note: rendered.note } : {}),
+            });
+          }
+          table = names[0]!;
+        } catch (err) {
+          return fail(`describe_columns failed: ${agentErr(err)}`);
+        }
+      }
+      // Which column holds each row's own link and how an answer cites a
+      // row by it: what a reader opens to check the answer.
+      const citeOf = (name: string) =>
+        data
+          ? data.shape(other, name).then(
+              (shape) => ({
+                key_column: shape.keyColumn,
+                link_column: shape.linkColumn,
+                cite: rowCitation(shape),
+              }),
+              (err: unknown) => ({ cite: `the table's link column could not be read: ${agentErr(err)}` }),
+            )
+          : Promise.resolve({});
       const pattern = named ?? "*";
       const lookup = { pattern, limit, ...(asked ? { question: asked } : {}) };
       try {
@@ -96,11 +148,20 @@ export function registerAgentTools(
         const matched = typeof record.matched === "number" ? record.matched : columns.length;
         // What the service says of the order it gave the columns for the question.
         const note = asked && typeof record.note === "string" ? { note: record.note } : {};
-        return ok({ table, ...there, pattern, matched, listed: columns.length, columns, ...note });
+        return ok({
+          table,
+          ...there,
+          pattern,
+          matched,
+          listed: columns.length,
+          columns,
+          ...note,
+          ...(await citeOf(table)),
+        });
       } catch (err) {
         if (!noCard(err)) return fail(`describe_columns failed: ${agentErr(err)}`);
       }
-      // No card for the table yet: answer from its schema, as infino_describe_table does.
+      // No card for the table yet: answer from its schema.
       try {
         const matches = columnMatcher(pattern);
         // The binding reaches the connected database alone, so another
@@ -121,6 +182,7 @@ export function registerAgentTools(
           listed: columns.length,
           columns,
           card: false,
+          ...(await citeOf(table)),
         });
       } catch (err) {
         return fail(`describe_columns failed: ${other === undefined ? errText(err) : agentErr(err)}`);
@@ -139,7 +201,7 @@ export function registerAgentTools(
         "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
         "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
         "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
-        "write the join from infino_describe_table, and infino_sql runs it as written. A call may ask a " +
+        "write the join from infino_describe_columns, and infino_sql runs it as written. A call may ask a " +
         "language model, and so spend model tokens on the account." +
         databaseNote,
       inputSchema: {
@@ -161,7 +223,7 @@ export function registerAgentTools(
           joins: [],
           card: false,
           note:
-            `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_table; ` +
+            `No keys yet: ${agentErr(err)}. Write the join on columns from infino_describe_columns; ` +
             "infino_sql runs it as written.",
         });
       }

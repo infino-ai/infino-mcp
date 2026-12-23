@@ -210,10 +210,9 @@ if (codeRoot) {
  * cited, which the routing says in SuperGrep's words (tools/supergrep-text.ts,
  * `citeRows`): where a row's link comes from, and the check of a draft. */
 const CITE_ROWS_TEXT =
-  "A row's link - a message's permalink, a page's URL - is in the column infino_describe_table names as " +
-  "`link_column`. Pass `links: true` to a search or infino_sql to have every row come back with it (a find always " +
-  "does). Before giving the answer, check the draft with infino_cite: it names every link no row has and every " +
-  "sentence its linked row does not bear out.";
+  "Pass `links: true` to a search or infino_sql to have every row come back with its own link - a message's " +
+  "permalink, a page's URL (a find always does). Before giving the answer, check the draft with infino_cite: it " +
+  "names every link no row has and every sentence its linked row does not bear out.";
 
 const server = new McpServer(
   { name: "infino", version },
@@ -226,7 +225,14 @@ const server = new McpServer(
       // SuperGrep's routing, word for word (tools/supergrep-text.ts); the
       // lines for the tools SuperGrep does not have are infino-mcp's own.
       routingText({ rows: Boolean(ctx.data) }, [
-        "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n",
+        // SuperGrep's OVERVIEW_PREAMBLE, its tool's name mapped: on an account with
+        // infino_describe_columns the cards are how a table is read, and
+        // infino_describe_table's names and types say nothing a card does not.
+        agentApi && agentTools
+          ? "- infino_list_tables / infino_describe_columns — no card is shown until a question needs one: call " +
+            "infino_describe_columns with your question for the cards of the tables it needs, then with a table " +
+            "for its columns. Call it first, before searching.\n"
+          : "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n",
         "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n",
         "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
           "'filter' restricts the ranking to rows matching a keyword predicate first.\n",
@@ -256,7 +262,10 @@ const server = new McpServer(
   },
 );
 
-registerCatalogTools(server, ctx);
+// On an account with the agent tools a table is read from its card
+// (infino_describe_columns), and infino_describe_table is not offered.
+const describeTool = agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table";
+registerCatalogTools(server, ctx, { describeTable: describeTool === "infino_describe_table" });
 
 // The search tools come second in the list; on an account with the agent
 // tools on, the hybrid search can also be run by the service.
@@ -284,7 +293,7 @@ if (ctx.data) {
 }
 // infino_find and infino_read, and beside them, when asked for,
 // infino_table_card and infino_validate.
-registerPlatformTools(server, ctx);
+registerPlatformTools(server, ctx, describeTool);
 
 // The code tools, over the index of a repository on this machine, when the
 // host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of
