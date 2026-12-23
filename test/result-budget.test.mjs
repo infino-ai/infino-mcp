@@ -71,6 +71,30 @@ test("a table that does not fit whole keeps the columns that fit, and names the 
   assert.ok(fitted.left_out.some((e) => e.table === "traces"));
 });
 
+test("a table whose joins leave no room for a column keeps its columns, and names infino_join_keys for the joins", () => {
+  const wide = card("events", 40, 1_000);
+  wide.joins = Array.from({ length: 300 }, (_, i) => ({
+    from_table: "events",
+    from_column: `c${i}`,
+    to_table: i % 2 ? "accounts" : "visitors",
+    to_column: "id",
+    inclusion: 1,
+    coverage: 0.5,
+    verified: true,
+  }));
+  assert.ok(toText(wide.joins).length > RESULT_CHAR_BUDGET, "the joins alone pass the budget");
+  const fitted = fitCards({ question: "q", cards: { dataset: "d", tables: [wide] } });
+  assert.ok(toText(fitted).length <= RESULT_CHAR_BUDGET);
+  const part = fitted.cards.tables[0];
+  assert.equal(part.table, "events");
+  assert.ok(!("joins" in part), "the joins are left out");
+  assert.ok(part.schema.length > 0, "the columns that fit are kept");
+  const entry = fitted.left_out.find((e) => e.table === "events");
+  assert.deepEqual(entry.joins.sort(), ["accounts", "visitors"]);
+  assert.match(entry.joins_call, /^infino_join_keys with tables \["events", /);
+  assert.equal(part.schema.length + (entry.columns?.length ?? 0), 40, "every column is kept or named");
+});
+
 test("rows past the budget leave the last rows out, and say the OFFSET that returns them", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
   const paged = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET);
