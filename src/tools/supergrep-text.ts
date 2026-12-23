@@ -382,10 +382,7 @@ export function searchLeadText(find: string): string {
 
 /** What `sql` says about its verdict, word for word from SuperGrep
  * (src/mcp/server.ts, VALIDATION_NOTE): every read's rows come back checked,
- * and the question passed as 'question' is what they are checked against.
- * SuperGrep's last sentence, that every row of a ranking grouped by path
- * carries file_lines and term_lines, is left out: this server puts them on
- * the rows only with `budget: true`, which infino_sql's text says. */
+ * and the question passed as 'question' is what they are checked against. */
 export const VALIDATION_NOTE =
   " Pass the question you are answering as 'question' and the result carries 'validation': " +
   "whether these rows would be accepted as answering it - no rows, an aggregate of zeros, or rows " +
@@ -394,3 +391,12 @@ export const VALIDATION_NOTE =
   "them again) and the ones that do (query for those), and carries a 'suggestion' statement when " +
   "the one that ran should be rewritten. Query again on a refusal rather than answering from it. " +
   "Valid means the result answers the question's terms, not that it is correct.";
+
+/** SuperGrep's last sentence of VALIDATION_NOTE, word for word: said where
+ * the rows carry file_lines and term_lines, which this server folds onto them
+ * on an account with the agent tools on. */
+export const GROUP_FACTS_NOTE =
+  " On a ranking grouped by path, every row also carries file_lines, the file's whole length, and " +
+  "term_lines, how many of its lines hold each search term: a ranked total is a share of file_lines, " +
+  "never the file's size, and a file whose term_lines are all zero was ranked by meaning alone, so " +
+  "say so or leave it out rather than renumber the rest.";

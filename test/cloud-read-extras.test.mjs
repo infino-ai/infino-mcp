@@ -4,8 +4,8 @@
 // What infino_sql and infino_hybrid_search add on an Infino Cloud account
 // with the agent tools on, end to end: the built server spawned over stdio
 // against a local stand-in for the service. For infino_sql: a read ordered
-// by the service's grader for its question; with `budget`, the size budget
-// and the verdict's facts folded into the rows; with `expand`, the rows the
+// by the service's grader for its question; always, the size budget and the
+// verdict's facts folded into the rows; with `expand`, the rows the
 // service's graph links to a result. For infino_hybrid_search: the search
 // run by the service when a question is given, expanded when asked. And
 // what stays as it was: a call with the arguments the tools always took, a
@@ -238,7 +238,7 @@ test("the verdict's facts about a ranked aggregate's groups are folded into the 
       },
     ],
   });
-  const result = await call("infino_sql", { query, budget: true });
+  const result = await call("infino_sql", { query });
   assert.ok(result.ok, result.text);
   assert.deepEqual(to(result.sent, "graph_expand"), [], "a budget asks nothing more of the service");
   assert.deepEqual(result.body.rows, [
@@ -253,10 +253,10 @@ test("the verdict's facts about a ranked aggregate's groups are folded into the 
   });
 });
 
-test("with budget, a wide result keeps every row within the budget, and says what was cut", async () => {
+test("a wide result keeps every row within the budget, and says what was cut", async () => {
   const rows = Array.from({ length: 4 }, (_, i) => ({ id: `d${i}`, content: "x".repeat(13_000) }));
   const { call } = await serve(ON, { sql: () => [200, { rows, validation: { valid: true } }] });
-  const result = await call("infino_sql", { query: SEARCH, budget: true });
+  const result = await call("infino_sql", { query: SEARCH });
   assert.deepEqual(Object.keys(result.body ?? {}), ["rows", "hint", "validation", "took_ms"]);
   assert.ok(result.ok, result.text);
   assert.equal(result.body.rows.length, 4);
@@ -442,10 +442,9 @@ test("with expand and nothing connected, `graph` says why in one sentence, and o
 
 // --- infino_sql: what stays as it was ---------------------------------------------
 
-test("with the arguments it always took, a checked read sends and returns what it did", async () => {
-  // A result that every opt-in would change: a cell past the cell cap, rows
-  // past the budget, a verdict carrying group facts, and a graph with rows
-  // to add.
+test("with the arguments it always took, a checked read sends what it did, held to the budget", async () => {
+  // A result past the cell cap and the budget, a verdict carrying group facts,
+  // and a graph with rows to add, which only `expand` asks for.
   const wide = [
     { id: "a", n: 1, content: "x".repeat(13_000) },
     { id: "b", n: 2, content: "y".repeat(13_000) },
@@ -468,10 +467,11 @@ test("with the arguments it always took, a checked read sends and returns what i
     ],
   );
   assert.deepEqual(to(result.sent, "query_sql")[0].body, { query: SEARCH, validate: VALIDATE });
-  assert.deepEqual(Object.keys(result.body), ["rows", "validation", "took_ms"]);
-  assert.deepEqual(result.body, { rows: wide, validation, took_ms: result.body.took_ms });
-  assert.equal(result.body.rows[0].content.length, 13_000, "a long cell is not cut");
-  assert.equal(result.body.validation.groups.length, 1, "the verdict's groups stay where they came");
+  assert.deepEqual(Object.keys(result.body), ["rows", "hint", "validation", "took_ms"]);
+  assert.match(result.body.rows[0].content, /\[cut: 1000 more characters\]$/, "a long cell is cut");
+  assert.deepEqual(result.body.rows[0].file_lines, 900, "the verdict's group facts move onto the rows");
+  assert.ok(!("groups" in result.body.validation));
+  assert.ok(result.text.length < 50_000, "under the size an agent client keeps in a file");
 });
 
 test("a write goes to the binding as before: not refused, not ordered, not expanded", async () => {
@@ -530,7 +530,7 @@ test("an account without the agent tools gets none of it: the check alone, the r
     assert.deepEqual(one, { query: SEARCH, rows: wide, validation, took_ms: one.took_ms });
   }
   // Arguments the account is not offered change nothing when sent anyway.
-  const extras = await call("infino_sql", { query: SEARCH, budget: true, expand: true });
+  const extras = await call("infino_sql", { query: SEARCH, expand: true });
   assert.deepEqual(
     extras.sent.map((r) => r.route),
     ["query_sql"],

@@ -4,9 +4,9 @@
 // infino_sql: one statement, with the search functions callable inside it. On
 // Infino Cloud its rows can be checked against the question, and a join held
 // to the keys the service found. On an account with the agent tools on, a
-// read is also ordered for its question by the service's grader, and, when
-// the caller asks, held to a size budget (`budget`) and joined by the rows
-// the service's graph links to it (`expand`).
+// read is also ordered for its question by the service's grader, held to a
+// size budget as SuperGrep's sql is, and, when the caller asks, joined by the
+// rows the service's graph links to it (`expand`).
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -32,7 +32,7 @@ import {
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
 import { ENGINE_ID_COLUMN, sqlIdentifier, sqlLiteral } from "../platform/table-shape.js";
-import { sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
+import { GROUP_FACTS_NOTE, sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
 import {
   agentErrFor,
   annotations,
@@ -408,10 +408,11 @@ export function registerSqlTool(
     return pending;
   }
 
-  // A read's result on an account with the agent tools on. As it came, unless
-  // the caller asked for more: with `budget`, the verdict's facts about a
-  // ranked aggregate's groups are folded into the rows and the rows held to
-  // the size budget; with `expand`, and a statement over one table, the rows
+  // A read's result on an account with the agent tools on, as SuperGrep's sql
+  // returns it: the verdict's facts about a ranked aggregate's groups folded
+  // into the rows and the rows held to the size budget (SQL_RESULT_CHAR_BUDGET,
+  // under the 50,000 characters past which an agent client keeps a tool's
+  // result in a file); with `expand`, and a statement over one table, the rows
   // the service's graph links to them are added, at the cost of one more
   // request. `checked` is what the service said of the rows when it was
   // asked to check or order them.
@@ -420,7 +421,6 @@ export function registerSqlTool(
       statement: string;
       code: string;
       embeds?: Record<string, string>;
-      budget?: boolean;
       expand?: boolean;
       // How many statements the call carries, when it carries `queries`:
       // they share the one size budget.
@@ -458,20 +458,15 @@ export function registerSqlTool(
         );
       } else graph = NO_CONNECTED.notOneTable;
     }
-    let out: Record<string, unknown>[] = rows;
-    let validation = checked.validation;
-    let hint: string | null = null;
-    if (asked.budget) {
-      const folded = foldValidationFacts(rows, validation);
-      const held = budgetSqlRows(
-        folded.rows,
-        (row) => jsonify(row).length,
-        SQL_RESULT_CHAR_BUDGET / (asked.share ?? 1),
-      );
-      out = held.rows;
-      validation = folded.verdict;
-      hint = sqlBudgetHint(folded.rows.length, held.budget);
-    }
+    const folded = foldValidationFacts(rows, checked.validation);
+    const held = budgetSqlRows(
+      folded.rows,
+      (row) => jsonify(row).length,
+      SQL_RESULT_CHAR_BUDGET / (asked.share ?? 1),
+    );
+    const out = held.rows;
+    const validation = folded.verdict;
+    const hint = sqlBudgetHint(folded.rows.length, held.budget);
     // Rows the grader's pool left out are said, so the rows returned are not
     // taken for every row there is.
     const reranked = checked.rerank !== undefined && checked.rerank.skipped === undefined;
@@ -622,6 +617,7 @@ export function registerSqlTool(
             "infino_describe_table list the tables and their columns.") +
         (agentApi
           ? VALIDATION_NOTE +
+            (agentTools ? GROUP_FACTS_NOTE : "") +
             " A GROUP BY " +
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
             "than the table."
@@ -632,12 +628,9 @@ export function registerSqlTool(
             " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
             "`over_pool` then says when rows past the grader's pool were left out. " +
-            "Two optional arguments change a read's result, and without them nothing changes: " +
-            "`budget: true` keeps every row but " +
-            "cuts long text cells and, past a size budget, leaves rows their short cells only (`hint` says " +
-            "so), and puts `file_lines` and `term_lines` on the rows of a ranking grouped by a column where " +
-            "the service measured them" +
-            "; `expand: true` adds `connected`, the rows of other tables and facts " +
+            "A result past the tool's budget keeps every row's keys and places and cuts the text, so select " +
+            "the lines you mean rather than whole windows. " +
+            "`expand: true` adds `connected`, the rows of other tables and facts " +
             "the service's graph links to the result of a read over one table, for one more request to the " +
             "service, which may be metered."
           : "") +
@@ -662,8 +655,8 @@ export function registerSqlTool(
           "Several read statements in one call (each a SELECT, or a WITH that only selects), run at the same " +
             "time and sharing the other arguments; the result is then `results`, one statement's result per " +
             "statement in the same order, each under its `query`, a failed or refused one as its `error`. " +
-            // `budget` is an argument only on an account with the agent tools on.
-            (agentApi && agentTools ? "With `budget`, the statements share the one size budget. " : "") +
+            // The size budget holds only on an account with the agent tools on.
+            (agentApi && agentTools ? "The statements share the one size budget. " : "") +
             "A statement that writes is refused " +
             "here: send it alone, as `query`. Use it in place of one call per statement. With it, `query` " +
             "is not read.",
@@ -689,21 +682,6 @@ export function registerSqlTool(
                       ? " On this account the service's grader also orders a read's rows for it; absent, a read " +
                         "that embeds a text is ordered for that text."
                       : ""),
-                ),
-            }
-          : {}),
-        ...(agentApi && agentTools
-          ? {
-              budget: z
-                .boolean()
-                .optional()
-                .describe(
-                  "Reads only. true holds the result to a size budget: every row is kept, a text cell over " +
-                    "12,000 characters is cut, and once the result passes 24,000 characters the remaining rows " +
-                    "carry their short cells only, with `hint` saying what was cut. It also moves the facts the " +
-                    "check reports about a ranked aggregate's groups from `validation.groups` onto the rows, as " +
-                    "`file_lines` and `term_lines`. Absent or false, rows and `validation` come back whole, as " +
-                    "the service sent them.",
                 ),
             }
           : {}),
@@ -760,7 +738,7 @@ export function registerSqlTool(
     },
     batched(
       "sql",
-      async ({ query, embed: embeds, question, budget, expand, database, table: about, share, links }) => {
+      async ({ query, embed: embeds, question, expand, database, table: about, share, links }) => {
         // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
         // here, before a placeholder is embedded or a request made. So is a
         // write among `queries` in any mode: the statements of a batch run at
@@ -828,7 +806,6 @@ export function registerSqlTool(
             statement: query,
             code,
             embeds: texts,
-            budget,
             expand,
             share,
             links: links === true,
