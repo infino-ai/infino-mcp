@@ -502,8 +502,13 @@ test("describe_columns and join_keys with a database ask that database", async (
   const { call } = await serve(ON);
   const columns = await call("infino_describe_columns", { table: "docs", pattern: "*", database: "archive" });
   assert.ok(columns.ok, columns.text);
-  assert.deepEqual(columns.routes, ["table_card/archive"]);
-  assert.deepEqual(columns.sent[0].query, { table: "docs", pattern: "*" });
+  assert.deepEqual(columns.routes, [
+    "table_card/archive",
+    "schema/archive",
+    "table_card/archive",
+    "hydrate/archive",
+  ]);
+  assert.deepEqual(columns.sent[0].query, { table: "docs", tier: "enriched", pattern: "*" });
   assert.deepEqual(columns.body, {
     table: "docs",
     database: "archive",
@@ -511,10 +516,22 @@ test("describe_columns and join_keys with a database ask that database", async (
     matched: 1,
     listed: 1,
     columns: [{ name: "path" }],
+    key_column: "note_id",
+    link_column: null,
+    cite:
+      "Cite no row by an id: its note_id or _id looks a row up and never goes in the answer as a reference - " +
+      "answer with the rows' own values.",
   });
   // A table with no card there is answered from that database's schema, over the service's own route.
   const bare = await call("infino_describe_columns", { table: "events", pattern: "*", database: "archive" });
-  assert.deepEqual(bare.routes, ["table_card/archive", "schema/archive"]);
+  assert.deepEqual(bare.routes, [
+    "table_card/archive",
+    "table_card/archive",
+    "schema/archive",
+    "schema/archive",
+    "table_card/archive",
+    "hydrate/archive",
+  ]);
   assert.ok(bare.sent.every((r) => !r.binding));
   assert.deepEqual(bare.body, {
     table: "events",
@@ -524,6 +541,11 @@ test("describe_columns and join_keys with a database ask that database", async (
     listed: 1,
     columns: [{ name: "person", type: "utf8" }],
     card: false,
+    key_column: "_id",
+    link_column: null,
+    cite:
+      "Cite no row by an id: its _id looks a row up and never goes in the answer as a reference - " +
+      "answer with the rows' own values.",
   });
 
   const keys = await call("infino_join_keys", { tables: ["events", "visitors"], database: "archive" });

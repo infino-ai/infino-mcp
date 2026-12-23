@@ -182,6 +182,25 @@ async function standIn(features) {
       if (req.url.startsWith("/v1/table_card/catalog?")) {
         return send(200, { matched: 3, card: { schema: [{ name: "property_a" }, { name: "property_b" }] } });
       }
+      if (req.url === "/v1/schema/catalog") {
+        const name = body ? JSON.parse(body).table_name : undefined;
+        const fields = {
+          events: [
+            { name: "visitor_id", type: "utf8" },
+            { name: "property_a", type: "large_utf8" },
+            { name: "property_b", type: "large_utf8" },
+          ],
+          noted: [
+            { name: "id", type: "utf8" },
+            { name: "a", type: "large_utf8" },
+          ],
+        }[name];
+        return fields ? send(200, fields) : send(404, { error: `table ${name} not found` });
+      }
+      if (req.url.startsWith("/v1/hydrate/catalog?")) {
+        const table = new URL(req.url, "http://stand-in").searchParams.get("table");
+        return send(404, { error: `no hydrate job for ${table}` });
+      }
       if (req.url === "/v1/join_keys/catalog") {
         if (body.includes("uncarded")) {
           return send(404, {
@@ -320,7 +339,13 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
   const describe = async (args) => {
     const before = svc.seen.length;
     const result = await client.callTool({ name: "infino_describe_columns", arguments: args });
-    const cards = svc.seen.slice(before).filter((r) => r.url.startsWith("/v1/table_card/"));
+    const cards = svc.seen
+      .slice(before)
+      .filter(
+        (r) =>
+          r.url.startsWith("/v1/table_card/") &&
+          new URL(r.url, "http://stand-in").searchParams.has("pattern"),
+      );
     return {
       ok: !result.isError,
       text: result.content[0].text,
@@ -331,7 +356,9 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
   // A question alone: every column, ranked for it, with the service's note.
   const ranked = await describe({ table: "events", question: "  which property is billed?  " });
   assert.ok(ranked.ok, ranked.text);
-  assert.deepEqual(ranked.asked, [{ table: "events", pattern: "*", question: "which property is billed?" }]);
+  assert.deepEqual(ranked.asked, [
+    { table: "events", tier: "enriched", pattern: "*", question: "which property is billed?" },
+  ]);
   assert.deepEqual(JSON.parse(ranked.text), {
     table: "events",
     pattern: "*",
@@ -339,13 +366,18 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
     listed: 2,
     columns: [{ name: "property_b" }, { name: "property_a" }],
     note: "ranked for the question: property_b, property_a",
+    key_column: "visitor_id",
+    link_column: null,
+    cite:
+      "Cite no row by an id: its visitor_id or _id looks a row up and never goes in the answer as a reference - " +
+      "answer with the rows' own values.",
   });
 
   // With a pattern and a limit too, all three go to the service.
   const narrowed = await describe({ table: "events", pattern: "property_*", limit: 5, question: "billing" });
   assert.ok(narrowed.ok, narrowed.text);
   assert.deepEqual(narrowed.asked, [
-    { table: "events", pattern: "property_*", limit: "5", question: "billing" },
+    { table: "events", tier: "enriched", pattern: "property_*", limit: "5", question: "billing" },
   ]);
 
   // Without a question the call and its result are as they were: no
@@ -356,13 +388,16 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
   ]) {
     const plain = await describe(args);
     assert.ok(plain.ok, plain.text);
-    assert.deepEqual(plain.asked, [{ table: "noted", pattern: "*" }]);
+    assert.deepEqual(plain.asked, [{ table: "noted", tier: "enriched", pattern: "*" }]);
     assert.deepEqual(Object.keys(JSON.parse(plain.text)), [
       "table",
       "pattern",
       "matched",
       "listed",
       "columns",
+      "key_column",
+      "link_column",
+      "cite",
     ]);
   }
 
