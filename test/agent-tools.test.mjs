@@ -379,7 +379,7 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
 
   const { tools } = await client.listTools();
   const schema = tools.find((t) => t.name === "infino_describe_columns").inputSchema;
-  assert.deepEqual(schema.required, ["table"]);
+  assert.ok(!(schema.required ?? []).includes("table"));
   assert.equal(schema.properties.question.type, "string");
 });
 
