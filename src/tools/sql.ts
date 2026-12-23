@@ -227,6 +227,28 @@ export function writeWord(code: string): string | null {
   return WRITE_WORD.exec(code.replace(QUOTED, "''"))?.[0].toUpperCase() ?? null;
 }
 
+// The catalog views a statement can list tables and columns from:
+// information_schema, and the SHOW statements DataFusion answers from it. An
+// agent reads them through infino_list_tables, infino_describe_table and, with
+// the agent tools on, infino_describe_columns, which answer from what the
+// service keeps about each table rather than from every table's schema at once.
+// Looked for outside quoted strings, so a value naming them still runs; a
+// double-quoted "information_schema" is the view itself, so it is looked for too.
+const CATALOG_VIEWS = /\binformation_schema\b/i;
+const SHOW_STATEMENT = /^\s*show\b/i;
+// Quoted runs, read left to right in one pass so an apostrophe inside a
+// double-quoted name ("don't") is not taken for the start of a string.
+const QUOTED_RUN = /"[^"]*"|'[^']*'/g;
+
+/** What in `code` (a statement without its comments) reads the catalog's
+ * views, or null when it reads none of them. */
+export function catalogRead(code: string): string | null {
+  if (SHOW_STATEMENT.test(code)) return "a SHOW statement";
+  // Blank string values; keep double-quoted names, which can name the view.
+  const names = code.replace(QUOTED_RUN, (run) => (run.startsWith('"') ? run : "''"));
+  return CATALOG_VIEWS.test(names) ? "information_schema" : null;
+}
+
 /** The statement that reads the link column `link` of the rows of `table`
  * whose `key` is one of `values`, each row's key under LINK_KEY_ALIAS as a
  * string. Every key travels as a string literal: an `_id` is too wide for a
@@ -583,6 +605,9 @@ export function registerSqlTool(
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
+        " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
+        (agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table") +
+        " list the tables and their columns." +
         (agentApi
           ? VALIDATION_NOTE +
             " A GROUP BY " +
@@ -607,7 +632,10 @@ export function registerSqlTool(
         (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
             "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
-            "is refused there, and `expand` does not go with it."
+            "is refused there, and `expand` does not go with it. infino_list_tables and infino_describe_table " +
+            "read the connected database only: for another database's tables and columns, call " +
+            "infino_list_databases with `database` (and `table`)" +
+            (agentApi && agentTools ? ", or infino_describe_columns with `database`." : ".")
           : "") +
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
@@ -732,6 +760,29 @@ export function registerSqlTool(
           return fail(
             "sql refused: `queries` runs reads only (a SELECT, or a WITH that only selects), and this " +
               `statement names ${refused}. Send a statement that writes alone, as \`query\`. Nothing was sent or run.`,
+          );
+        }
+        const catalog = catalogRead(withoutComments(query));
+        if (catalog !== null) {
+          // infino_list_tables and infino_describe_table read the connected
+          // database only, so a statement over another one is sent to the
+          // tools that take `database`. With the agent tools there is no
+          // infino_describe_table: infino_describe_columns reads the columns.
+          const elsewhere = account ? otherDatabase(data, database) : undefined;
+          const agentic = agentApi !== null && agentTools;
+          return fail(
+            `sql refused: this statement reads ${catalog}. ` +
+              (elsewhere === undefined
+                ? agentic
+                  ? "List the tables with infino_list_tables, and a table's columns, or the columns a question " +
+                    "needs, with infino_describe_columns"
+                  : "List the tables with infino_list_tables, and a table's columns with infino_describe_table"
+                : `List the tables of ${elsewhere} with infino_list_databases and \`database\`, and a table's ` +
+                  "columns there with `database` and `table`" +
+                  (agentic
+                    ? " or, for the columns a question needs, infino_describe_columns with `database`"
+                    : "")) +
+              ". Nothing was sent or run.",
           );
         }
         try {

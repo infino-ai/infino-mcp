@@ -643,6 +643,29 @@ test("sql with a database refuses a write, and expand, before anything is sent",
   assert.deepEqual(expanded.routes, []);
 });
 
+test("a catalog read over another database is sent to the tools that read that database", async () => {
+  const { call } = await serve(ON);
+  const query = "SELECT table_name FROM information_schema.tables";
+  const there = await call("infino_sql", { query, database: "archive" });
+  assert.ok(!there.ok);
+  assert.match(there.text, /^sql refused: this statement reads information_schema/);
+  assert.match(there.text, /tables of archive with infino_list_databases and `database`/);
+  assert.match(there.text, /infino_describe_columns with `database`/);
+  assert.doesNotMatch(there.text, /infino_list_tables|infino_describe_table\b/);
+  assert.deepEqual(there.routes, [], "nothing was sent");
+
+  for (const extra of [{}, { database: "catalog" }]) {
+    const here = await call("infino_sql", { query, ...extra });
+    assert.ok(!here.ok);
+    assert.match(
+      here.text,
+      /infino_list_tables, and a table's columns, or the columns a question needs, with infino_describe_columns/,
+    );
+    assert.doesNotMatch(here.text, /infino_describe_table\b/);
+    assert.deepEqual(here.routes, []);
+  }
+});
+
 test("a join is held to the keys of the database it runs on, and the keys asked are kept by database", async () => {
   const { call } = await serve(ON);
   // On the connected database the statement joins on its key and runs.
