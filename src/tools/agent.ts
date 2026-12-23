@@ -71,8 +71,9 @@ export function registerAgentTools(
     },
     async ({ table: namedTable, pattern: named, limit, question, database }) => {
       const asked = question?.trim() || undefined;
-      if (named === undefined && !asked) {
-        return fail("describe_columns needs `question` (what you need the columns for) or `pattern`");
+      // A table alone lists its columns, every one matched (`*`).
+      if (named === undefined && !asked && namedTable === undefined) {
+        return fail("describe_columns needs `table`, or `question` (what you need the columns for)");
       }
       const other = otherDatabase(data, database);
       const there = other === undefined ? {} : { database: other };
@@ -98,6 +99,10 @@ export function registerAgentTools(
               ...there,
               question: asked,
               cards,
+              // Tables with no card yet: describe_columns with the table
+              // answers from its schema.
+              ...(rendered.missing.length > 0 ? { missing: rendered.missing } : {}),
+              ...(rendered.vocabulary ? { vocabulary: rendered.vocabulary } : {}),
               ...(rendered.note ? { note: rendered.note } : {}),
             });
           }
@@ -132,11 +137,17 @@ export function registerAgentTools(
                 (line) => console.error(line),
                 lookup,
               );
-        const card = (record.card ?? record) as { schema?: unknown };
+        const card = (record.card ?? record) as { schema?: unknown; data_source?: { rules?: unknown } };
         const columns = Array.isArray(card.schema) ? card.schema : [];
         const matched = typeof record.matched === "number" ? record.matched : columns.length;
         // What the service says of the order it gave the columns for the question.
         const note = asked && typeof record.note === "string" ? { note: record.note } : {};
+        // The dataset's rules the card carries for this table, word for word:
+        // what its data cannot say about itself, such as how its rows are
+        // counted and what its flags exclude.
+        const given = card.data_source?.rules;
+        const texts = Array.isArray(given) ? given.filter((r): r is string => typeof r === "string") : [];
+        const rules = texts.length > 0 ? { rules: texts } : {};
         return ok({
           table,
           ...there,
@@ -144,6 +155,7 @@ export function registerAgentTools(
           matched,
           listed: columns.length,
           columns,
+          ...rules,
           ...note,
           ...(await citeOf(table)),
         });

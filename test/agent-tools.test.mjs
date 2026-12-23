@@ -176,6 +176,15 @@ async function standIn(features) {
           card: { schema: [{ name: "property_b" }, { name: "property_a" }] },
         });
       }
+      if (req.url.startsWith("/v1/table_card/catalog?table=ruled")) {
+        return send(200, {
+          matched: 1,
+          card: {
+            schema: [{ name: "total" }],
+            data_source: { category: "export", rules: ["Use total, not the per-entry list.", 7] },
+          },
+        });
+      }
       if (req.url.startsWith("/v1/table_card/catalog?table=noted")) {
         return send(200, { matched: 1, note: "not asked for", card: { schema: [{ name: "a" }] } });
       }
@@ -401,15 +410,11 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
     ]);
   }
 
-  // Neither a pattern nor a question: refused before anything is asked.
+  // A table alone (or with a blank question) lists every column, as `*`.
   for (const args of [{ table: "events" }, { table: "events", question: " " }]) {
-    const neither = await describe(args);
-    assert.ok(!neither.ok);
-    assert.equal(
-      neither.text,
-      "describe_columns needs `question` (what you need the columns for) or `pattern`",
-    );
-    assert.deepEqual(neither.asked, []);
+    const alone = await describe(args);
+    assert.ok(alone.ok, alone.text);
+    assert.deepEqual(alone.asked, [{ table: "events", tier: "enriched", pattern: "*" }]);
   }
 
   const { tools } = await client.listTools();
@@ -425,4 +430,16 @@ test("join_keys says a call may spend model tokens", async () => {
     tools.find((t) => t.name === "infino_join_keys").description,
     /A call may ask a language model, and so spend model tokens on the account\./,
   );
+});
+
+test("describe_columns passes on the dataset rules the card carries for the table, and only text", async () => {
+  const { client } = await serve({ agent_apis: true });
+  const result = await client.callTool({
+    name: "infino_describe_columns",
+    arguments: { table: "ruled", pattern: "*" },
+  });
+  assert.ok(!result.isError, result.content[0].text);
+  const body = JSON.parse(result.content[0].text);
+  assert.deepEqual(body.rules, ["Use total, not the per-entry list."]);
+  assert.deepEqual(body.columns, [{ name: "total" }]);
 });
