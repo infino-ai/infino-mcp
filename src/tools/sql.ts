@@ -614,9 +614,12 @@ export function registerSqlTool(
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
-        " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
-        (agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table") +
-        " list the tables and their columns." +
+        (agentApi && agentTools
+          ? " A statement that reads information_schema, or a SHOW statement, is refused: call " +
+            "infino_describe_columns with your question for the cards of the tables it needs, then with a table " +
+            "for its columns."
+          : " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
+            "infino_describe_table list the tables and their columns.") +
         (agentApi
           ? VALIDATION_NOTE +
             " A GROUP BY " +
@@ -641,10 +644,13 @@ export function registerSqlTool(
         (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
             "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
-            "is refused there, and `expand` does not go with it. infino_list_tables and infino_describe_table " +
-            "read the connected database only: for another database's tables and columns, call " +
-            "infino_list_databases with `database` (and `table`)" +
-            (agentApi && agentTools ? ", or infino_describe_columns with `database`." : ".")
+            "is refused there, and `expand` does not go with it. " +
+            (agentApi && agentTools
+              ? "infino_describe_columns reads the connected database unless it is given `database`: for another " +
+                "database's tables and columns, call infino_list_databases with `database` (and `table`), or " +
+                "infino_describe_columns with `database`."
+              : "infino_list_tables and infino_describe_table read the connected database only: for another " +
+                "database's tables and columns, call infino_list_databases with `database` (and `table`).")
           : "") +
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
@@ -784,8 +790,8 @@ export function registerSqlTool(
             `sql refused: this statement reads ${catalog}. ` +
               (elsewhere === undefined
                 ? agentic
-                  ? "List the tables with infino_list_tables, and a table's columns, or the columns a question " +
-                    "needs, with infino_describe_columns"
+                  ? "Call infino_describe_columns with your question for the cards of the tables it needs, then " +
+                    "with a table for its columns"
                   : "List the tables with infino_list_tables, and a table's columns with infino_describe_table"
                 : `List the tables of ${elsewhere} with infino_list_databases and \`database\`, and a table's ` +
                   "columns there with `database` and `table`" +

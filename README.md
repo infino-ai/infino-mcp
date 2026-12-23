@@ -363,7 +363,7 @@ On every connection, the three ranked searches and `infino_sql` take either one 
 | `infino_exact_match` | `table`, `value`, `column?`, `limit?` | Unranked exact-equality filter over an indexed column (tag, status, id string). |
 | `infino_count` | `table`, `query`, `column?`, `mode?` | Count how many rows match a keyword query, without fetching them — a fast tally over the text column. For the matching rows use `infino_keyword_search` or `infino_token_match`. |
 | `infino_sql` | `query` or `queries`, `embed?`, `question?` | SQL for counts, filters, joins, aggregates. The engine's search table functions are callable inside it; a `{{name}}` placeholder is filled with the vector of `embed[name]`. Any single statement, DDL/DML included. On Infino Cloud a read is checked against `question`, and on an account with the agent tools on it is also ordered for it, and takes `budget?` and `expand?`, without which nothing else changes: see [Checked SQL](#checked-sql-infino-cloud). |
-| `infino_list_tables` | — | List the tables in the connected catalog. |
+| `infino_list_tables` | — | List the tables in the connected catalog. Not offered on an account with `infino_describe_columns`, which returns the cards of the tables a question needs. |
 | `infino_describe_table` | `table` | Column names and types for a table. |
 | `infino_create_database` | — | Provision the database the connection names (Infino Cloud); a no-op success locally. Idempotent. |
 | `infino_create_table` | `table`, `columns`, `fts?`, `vector?` | Create a table from a `{column: type}` descriptor. Full-text indexes on `fts` (default: every `large_utf8` column). `vector: true` adds an `embedding` column sized to the server's embedder, with a cosine index. |
@@ -427,7 +427,7 @@ On those accounts the read tools (`infino_find`, `infino_read`, `infino_table_ca
 
 The three hydrate tools take `database` too: the database of the account to load into, and the one a load's status or cancel is asked of. A database the account does not hold yet is registered first, and a registration that fails fails the call with nothing loaded; a `dry_run` registers nothing and says the database would be. Without `database` they act on the connected database. Writes and every other tool act on the connected database. The API key decides which databases a connection can reach.
 
-To hold the server to the database it was pointed at, set `INFINO_MCP_SCOPE=database`: `infino_list_databases` is then not listed, no tool has a `database` argument, and one sent anyway is dropped, so every call acts on the connected database (`infino_list_tables` still lists its tables). Nothing else changes. The default, `account`, is the behaviour described above, and a value that is neither stops the server at startup with the reason on stderr, rather than serving more than was meant.
+To hold the server to the database it was pointed at, set `INFINO_MCP_SCOPE=database`: `infino_list_databases` is then not listed, no tool has a `database` argument, and one sent anyway is dropped, so every call acts on the connected database (`infino_list_tables`, or `infino_describe_columns` on an account with the agent tools, still reads its tables). Nothing else changes. The default, `account`, is the behaviour described above, and a value that is neither stops the server at startup with the reason on stderr, rather than serving more than was meant.
 
 ### Find across full-text columns
 
