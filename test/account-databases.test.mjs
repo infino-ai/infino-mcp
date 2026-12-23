@@ -339,13 +339,19 @@ test("the read tools take an optional database on an account with the features o
 test("without database, sql, find and join_keys ask what they ask on main, and naming the connected database is the same", async () => {
   const { call } = await serve(ON);
   for (const extra of [{}, { database: "catalog" }]) {
-    // A plain read goes to the binding; the join check lists the tables through it first.
+    // A plain read is checked against the main text column of the table it
+    // reads, on the connected database: the tables are listed through the
+    // binding, and the statement goes to the service with the check.
     const plain = await call("infino_sql", { query: "SELECT * FROM docs", ...extra });
     assert.ok(
-      plain.sent.every((r) => r.database === "catalog" && (r.binding || r.route === "list_tables")),
+      plain.sent.every((r) => r.database === "catalog"),
       JSON.stringify(asked(plain.sent)),
     );
-    assert.ok(plain.sent.some((r) => r.route === "query_sql" && r.binding));
+    assert.deepEqual(
+      plain.sent.filter((r) => r.route === "query_sql").map((r) => [r.binding, r.body.validate]),
+      [[false, { table_name: "docs", field_name: "content" }]],
+    );
+    assert.deepEqual(plain.body.validation, { valid: true });
 
     // A checked read goes to the service once, with the check and nothing else.
     const checked = await call("infino_sql", { query: SEARCH, ...extra });
@@ -369,12 +375,8 @@ test("without database, sql, find and join_keys ask what they ask on main, and n
   }
 
   const found = await call("infino_find", { table: "docs", query: "indemnity", limit: 5 });
-  assert.deepEqual(found.routes, [
-    "schema/catalog",
-    "table_card/catalog",
-    "hydrate/catalog",
-    "query_sql/catalog",
-  ]);
+  // The table's shape was read for the plain read's check above, and is kept.
+  assert.deepEqual(found.routes, ["query_sql/catalog"]);
   assert.deepEqual(found.sent.at(-1).body, {
     query:
       'SELECT COUNT(*) OVER () AS __infino_total, "_id", "content", "path", "chunk" ' +
@@ -562,13 +564,26 @@ test("sql with a database runs a read over the service's routes on that database
   const { call } = await serve(ON);
   const plain = await call("infino_sql", { query: "SELECT * FROM docs", database: "archive" });
   assert.ok(plain.ok, plain.text);
-  assert.deepEqual(asked(plain.sent), [
-    { route: "list_tables", database: "archive", binding: false, body: null },
-    { route: "query_sql", database: "archive", binding: false, body: { query: "SELECT * FROM docs" } },
-  ]);
+  // The tables there, the shape of the one it reads, then the read, checked
+  // against that table's main text column.
+  assert.deepEqual(
+    asked(plain.sent).map(({ route, database, binding }) => [route, database, binding]),
+    [
+      ["list_tables", "archive", false],
+      ["schema", "archive", false],
+      ["table_card", "archive", false],
+      ["hydrate", "archive", false],
+      ["query_sql", "archive", false],
+    ],
+  );
+  assert.deepEqual(plain.sent.at(-1).body, {
+    query: "SELECT * FROM docs",
+    validate: { table_name: "docs", field_name: "body" },
+  });
   assert.deepEqual(plain.body, {
     database: "archive",
     rows: [{ served_by: "archive" }],
+    validation: { valid: true },
     took_ms: plain.body.took_ms,
   });
 
@@ -651,8 +666,14 @@ test("a join is held to the keys of the database it runs on, and the keys asked 
     database: "archive",
   });
   assert.ok(keyed.ok, keyed.text);
-  // Neither the table names nor the keys are asked for again, on either database.
-  assert.deepEqual(keyed.routes, ["query_sql/archive"]);
+  // Neither the table names nor the keys are asked for again, on either
+  // database: only the shape of the table it reads, for its check.
+  assert.deepEqual(keyed.routes, [
+    "schema/archive",
+    "table_card/archive",
+    "hydrate/archive",
+    "query_sql/archive",
+  ]);
   const again = await call("infino_sql", { query: JOIN });
   assert.ok(!again.routes.some((r) => r.startsWith("join_keys")));
   const refused = await call("infino_sql", { query: JOIN, database: "archive" });
@@ -918,7 +939,7 @@ test("a database that cannot be registered fails the load, and nothing is loaded
 
 // --- infino_sql: the table a statement is about ------------------------------------------
 
-/** A statement with no text search: nothing in it says what to check its rows against. */
+/** A statement with no text search: it is checked against the table it names. */
 const PLAIN = "SELECT note_id FROM docs LIMIT 5";
 
 test("infino_sql takes `table` beside `database`: the table its rows are checked against", async () => {
@@ -929,11 +950,12 @@ test("infino_sql takes `table` beside `database`: the table its rows are checked
   assert.match(sql.inputSchema.properties.table.description, /^Only with `database`: /);
   const checks = (made) => made.sent.filter((r) => r.route === "query_sql").map((r) => r.body.validate);
 
-  // Absent, a statement with no text search is run with no check, as before.
-  const unchecked = await call("infino_sql", { query: PLAIN, database: "archive" });
-  assert.ok(unchecked.ok, unchecked.text);
-  assert.deepEqual(checks(unchecked), [undefined]);
-  assert.ok(!("validation" in unchecked.body));
+  // Absent, a statement with no text search is checked against the main text
+  // column of the first table it names.
+  const first = await call("infino_sql", { query: PLAIN, database: "archive" });
+  assert.ok(first.ok, first.text);
+  assert.deepEqual(checks(first), [{ table_name: "docs", field_name: "body" }]);
+  assert.deepEqual(first.body.validation, { valid: true });
 
   // With it, the rows are checked against that table's main full-text column, in that database.
   const question = "which notes cap the indemnity?";

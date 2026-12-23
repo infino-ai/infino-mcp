@@ -188,17 +188,18 @@ test("a service that offers no rerank is asked again without one, and the check 
   assert.ok(!("rerank" in to(second.sent, "query_sql")[0].body));
 });
 
-test("a question on a statement with no text search is sent for its order alone", async () => {
+test("a statement with no text search is checked against its table's text column, and ordered for its question", async () => {
   const { call } = await serve(ON, { sql: () => [200, { rows: [{ id: "b" }, { id: "a" }] }] });
   const query = "SELECT id FROM docs WHERE id <> 'z'";
   const result = await call("infino_sql", { query, question: "which documents matter?" });
   assert.ok(result.ok, result.text);
   assert.deepEqual(to(result.sent, "query_sql")[0].body, {
     query,
+    validate: { table_name: "docs", field_name: "content", question: "which documents matter?" },
     rerank: { question: "which documents matter?" },
   });
-  // Nothing was checked, so no verdict is reported.
-  assert.deepEqual(Object.keys(result.body), ["rows", "took_ms"]);
+  // The rows were checked, so the verdict the service gave (none here) is reported.
+  assert.deepEqual(Object.keys(result.body), ["rows", "validation", "took_ms"]);
   assert.deepEqual(result.body.rows, [{ id: "b" }, { id: "a" }]);
 });
 
@@ -281,14 +282,21 @@ test("a GROUP BY over a ranked search's small k is not refused here: the stateme
   assert.ok(!result.ok);
   assert.match(result.text, /^sql failed: .*ranks a share/);
   assert.doesNotMatch(result.text, /sql refused/);
-  // A search by meaning has no text column to check: it goes to the binding
-  // as written, as it always has.
+  // A search by meaning names no text column of its own: it is checked
+  // against its table's main text column, as any read is; refused here, it
+  // then goes to the binding as written, as it always has.
   const byMeaning = await call("infino_sql", {
     query: "SELECT id, count(*) FROM vector_search('docs', 'embedding', '0.1,0.2', 20) GROUP BY id",
   });
   assert.deepEqual(
     byMeaning.sent.map((r) => [r.route, r.binding]),
-    [["query_sql", true]],
+    [
+      ["schema", false],
+      ["table_card", false],
+      ["hydrate", false],
+      ["query_sql", false],
+      ["query_sql", true],
+    ],
   );
 });
 

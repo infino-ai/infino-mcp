@@ -32,7 +32,7 @@ import {
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
 import { ENGINE_ID_COLUMN, sqlIdentifier, sqlLiteral } from "../platform/table-shape.js";
-import { sqlRulesText } from "./supergrep-text.js";
+import { sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
 import {
   agentErrFor,
   annotations,
@@ -261,6 +261,36 @@ export function registerSqlTool(
     return tablesListed.names;
   }
 
+  // What a read's rows are checked against, as SuperGrep's sql checks every
+  // statement over a table (its sqlOnPlatform), not only one that searches:
+  // the text column the statement's own text search names, else the main
+  // full-text column of the first table it names. Null for a write, or for a
+  // read naming no table with a full-text column. A table that cannot be
+  // described is said on stderr, and the read then runs without a verdict.
+  async function checkedColumn(
+    code: string,
+    names: readonly string[] | (() => readonly string[]),
+    database?: string,
+  ): Promise<{ table: string; column: string } | null> {
+    const searched = searchedTextColumn(code);
+    if (searched || !READ_STATEMENT.test(code)) return searched;
+    const table = tablesNamed(withoutGraphCalls(code), typeof names === "function" ? names() : names)[0];
+    if (table === undefined) return null;
+    try {
+      const column = data
+        ? (await data.shape(database, table)).primaryText
+        : database === undefined && agentApi
+          ? await agentApi.primaryText(table)
+          : "";
+      return column !== "" ? { table, column } : null;
+    } catch (err) {
+      console.error(
+        `${table} could not be described; the statement runs without a verdict: ${agentErr(err)}`,
+      );
+      return null;
+    }
+  }
+
   // Each row's own link, where the one table a read names has a link column
   // (`linkColumn`) and the statement did not select it: looked up by the key
   // the rows do carry, the table's or the engine's `_id`, in one statement,
@@ -430,8 +460,8 @@ export function registerSqlTool(
   // A statement over another database of the account, named on the call. Only
   // a read runs there, over the service's REST routes (the binding reaches the
   // connected database alone): held to that database's join keys among that
-  // database's tables, checked against its question where it searches a text
-  // column, ordered for the question, and, when the checked read cannot
+  // database's tables, checked against its question (checkedColumn), ordered
+  // for the question, and, when the checked read cannot
   // answer for a statement with no text search, run plain. A write is refused
   // before anything is sent, and so is `expand`, whose graph is the connected
   // database's.
@@ -482,7 +512,8 @@ export function registerSqlTool(
     // table the call named, else the column the statement's own text search
     // names. A named table that cannot be described, or has no full-text
     // column, leaves it to the statement.
-    let searched = searchedTextColumn(asked.code);
+    let searched =
+      about === undefined ? await checkedColumn(asked.code, names, other) : searchedTextColumn(asked.code);
     if (about !== undefined) {
       try {
         const column = (await data!.shape(other, about)).primaryText;
@@ -518,7 +549,11 @@ export function registerSqlTool(
           other,
         );
       } catch (err) {
-        if (searched && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
+        // As before this check covered every read: a named table, or the
+        // statement's own text search, fails loudly; a read checked only
+        // against the first table it names runs below as it always has.
+        const loud = about !== undefined ? searched : searchedTextColumn(asked.code);
+        if (loud && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
       }
     }
     try {
@@ -547,8 +582,8 @@ export function registerSqlTool(
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
         (agentApi
-          ? " On Infino Cloud a query that searches a text column has its rows checked against `question`: the " +
-            "result's `validation` says whether they answer it, and what the column holds nowhere if not. A GROUP BY " +
+          ? VALIDATION_NOTE +
+            " A GROUP BY " +
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
             "than the table."
           : "") +
@@ -602,8 +637,9 @@ export function registerSqlTool(
                 .string()
                 .optional()
                 .describe(
-                  "The question these rows are meant to answer, in the words it was asked. Used only to check the " +
-                    "rows against it; put nothing else here." +
+                  "The question these rows are meant to answer, in the words it was asked. Used only to check " +
+                    "the rows against it - the result's 'validation' then says whether they answer it and what " +
+                    "is missing if not." +
                     (agentTools
                       ? " On this account the service's grader also orders a read's rows for it."
                       : ""),
@@ -733,7 +769,7 @@ export function registerSqlTool(
             const verdict = await joinGate(code, knownTables(), keysAmong);
             if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
           }
-          const searched = agentApi ? searchedTextColumn(code) : null;
+          const searched = agentApi ? await checkedColumn(code, knownTables) : null;
           // The grader orders a read for its question, in the call that runs it.
           const asked = reads ? question?.trim() || undefined : undefined;
           if (agentApi && (searched || asked)) {
@@ -753,9 +789,12 @@ export function registerSqlTool(
               }
               return ok({ rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs });
             } catch (err) {
-              // A statement with no text search was sent for its order alone:
-              // whatever kept that from answering, it runs below as it always has.
-              if (searched && !validationUnavailable(err)) return fail(`sql failed: ${agentErr(err)}`);
+              // A statement with no text search of its own (checked against its
+              // table's text column, or sent for its order alone): whatever kept
+              // that from answering, it runs below as it always has.
+              if (searchedTextColumn(code) && !validationUnavailable(err)) {
+                return fail(`sql failed: ${agentErr(err)}`);
+              }
               // A deployment that cannot check results runs the query unchecked.
             }
           }

@@ -294,7 +294,7 @@ test("the card, the check and cite are tools, and infino_sql still checks a sear
     on.instructions,
     /A row's link - a message's permalink, a page's URL - is in the column infino_describe_columns names as `link_column`/,
   );
-  assert.match(on.tools.get("infino_sql").description, /has its rows checked against `question`/);
+  assert.match(on.tools.get("infino_sql").description, /Pass the question you are answering as 'question'/);
   const checked = await on.call("infino_sql", { query, question });
   assert.ok(checked.ok, checked.text);
   assert.deepEqual(last(checked, "query_sql").body.validate, {

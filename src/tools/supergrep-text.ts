@@ -379,3 +379,18 @@ export function searchLeadText(find: string): string {
     `over ${vectorColumn}, so it works whether or not you know the words. ${searchUseText(find)}`
   );
 }
+
+/** What `sql` says about its verdict, word for word from SuperGrep
+ * (src/mcp/server.ts, VALIDATION_NOTE): every read's rows come back checked,
+ * and the question passed as 'question' is what they are checked against.
+ * SuperGrep's last sentence, that every row of a ranking grouped by path
+ * carries file_lines and term_lines, is left out: this server puts them on
+ * the rows only with `budget: true`, which infino_sql's text says. */
+export const VALIDATION_NOTE =
+  " Pass the question you are answering as 'question' and the result carries 'validation': " +
+  "whether these rows would be accepted as answering it - no rows, an aggregate of zeros, or rows " +
+  "naming nothing the question named are refused, with the reason. A refusal names the question's " +
+  "terms that occur nowhere in the index ('absent': no query will find them, so do not search for " +
+  "them again) and the ones that do (query for those), and carries a 'suggestion' statement when " +
+  "the one that ran should be rewritten. Query again on a refusal rather than answering from it. " +
+  "Valid means the result answers the question's terms, not that it is correct.";
