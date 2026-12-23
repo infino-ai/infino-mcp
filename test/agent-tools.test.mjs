@@ -372,7 +372,7 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
     assert.ok(!neither.ok);
     assert.equal(
       neither.text,
-      "describe_columns needs `pattern`, or `question` (what you need the columns for)",
+      "describe_columns needs `question` (what you need the columns for) or `pattern`",
     );
     assert.deepEqual(neither.asked, []);
   }
