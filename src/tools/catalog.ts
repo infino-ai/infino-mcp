@@ -36,8 +36,10 @@ export function registerCatalogTools(
     {
       title: "List Infino tables",
       annotations: READ_ONLY,
-      description:
-        "List the tables in the connected catalog. Call this first to discover what is available to search or query.",
+      description: opts.describeTable
+        ? "List the tables in the connected catalog. Call this first to discover what is available to search or query."
+        : "List the tables in the connected catalog. To read the tables a question needs, call " +
+          "infino_describe_columns with the question instead: it returns their cards.",
       inputSchema: {},
     },
     async () => {

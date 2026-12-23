@@ -229,7 +229,7 @@ const server = new McpServer(
         // infino_describe_columns the cards are how a table is read, and
         // infino_describe_table's names and types say nothing a card does not.
         agentApi && agentTools
-          ? "- infino_list_tables / infino_describe_columns — no card is shown until a question needs one: call " +
+          ? "- infino_describe_columns — no card is shown until a question needs one: call " +
             "infino_describe_columns with your question for the cards of the tables it needs, then with a table " +
             "for its columns. Call it first, before searching.\n"
           : "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n",
