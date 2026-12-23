@@ -290,7 +290,11 @@ test("the card, the check and cite are tools, and infino_sql still checks a sear
   // How a row is cited is said once, in SuperGrep's words; the paragraph beside it adds the link and the check.
   assert.equal(on.instructions.split("Cite a row as a markdown link").length, 2);
   assert.match(on.instructions, /Pass `links: true` to a search or infino_sql/);
-  assert.match(on.tools.get("infino_sql").description, /has its rows checked against `question`/);
+  assert.match(
+    on.instructions,
+    /A row's link - a message's permalink, a page's URL - is in the column infino_describe_columns names as `link_column`/,
+  );
+  assert.match(on.tools.get("infino_sql").description, /Pass the question you are answering as 'question'/);
   const checked = await on.call("infino_sql", { query, question });
   assert.ok(checked.ok, checked.text);
   assert.deepEqual(last(checked, "query_sql").body.validate, {
@@ -507,11 +511,13 @@ const PINNED = {
   "in-process": bindingTools(),
   local: bindingTools(),
   "hosted, agent tools": [
+    // A table is read from its card here: infino_describe_columns replaces
+    // infino_describe_table, and a question may name no table.
     ...bindingTools({
       hybrid: ", question?, expand?, database?",
       sql: ", question?, budget?, expand?, database?, table?, links?",
-    }),
-    "infino_describe_columns(table, pattern?, question?, limit?, database?)",
+    }).filter((tool) => tool !== "infino_describe_table(table)"),
+    "infino_describe_columns(question?, table?, pattern?, limit?, database?)",
     "infino_join_keys(tables, database?)",
     "infino_list_databases(database?, table?)",
     "infino_hydrate(database?, table?, kind, bucket?, prefix?, format?, fts?, embed?, no_embed?, chunk?, " +
