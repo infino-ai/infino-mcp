@@ -12,6 +12,8 @@
 import { accountFeatures } from "./platform/account.js";
 import { PlatformDb, PlatformError, type AskRequest, type CheckedRows } from "./platform/client.js";
 import { GRAPH_TIMEOUT_MS, graphConnector, type GraphConnector } from "./platform/graph-expand.js";
+import { fetchCard } from "./platform/table-shape.js";
+import { AGENT_CARD_TIER } from "./tools/supergrep-text.js";
 
 export type { AskRequest, CheckedRows };
 
@@ -223,7 +225,7 @@ export class AgentApi {
   /** The column entries of `table`'s card whose names match `pattern`, most
    * populated first, as the service's optimizer last described them. */
   async describeColumns(table: string, lookup: ColumnLookup): Promise<Record<string, unknown>> {
-    return this.db.tableCard(table, undefined, {
+    return fetchCard(this.db, table, AGENT_CARD_TIER, (line) => console.error(line), {
       pattern: lookup.pattern,
       limit: lookup.limit,
       question: lookup.question,

@@ -20,6 +20,13 @@ import {
   type ToolContext,
 } from "./context.js";
 import { rowCitation } from "./row-citation.js";
+import { fetchCard } from "../platform/table-shape.js";
+import {
+  AGENT_CARD_TIER,
+  DESCRIBE_COLUMNS_DESCRIPTION,
+  DESCRIBE_COLUMNS_PATTERN_PARAM,
+  DESCRIBE_COLUMNS_QUESTION_PARAM,
+} from "./supergrep-text.js";
 
 export function registerAgentTools(
   server: McpServer,
@@ -39,44 +46,20 @@ export function registerAgentTools(
   server.registerTool(
     "infino_describe_columns",
     {
-      title: "A table's column entries, by name or name family",
+      title: "A table's column entries, whole, by name or family",
       annotations: READ_ONLY,
-      description:
-        "List a table's column entries from its card, as Infino Cloud last computed them from the table itself: " +
-        "type, index role, rows with a value, distinct count, range and most frequent values. A wide table has " +
-        "many columns; call this with a column's name, or a family " +
-        "prefix such as `property_*`, before a statement names one of them. Returns how many columns matched " +
-        "and the first 40 by rows with a value, or `limit` of them. A table with no card yet is answered from " +
-        "its schema, names and types only, with `card: false`. With `question`, the matching columns that " +
-        "question needs come first, and `pattern` may be left out to rank every column. With `question` and no " +
-        "table, the cards of the tables the question needs, best first: call it that way first, before searching." +
-        databaseNote,
+      description: DESCRIBE_COLUMNS_DESCRIPTION + databaseNote,
       inputSchema: {
+        question: z.string().optional().describe(DESCRIBE_COLUMNS_QUESTION_PARAM),
         table: z
           .string()
           .min(1)
           .optional()
           .describe(
-            "The table to describe. With a `question` and no table, the question is asked across the database " +
-              "instead: the result is `cards`, the cards of the tables the question needs.",
+            "The table: one of the tables in the database. Absent with a question: the cards of the tables " +
+              "the question needs.",
           ),
-        pattern: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "A column name, matched whole; `*` matches any run of characters, for a prefix (`property_*`) " +
-              "or a word anywhere in the name (`*monthly*`); or `*` for every column. Case does not matter. " +
-              "Needed unless `question` is given; every column when it is and this is absent.",
-          ),
-        question: z
-          .string()
-          .optional()
-          .describe(
-            "What you need the columns for, in a sentence: the matching columns that question needs come " +
-              "first, best first, the rest after by rows with a value, and the result carries the service's " +
-              "`note` on the order when it gives one. Absent, the columns come by rows with a value alone.",
-          ),
+        pattern: z.string().min(1).optional().describe(DESCRIBE_COLUMNS_PATTERN_PARAM),
         limit: z
           .number()
           .int()
@@ -89,7 +72,7 @@ export function registerAgentTools(
     async ({ table: namedTable, pattern: named, limit, question, database }) => {
       const asked = question?.trim() || undefined;
       if (named === undefined && !asked) {
-        return fail("describe_columns needs `pattern`, or `question` (what you need the columns for)");
+        return fail("describe_columns needs `question` (what you need the columns for) or `pattern`");
       }
       const other = otherDatabase(data, database);
       const there = other === undefined ? {} : { database: other };
@@ -104,7 +87,7 @@ export function registerAgentTools(
         try {
           const names = await data.tableNames(other);
           if (names.length !== 1) {
-            const rendered = await data.quick(other).tableCards(names, undefined, asked);
+            const rendered = await data.quick(other).tableCards(names, AGENT_CARD_TIER, asked);
             let cards: unknown = rendered.cards;
             try {
               cards = JSON.parse(rendered.cards);
@@ -142,7 +125,13 @@ export function registerAgentTools(
         const record =
           other === undefined
             ? await agentApi.describeColumns(table, lookup)
-            : await data!.quick(other).tableCard(table, undefined, lookup);
+            : await fetchCard(
+                data!.quick(other),
+                table,
+                AGENT_CARD_TIER,
+                (line) => console.error(line),
+                lookup,
+              );
         const card = (record.card ?? record) as { schema?: unknown };
         const columns = Array.isArray(card.schema) ? card.schema : [];
         const matched = typeof record.matched === "number" ? record.matched : columns.length;

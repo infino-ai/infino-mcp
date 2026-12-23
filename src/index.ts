@@ -231,7 +231,7 @@ const server = new McpServer(
         agentApi && agentTools
           ? "- infino_describe_columns — no card is shown until a question needs one: call " +
             "infino_describe_columns with your question for the cards of the tables it needs, then with a table " +
-            "for its columns. Call it first, before searching.\n"
+            "for its columns.\n"
           : "- infino_list_tables / infino_describe_table — discover the tables and their columns before searching.\n",
         "- infino_keyword_search — literal terms, identifiers, error codes, names (ranked BM25).\n",
         "- infino_semantic_search — meaning or paraphrase when the exact wording is unknown; its optional " +
