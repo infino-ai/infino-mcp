@@ -275,7 +275,7 @@ test("join_keys over a table with no card yet answers no keys, not an error", as
   assert.deepEqual(body.joins, []);
   assert.equal(body.card, false);
   assert.match(body.note, /no card for table uncarded/);
-  assert.match(body.note, /infino_describe_table/);
+  assert.match(body.note, /infino_describe_columns/);
 });
 
 for (const value of [undefined, "0", "no"]) {
