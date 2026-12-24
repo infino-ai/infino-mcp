@@ -199,6 +199,50 @@ test("rows the grader ordered are not offered OFFSET paging", () => {
   assert.doesNotMatch(paged.more, /Run the statement again with/);
 });
 
+test("a field too large to fit beside any rows is left out and named, never paged by OFFSET 0", () => {
+  const rows = [
+    { id: "a", n: 1 },
+    { id: "b", n: 2 },
+  ];
+  const validation = { valid: false, missing: Array.from({ length: 4_000 }, (_, i) => `term ${i}`) };
+  assert.ok(sentSize(validation) > RESULT_CHAR_BUDGET);
+  const paged = pageRows({ rows, validation, took_ms: 1 }, RESULT_CHAR_BUDGET, {
+    code: "SELECT id, n FROM t ORDER BY id",
+  });
+  assert.ok(sentSize(paged) <= RESULT_CHAR_BUDGET);
+  assert.deepEqual(paged.rows, rows, "every row is kept");
+  assert.ok(!("validation" in paged));
+  assert.match(
+    paged.too_large,
+    /^`validation` \(\d+ characters\) was left out to keep the result under 40000/,
+  );
+  assert.match(paged.too_large, /no smaller page of rows would make room for it/);
+  assert.ok(!("more" in paged), "no rows were left out, so none are offered");
+  // The tools' generic fit does the same for any other field.
+  const hits = Array.from({ length: 3 }, (_, i) => ({ id: i }));
+  const connected = Array.from({ length: 2_000 }, (_, i) => ({ table: "notes", id: `n${i}` }));
+  const fitted = fitResult({ table: "docs", hits, connected, took_ms: 1 });
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET);
+  assert.deepEqual(fitted.hits, hits);
+  assert.match(fitted.too_large, /^`connected` \(\d+ characters\) was left out/);
+});
+
+test("a first row that alone passes the budget is not offered OFFSET 0", () => {
+  const rows = [
+    { id: "a", body: "b".repeat(60_000) },
+    { id: "b", body: "short" },
+  ];
+  const paged = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET, { code: "SELECT * FROM t ORDER BY id" });
+  assert.ok(sentSize(paged) <= RESULT_CHAR_BUDGET);
+  assert.equal(paged.rows.length, 0);
+  assert.match(paged.more, /^2 of 2 rows were left out/);
+  assert.match(paged.more, /The first row alone passes that, so no OFFSET returns it/);
+  assert.doesNotMatch(paged.more, /OFFSET 0/);
+  const hits = rows.map((r) => ({ ...r }));
+  const fitted = fitResult({ table: "docs", hits, took_ms: 1 });
+  assert.match(fitted.more, /The first of them alone passes that, so no smaller page returns it/);
+});
+
 test("statements sent together share the budget", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
   const half = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET / 2, { code: "SELECT * FROM m" });

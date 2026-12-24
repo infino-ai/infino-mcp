@@ -49,6 +49,7 @@ import {
   type AgentContext,
   type ToolContext,
   sentSizeIn,
+  shedFields,
 } from "./context.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
@@ -241,6 +242,12 @@ export interface Paging {
  * how to read them, where OFFSET pages the statement's own order and not
  * otherwise. */
 function nextRowsNote(shown: number, paging: Paging): string {
+  if (shown === 0) {
+    return (
+      "The first row alone passes that, so no OFFSET returns it: select fewer or shorter columns (substr) " +
+      "for it."
+    );
+  }
   const fewer = "or select fewer rows or columns.";
   if (paging.reranked) {
     return (
@@ -283,17 +290,21 @@ function nextRowsNote(shown: number, paging: Paging): string {
 /** `body` held to `budget` characters as sent, so the client hands it to the
  * model whole instead of keeping it in a file: its last rows are left out
  * until it fits, and `more` says how many and how to read them (`Paging`).
- * Every row stays one call away. */
+ * Every row stays one call away. A field too large to fit beside any rows
+ * (a long `validation` or `connected`) is left out and named in `too_large`
+ * (shedFields), since no page of rows would make room for it. */
 export function pageRows<B extends { rows: unknown[] }>(
   body: B,
   budget: number,
   paging: Paging = {},
-): B & { more?: string } {
+): B & { more?: string; too_large?: string } {
   const size = (value: object) => sentSizeIn(value, paging.inBatch);
   if (size(body) <= budget) return body;
   const all = body.rows;
+  const lean = shedFields(body, "rows", budget, size);
+  if (size(lean) <= budget) return lean;
   const shaped = (shown: number) => ({
-    ...body,
+    ...lean,
     rows: all.slice(0, shown),
     more:
       `${all.length - shown} of ${all.length} rows were left out to keep the result under ${RESULT_CHAR_BUDGET} ` +

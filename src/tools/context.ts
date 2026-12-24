@@ -152,34 +152,83 @@ export const sentSizeIn = (value: object, query?: string) =>
 const ROW_LISTS = ["rows", "hits", "matches", "results", "files", "columns", "tables"] as const;
 
 /** What a result cut by `fitTo` says it left out. `LEFT_OUT` reads the counts
- * back, so an entry cut again keeps counting from what the tool returned. */
-const leftOutNote = (key: string, left: number, total: number, batch: boolean) =>
+ * back, so an entry cut again keeps counting from what the tool returned.
+ * With none shown, the first alone passes the budget: no smaller page
+ * returns it, so the note asks for a narrower call instead. */
+const leftOutNote = (key: string, left: number, total: number, batch: boolean, none: boolean) =>
   `${left} of ${total} ${key} were left out to keep the result under ${RESULT_CHAR_BUDGET} characters, ` +
-  "the size an agent client shows whole. Call again for the rest: fewer at a time (a smaller k or limit, " +
-  `or skip where the tool takes it${batch ? ", or fewer `queries` in one call" : ""}) or narrower ` +
-  "(a filter, fewer columns).";
+  "the size an agent client shows whole. " +
+  (none
+    ? "The first of them alone passes that, so no smaller page returns it: call again narrower " +
+      "(a filter, fewer columns)."
+    : "Call again for the rest: fewer at a time (a smaller k or limit, " +
+      `or skip where the tool takes it${batch ? ", or fewer `queries` in one call" : ""}) or narrower ` +
+      "(a filter, fewer columns).");
 const LEFT_OUT = /^(\d+) of (\d+) (\w+) were left out to keep the result under /;
+
+// The longest `more` a cut result carries, as room kept for it while the
+// fields past the budget are found (shedFields).
+const MORE_ROOM = 800;
+
+// Fields shedFields never leaves out: what names the result and what it cut.
+const KEPT_FIELDS = new Set(["more", "query", "too_large"]);
+
+/** `body` with the fields that alone keep it past `budget` beside an empty
+ * list of rows (`key`) left out, largest first, and `too_large` naming each
+ * with its size: no page of rows makes such a field smaller, so a result
+ * names it rather than offering a page that would come back no smaller. */
+export function shedFields<B extends Record<string, unknown>>(
+  body: B,
+  key: string,
+  budget: number,
+  size: (value: object) => number,
+): B & { too_large?: string } {
+  const lean: Record<string, unknown> = { ...body };
+  const shed: string[] = [];
+  const room = { too_large: "t".repeat(MORE_ROOM / 2), more: "m".repeat(MORE_ROOM) };
+  while (size({ ...lean, [key]: [], ...room }) > budget) {
+    const fields = Object.keys(lean).filter((f) => f !== key && !KEPT_FIELDS.has(f));
+    if (fields.length === 0) break;
+    const widths = fields.map((f) => toText(lean[f] ?? null).length);
+    const at = widths.indexOf(Math.max(...widths));
+    shed.push(`\`${fields[at]}\` (${widths[at]} characters)`);
+    delete lean[fields[at]!];
+  }
+  if (shed.length === 0) return body;
+  const one = shed.length === 1;
+  const named = one ? shed[0] : `${shed.slice(0, -1).join(", ")} and ${shed.at(-1)}`;
+  return {
+    ...(lean as B),
+    too_large:
+      `${named} ${one ? "was" : "were"} left out to keep the result under ${RESULT_CHAR_BUDGET} characters, ` +
+      `the size an agent client shows whole: no smaller page of rows would make room for ${one ? "it" : "them"}.`,
+  };
+}
 
 /** `value` held to `budget` characters as sent: past it, the first entries of
  * its longest list of rows that fit, with `more` saying how many were left
- * out and how to ask for them. A result with no such list comes as it is.
- * `batch` says the result is one query's entry of a batch. */
+ * out and how to ask for them, and any field too large to fit beside them
+ * left out and named in `too_large` (shedFields). A result with no such
+ * list comes as it is. `batch` says the result is one query's entry of a
+ * batch. */
 function fitTo(value: unknown, budget: number, batch = false): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   if (sentSize(value) <= budget) return value;
-  const body = value as Record<string, unknown>;
-  const lists = ROW_LISTS.filter((key) => Array.isArray(body[key]) && (body[key] as unknown[]).length > 1);
+  const whole = value as Record<string, unknown>;
+  const lists = ROW_LISTS.filter((key) => Array.isArray(whole[key]) && (whole[key] as unknown[]).length > 1);
   if (lists.length === 0) return value;
-  const key = lists.reduce((a, b) => (toText(body[a]).length >= toText(body[b]).length ? a : b));
-  const all = body[key] as unknown[];
+  const key = lists.reduce((a, b) => (toText(whole[a]).length >= toText(whole[b]).length ? a : b));
+  const all = whole[key] as unknown[];
   // A list the tool already cut is counted from what it held before.
-  const before = typeof body.more === "string" ? LEFT_OUT.exec(body.more) : null;
+  const before = typeof whole.more === "string" ? LEFT_OUT.exec(whole.more) : null;
   const earlier = before && before[3] === key ? Number(before[1]) : 0;
   const total = before && before[3] === key ? Number(before[2]) : all.length;
+  const body = shedFields(whole, key, budget, sentSize);
+  if (sentSize(body) <= budget) return body;
   const shaped = (shown: number) => ({
     ...body,
     [key]: all.slice(0, shown),
-    more: leftOutNote(key, earlier + all.length - shown, total, batch),
+    more: leftOutNote(key, earlier + all.length - shown, total, batch, shown === 0),
   });
   let lo = 0;
   let hi = all.length - 1;
