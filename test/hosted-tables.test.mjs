@@ -521,7 +521,7 @@ const PINNED = {
     "infino_join_keys(tables, database?)",
     "infino_list_databases(database?, table?)",
     "infino_hydrate(database?, table?, kind, bucket?, prefix?, format?, fts?, embed?, no_embed?, chunk?, " +
-      "if_exists?, dry_run?, notify_email?, options?)",
+      "if_exists?, json_mode?, dry_run?, notify_email?, options?)",
     "infino_hydrate_status(table, database?)",
     "infino_hydrate_cancel(table, database?)",
     "infino_find(table, query?, queries?, limit?, skip?, question?, database?)",

@@ -31,6 +31,7 @@ export interface HydrateRequest {
   no_embed?: boolean;
   chunk?: RowRecord;
   if_exists?: "refuse" | "append";
+  json_mode?: "promote" | "paths";
   dry_run?: boolean;
   notify_email?: string;
   options?: RowRecord;
@@ -72,6 +73,7 @@ export function hydrateBody(req: HydrateRequest): RowRecord {
     ...(req.no_embed !== undefined ? { no_embed: req.no_embed } : {}),
     ...(req.chunk !== undefined ? { chunk: req.chunk } : {}),
     ...(req.if_exists !== undefined ? { if_exists: req.if_exists } : {}),
+    ...(req.json_mode !== undefined ? { json_mode: req.json_mode } : {}),
     ...(req.dry_run ? { dry_run: true } : {}),
     ...(req.notify_email !== undefined ? { notify: { email: req.notify_email } } : {}),
   };
