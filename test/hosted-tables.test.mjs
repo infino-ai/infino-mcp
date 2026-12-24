@@ -404,7 +404,7 @@ test("on Infino Cloud a find matches in every full-text column, with one stateme
   assert.ok(found.ok, `${where}: ${found.text}`);
   // One statement, over the service's own route.
   assert.equal(statements(found).length, 1, where);
-  assert.equal(statements(found)[0].body.query, findInBoth("timeout", 1000), where);
+  assert.equal(statements(found)[0].body.query, findInBoth("timeout", 500), where);
   assert.equal(statements(found)[0].binding, false, where);
   // Each row once, with the columns that held the words; the total counts
   // rows, and the main column is still named.
@@ -435,7 +435,7 @@ test("on Infino Cloud a find matches in every full-text column, with one stateme
     where,
   );
   const cut = await call("infino_find", { table: "traces", query: "timeout", limit: 1 });
-  assert.equal(statements(cut)[0].body.query, findInBoth("timeout", 1000), where);
+  assert.equal(statements(cut)[0].body.query, findInBoth("timeout", 1), where);
   assert.deepEqual([cut.body.matches.length, cut.body.total, cut.body.truncated], [1, 2, true], where);
 
   // A table with one full-text column gets the statement and the result it
@@ -445,7 +445,7 @@ test("on Infino Cloud a find matches in every full-text column, with one stateme
   assert.equal(
     statements(one)[0].body.query,
     'SELECT COUNT(*) OVER () AS __infino_total, "_id", "path", "body" ' +
-      "FROM token_match('docs', 'body', 'timeout', 'and') ORDER BY _id LIMIT 1000",
+      "FROM token_match('docs', 'body', 'timeout', 'and') ORDER BY _id LIMIT 500",
     where,
   );
   assert.deepEqual(Object.keys(one.body), ["query", "table", "column", "key", "matches", "total"], where);

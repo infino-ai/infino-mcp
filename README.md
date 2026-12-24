@@ -440,7 +440,7 @@ To hold the server to the database it was pointed at, set `INFINO_MCP_SCOPE=data
 - For a table with one full-text column nothing changes: the statement and the result are the ones it always had.
 - For a table with several, `column` still names the main one, `columns` names every column matched in, and each match carries `matched_in`, the columns that held the words in that row. `total` counts rows, each once whichever columns matched, and `truncated` marks a result cut at `limit`. Matches come in a fixed order: rows matching in an earlier column of the table first, by row id within.
 - It is one statement whatever matches, so one request to the service: each column's matches by row id, grouped so a row counts once, joined to the table for the first `limit` rows.
-- On an account with the agent tools, the same statement fetches the rerank pool (the first 1,000 rows of that order, drawn from every column) and the service's grader returns the `limit` it puts first, ordered for `question`, or for the query itself when there is no `question` and `skip` is inside the pool; `over_pool` says when rows were left past the pool.
+- With `question`, on an account with the agent tools, the same statement fetches the rerank pool (the first 1,000 rows of that order, drawn from every column) and the service's grader returns the `limit` it puts first; `over_pool` says when rows were left past the pool. Without `question` a find keeps that fixed order and fetches `limit` rows, so every match can be paged with `skip`.
 - A table on Infino Cloud with no card yet has no record of which columns are indexed, and a match over an unindexed column is refused, so it is matched in its main text column alone until it has one.
 
 ### Vectors in a table beside the text

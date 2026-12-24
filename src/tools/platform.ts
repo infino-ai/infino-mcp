@@ -191,8 +191,7 @@ export function registerPlatformTools(
           .optional()
           .describe(
             "The question you are answering, in the words it was asked. With it, the service's grader orders " +
-              "the matches for that question before they come back, and the first `limit` of that order are returned. " +
-              "Absent, the grader orders them for the query itself.",
+              "the matches for that question before they come back, and the first `limit` of that order are returned.",
           ),
         ...(account ? { database: databaseArg() } : {}),
       },
@@ -207,11 +206,9 @@ export function registerPlatformTools(
           );
         }
         // One statement over every full-text column.
-        // Every query is a question: the grader orders the matches for the one
-        // the call gives, else for the query itself, while the page is within
-        // the grader's pool; a page past it is read in the statement's order.
-        const ordered = question?.trim() || ((skip ?? 0) < RERANK_POOL_ROWS ? query : undefined);
-        const found = await findRows(rowsOf(database), shape, query, { limit, skip, question: ordered });
+        // Without a question the matches keep the statement's own order, so
+        // every match can be paged and a find fetches no more than `limit`.
+        const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
         return ok({ ...from(database), ...found });
       } catch (err) {
         return failed("find", table, err, database);
