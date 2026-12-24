@@ -203,18 +203,93 @@ const TABLES_TTL_MS = 60_000;
 // The name the link lookup reads each row's key under, as a string.
 export const LINK_KEY_ALIAS = "__infino_link_key";
 
+/** `code` with its quoted text and everything inside parentheses blanked:
+ * what is left is the outermost statement, whose ORDER BY and LIMIT are the
+ * ones that order and cut its rows. */
+export function outermost(code: string): string {
+  let out = "";
+  let depth = 0;
+  for (let i = 0; i < code.length;) {
+    const c = code[i]!;
+    if (c === "'" || c === '"') {
+      const close = code.indexOf(c, i + 1);
+      const end = close < 0 ? code.length : close + 1;
+      out += " ".repeat(end - i);
+      i = end;
+      continue;
+    }
+    if (c === "(") depth += 1;
+    out += depth > 0 ? " " : c;
+    if (c === ")") depth = Math.max(0, depth - 1);
+    i += 1;
+  }
+  return out;
+}
+
+/** How the rows a result leaves out are read: the statement that returned
+ * them, as run (comments removed), and whether the service's grader ordered
+ * them. `inBatch` is the statement as sent, when it is one of a call's
+ * `queries`: the result is then measured as its entry of the batch's
+ * `results` (sentSizeIn), where it is sent. */
+export interface Paging {
+  code?: string;
+  reranked?: boolean;
+  inBatch?: string;
+}
+
+/** What a result whose first `shown` rows were kept says of the next ones:
+ * how to read them, where OFFSET pages the statement's own order and not
+ * otherwise. */
+function nextRowsNote(shown: number, paging: Paging): string {
+  const fewer = "or select fewer rows or columns.";
+  if (paging.reranked) {
+    return (
+      "The rows are in the order the service's grader gave them for the question, which OFFSET does not page: " +
+      "it skips rows of the statement's own order, not of this one. For the rest, select fewer or shorter columns " +
+      "(substr), or narrow the statement (a WHERE, a smaller k or LIMIT)."
+    );
+  }
+  if (paging.code === undefined) {
+    return (
+      `Run the statement again with OFFSET ${shown} added (to any OFFSET it has, under the same ORDER BY, and any ` +
+      `LIMIT it has lowered by ${shown}) for the next rows, ${fewer}`
+    );
+  }
+  const outer = outermost(paging.code);
+  if (!/\border\s+by\b/i.test(outer)) {
+    return (
+      "The statement has no ORDER BY, so its rows have no stable order to page by OFFSET: add an ORDER BY that " +
+      `gives every row its own place (a key last), then run it with OFFSET ${shown} for the next rows, ${fewer}`
+    );
+  }
+  const cut = /\blimit\s+(\d+)(?:\s+offset\s+(\d+))?\s*$/i.exec(outer.trimEnd());
+  if (cut) {
+    const limit = Number(cut[1]);
+    const offset = Number(cut[2] ?? 0);
+    return (
+      `Run the statement again with LIMIT ${limit - shown} OFFSET ${offset + shown}, under the same ORDER BY, ` +
+      `for the next rows (its LIMIT lowered by the ${shown} rows returned, so the pages end where it did), ${fewer}`
+    );
+  }
+  if (/\blimit\b/i.test(outer)) {
+    return (
+      `Run the statement again with OFFSET ${shown} added to any OFFSET it has and its LIMIT lowered by ${shown}, ` +
+      `under the same ORDER BY, for the next rows, ${fewer}`
+    );
+  }
+  return `Run the statement again with OFFSET ${shown} added (to any OFFSET it has, under the same ORDER BY) for the next rows, ${fewer}`;
+}
+
 /** `body` held to `budget` characters as sent, so the client hands it to the
  * model whole instead of keeping it in a file: its last rows are left out
- * until it fits, and `more` says how many and the statement that returns
- * them. Every row stays one call away. `inBatch` is the statement, when it
- * is one of a call's `queries`: the body is then measured as its entry of
- * the batch's `results` (sentSizeIn), where it is sent. */
+ * until it fits, and `more` says how many and how to read them (`Paging`).
+ * Every row stays one call away. */
 export function pageRows<B extends { rows: unknown[] }>(
   body: B,
   budget: number,
-  inBatch?: string,
+  paging: Paging = {},
 ): B & { more?: string } {
-  const size = (value: object) => sentSizeIn(value, inBatch);
+  const size = (value: object) => sentSizeIn(value, paging.inBatch);
   if (size(body) <= budget) return body;
   const all = body.rows;
   const shaped = (shown: number) => ({
@@ -222,8 +297,7 @@ export function pageRows<B extends { rows: unknown[] }>(
     rows: all.slice(0, shown),
     more:
       `${all.length - shown} of ${all.length} rows were left out to keep the result under ${RESULT_CHAR_BUDGET} ` +
-      `characters, the size an agent client shows whole. Run the statement again with OFFSET ${shown} added ` +
-      "(to any OFFSET it has, under the same ORDER BY) for the next rows, or select fewer rows or columns.",
+      `characters, the size an agent client shows whole. ${nextRowsNote(shown, paging)}`,
   });
   let lo = 0;
   let hi = all.length - 1;
@@ -518,7 +592,11 @@ export function registerSqlTool(
           took_ms: tookMs,
         },
         RESULT_CHAR_BUDGET / (asked.share ?? 1),
-        asked.share === undefined ? undefined : asked.statement,
+        {
+          code: asked.code,
+          reranked,
+          ...(asked.share === undefined ? {} : { inBatch: asked.statement }),
+        },
       ),
     );
   }
@@ -885,7 +963,7 @@ export function registerSqlTool(
                 pageRows(
                   { rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs },
                   RESULT_CHAR_BUDGET / (share ?? 1),
-                  share === undefined ? undefined : query,
+                  { code, ...(share === undefined ? {} : { inBatch: query }) },
                 ),
               );
             } catch (err) {
@@ -913,16 +991,15 @@ export function registerSqlTool(
               pageRows(
                 { rows: linked.rows, ...(linked.links ? { links: linked.links } : {}), took_ms: tookMs },
                 RESULT_CHAR_BUDGET / (share ?? 1),
-                share === undefined ? undefined : query,
+                { code, ...(share === undefined ? {} : { inBatch: query }) },
               ),
             );
           }
           return ok(
-            pageRows(
-              { rows: rows as unknown[], took_ms: tookMs },
-              RESULT_CHAR_BUDGET / (share ?? 1),
-              share === undefined ? undefined : query,
-            ),
+            pageRows({ rows: rows as unknown[], took_ms: tookMs }, RESULT_CHAR_BUDGET / (share ?? 1), {
+              code,
+              ...(share === undefined ? {} : { inBatch: query }),
+            }),
           );
         } catch (err) {
           return fail(`sql failed: ${errText(err)}`);

@@ -269,6 +269,30 @@ test("a wide result keeps every row within the budget, and says what was cut", a
   assert.ok(result.text.length < 40_000, "the result fits what a client shows inline");
 });
 
+test("rows past the budget say how to read the rest: never by OFFSET when the grader ordered them", async () => {
+  const rows = Array.from({ length: 3_000 }, (_, i) => ({ id: `d${i}`, content: `row ${i}` }));
+  const { call } = await serve(ON, {
+    sql: (body) => [
+      200,
+      { rows, validation: { valid: true }, ...(body.rerank ? { rerank: { graded: 1000 } } : {}) },
+    ],
+  });
+  const graded = await call("infino_sql", { query: SEARCH, question: "what caps the indemnity?" });
+  assert.ok(graded.ok, graded.text);
+  assert.ok(graded.body.rows.length > 0 && graded.body.rows.length < 3_000);
+  assert.match(
+    graded.body.more,
+    /the service's grader gave them for the question, which OFFSET does not page/,
+  );
+  // The same statement unordered by the grader has no ORDER BY of its own to page by.
+  const plain = await call("infino_sql", { query: SEARCH });
+  assert.ok(plain.ok, plain.text);
+  assert.match(plain.body.more, /has no ORDER BY, so its rows have no stable order to page by OFFSET/);
+  const ordered = await call("infino_sql", { query: `${SEARCH} ORDER BY id LIMIT 3000` });
+  const shown = ordered.body.rows.length;
+  assert.match(ordered.body.more, new RegExp(`LIMIT ${3_000 - shown} OFFSET ${shown},`));
+});
+
 test("a GROUP BY over a ranked search's small k is not refused here: the statement is sent", async () => {
   // The refusal of the shape is the service's own, made where it checks the rows.
   const refusal = "GROUP BY over bm25_search with a k under 300 ranks a share";

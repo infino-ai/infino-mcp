@@ -106,7 +106,7 @@ test("a table whose joins leave no room for a column keeps its columns, and name
 
 test("rows past the budget leave the last rows out, and say the OFFSET that returns them", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
-  const paged = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET);
+  const paged = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET, { code: "SELECT * FROM m ORDER BY id" });
   assert.ok(sentSize(paged) <= RESULT_CHAR_BUDGET);
   const shown = paged.rows.length;
   assert.ok(shown > 0 && shown < 300);
@@ -118,9 +118,61 @@ test("rows past the budget leave the last rows out, and say the OFFSET that retu
   assert.deepEqual(pageRows(small, RESULT_CHAR_BUDGET), small);
 });
 
+const WIDE_ROWS = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
+
+test("a statement with its own LIMIT is told the LIMIT that keeps the next page inside it", () => {
+  const paged = pageRows({ rows: WIDE_ROWS, took_ms: 1 }, RESULT_CHAR_BUDGET, {
+    code: "SELECT id, subject FROM m ORDER BY id LIMIT 300",
+  });
+  const shown = paged.rows.length;
+  assert.match(paged.more, new RegExp(`LIMIT ${300 - shown} OFFSET ${shown},`));
+  // An OFFSET the statement has is added to.
+  const later = pageRows({ rows: WIDE_ROWS, took_ms: 1 }, RESULT_CHAR_BUDGET, {
+    code: "SELECT id, subject FROM m ORDER BY id LIMIT 300 OFFSET 600",
+  });
+  const next = later.rows.length;
+  assert.match(later.more, new RegExp(`LIMIT ${300 - next} OFFSET ${600 + next},`));
+  // A LIMIT inside a subquery is not the statement's; a LIMIT it cannot read is lowered by the rows returned.
+  const inner = pageRows({ rows: WIDE_ROWS, took_ms: 1 }, RESULT_CHAR_BUDGET, {
+    code: "SELECT * FROM (SELECT * FROM m ORDER BY id LIMIT 300) s ORDER BY id",
+  });
+  assert.match(inner.more, new RegExp(`OFFSET ${inner.rows.length} added \\(to any OFFSET it has`));
+  assert.doesNotMatch(inner.more, /LIMIT/);
+  const unread = pageRows({ rows: WIDE_ROWS, took_ms: 1 }, RESULT_CHAR_BUDGET, {
+    code: "SELECT * FROM m ORDER BY id LIMIT 150 + 150",
+  });
+  assert.match(unread.more, new RegExp(`its LIMIT lowered by ${unread.rows.length}`));
+});
+
+test("a statement with no ORDER BY is told its rows have no stable order to page", () => {
+  for (const code of [
+    "SELECT id, subject FROM m",
+    // An ORDER BY inside a subquery or a quoted text orders nothing outside it.
+    "WITH s AS (SELECT * FROM m ORDER BY id) SELECT * FROM s",
+    "SELECT * FROM m WHERE subject = 'order by id'",
+  ]) {
+    const paged = pageRows({ rows: WIDE_ROWS, took_ms: 1 }, RESULT_CHAR_BUDGET, { code });
+    assert.match(paged.more, /has no ORDER BY, so its rows have no stable order to page by OFFSET/, code);
+    assert.match(paged.more, /add an ORDER BY/, code);
+  }
+});
+
+test("rows the grader ordered are not offered OFFSET paging", () => {
+  const paged = pageRows({ rows: WIDE_ROWS, took_ms: 1 }, RESULT_CHAR_BUDGET, {
+    code: "SELECT id, subject FROM m ORDER BY id LIMIT 300",
+    reranked: true,
+  });
+  assert.ok(paged.rows.length > 0 && paged.rows.length < 300);
+  assert.match(
+    paged.more,
+    /in the order the service's grader gave them for the question, which OFFSET does not page/,
+  );
+  assert.doesNotMatch(paged.more, /Run the statement again with/);
+});
+
 test("statements sent together share the budget", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
-  const half = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET / 2);
+  const half = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET / 2, { code: "SELECT * FROM m" });
   assert.ok(sentSize(half) <= RESULT_CHAR_BUDGET / 2);
 });
 
@@ -143,15 +195,14 @@ const shortRows = (n, tag) =>
 
 test("statements sent together each keep their result, and the batch as sent fits the budget", async () => {
   for (const n of [2, 3, 5]) {
-    const queries = Array.from({ length: n }, (_, i) => `SELECT * FROM t${i}`);
+    const queries = Array.from({ length: n }, (_, i) => `SELECT * FROM t${i} ORDER BY id`);
     // As infino_sql does: each statement fitted to its share, measured as its entry of the batch.
     const handler = batched("sql", async ({ query, share }) =>
       ok(
-        pageRows(
-          { rows: shortRows(2_000, query.slice(-2)), took_ms: 1 },
-          RESULT_CHAR_BUDGET / (share ?? 1),
-          share === undefined ? undefined : query,
-        ),
+        pageRows({ rows: shortRows(2_000, query.slice(-2)), took_ms: 1 }, RESULT_CHAR_BUDGET / (share ?? 1), {
+          code: query,
+          ...(share === undefined ? {} : { inBatch: query }),
+        }),
       ),
     );
     const sent = (await handler({ queries })).content[0].text;
