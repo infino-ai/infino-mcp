@@ -513,7 +513,7 @@ npx -y @infino-ai/mcp-server index .      # first run builds, later runs sync
 npx -y @infino-ai/mcp-server status .
 ```
 
-Files are cut the way [`chunk`](#cutting-text-into-chunks) cuts them. `.gitignore` is honoured; a `.cxignore` file in the same format leaves more out without touching git.
+Files are cut the way [`chunk`](#cutting-text-into-chunks) cuts them. `.gitignore` is honoured; a `.cxignore` file in the same format leaves more out without touching git. `.cxignore` is read at every level with git's precedence: the deepest matching rule wins, so a nested `!keep.log` re-includes a file a parent `.cxignore` excluded, unless a parent directory is excluded. `--no-ignore` and `--include` never override it.
 
 | Flag | Variable | What it does |
 | --- | --- | --- |

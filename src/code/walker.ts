@@ -126,7 +126,10 @@ export function walkRepo(root: string, options: WalkOptions = {}): WalkResult {
  *
  * So this one is unconditional. `--no-ignore` turns off `.gitignore`, never
  * this, and `--include` cannot re-admit what it excluded - if you wrote it
- * down, you meant it. */
+ * down, you meant it. Within `.cxignore` itself the rules are git's: layers
+ * run shallow to deep, the deepest matching rule wins, so a nested `!x`
+ * re-includes what a parent `.cxignore` excluded, unless a parent directory is
+ * excluded (nothing inside it is reached). */
 const CX_IGNORE_FILE = ".cxignore";
 
 function loadIgnoreFile(dir: string, base: string, name: string): IgnoreLayer | undefined {
@@ -139,18 +142,28 @@ function loadIgnoreFile(dir: string, base: string, name: string): IgnoreLayer | 
 }
 
 function isIgnored(relPath: string, isDir: boolean, layers: IgnoreLayer[]): boolean {
+  let ignored = false;
   for (const { base, ig } of layers) {
     // A layer only sees paths inside its own directory, relative to it.
     const sub = base === "" ? relPath : relPath.slice(base.length + 1);
     // The ignore package rejects "."-style paths; directories are tested with
     // a trailing slash so `dir/` patterns match.
-    if (sub && ig.ignores(isDir ? sub + "/" : sub)) return true;
+    if (!sub) continue;
+    // Layers run shallow to deep and the deepest matching rule wins, as in git:
+    // a nested `!keep.log` re-includes what a parent `*.log` ignored, and a
+    // deeper rule can ignore it again. A layer with no matching rule leaves
+    // the verdict alone.
+    const verdict = ig.test(isDir ? sub + "/" : sub);
+    if (verdict.ignored) ignored = true;
+    else if (verdict.unignored) ignored = false;
   }
-  return false;
+  return ignored;
 }
 
 /** Why a path is left out, or undefined when it is not: `.cxignore`'s
- * choice ("cx") cannot be overridden, git's ("git") can be by `included`. */
+ * verdict ("cx") cannot be overridden by `included` or `--no-ignore` (only by
+ * a deeper `.cxignore` negation, folded in `isIgnored`); git's ("git") can be
+ * by `included`. */
 function exclusion(
   childRel: string,
   isDir: boolean,

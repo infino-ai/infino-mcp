@@ -228,3 +228,92 @@ describe("walkAdmits", () => {
     }
   });
 });
+
+describe("nested .gitignore precedence", () => {
+  function build() {
+    file(".gitignore", "*.log\nignored-dir/\n");
+    file("sub/.gitignore", "!keep.log\n");
+    file("sub/keep.log");
+    file("sub/drop.log");
+    file("sub/deep/.gitignore", "keep.log\n");
+    file("sub/deep/keep.log");
+    file("sub/deep/other.log");
+    file("ignored-dir/.gitignore", "!keep.log\n");
+    file("ignored-dir/keep.log");
+    file("top.log");
+  }
+
+  it("lets a deeper negation re-include what a parent .gitignore ignored", () => {
+    build();
+    const paths = walkRepo(root).files.map((f) => f.path);
+    expect(paths).toContain("sub/keep.log");
+    expect(paths).not.toContain("sub/drop.log");
+    expect(paths).not.toContain("top.log");
+  });
+
+  it("lets an even deeper rule re-ignore it", () => {
+    build();
+    const paths = walkRepo(root).files.map((f) => f.path);
+    expect(paths).not.toContain("sub/deep/keep.log");
+    expect(paths).not.toContain("sub/deep/other.log");
+  });
+
+  it("cannot re-include a file inside an ignored directory", () => {
+    build();
+    const paths = walkRepo(root).files.map((f) => f.path);
+    expect(paths).not.toContain("ignored-dir/keep.log");
+  });
+
+  it("walkAdmits agrees with walkRepo", () => {
+    build();
+    const listed = new Set(walkRepo(root).files.map((f) => f.path));
+    for (const rel of [
+      "sub/keep.log",
+      "sub/drop.log",
+      "sub/deep/keep.log",
+      "sub/deep/other.log",
+      "ignored-dir/keep.log",
+      "top.log",
+    ]) {
+      expect(walkAdmits(root, rel), rel).toBe(listed.has(rel));
+    }
+    expect(walkAdmits(root, "sub/keep.log")).toBe(true);
+    expect(walkAdmits(root, "sub/deep/keep.log")).toBe(false);
+  });
+});
+
+describe("nested .cxignore precedence", () => {
+  function build() {
+    file(".cxignore", "*.log\nignored-dir/\n");
+    file("sub/.cxignore", "!keep.log\n");
+    file("sub/keep.log");
+    file("sub/drop.log");
+    file("ignored-dir/.cxignore", "!keep.log\n");
+    file("ignored-dir/keep.log");
+    file("top.log");
+  }
+
+  it("lets a nested negation re-include what a parent .cxignore excluded", () => {
+    build();
+    const paths = walkRepo(root).files.map((f) => f.path);
+    expect(paths).toContain("sub/keep.log");
+    expect(paths).not.toContain("sub/drop.log");
+    expect(paths).not.toContain("top.log");
+  });
+
+  it("cannot re-include a file inside an excluded directory", () => {
+    build();
+    expect(walkRepo(root).files.map((f) => f.path)).not.toContain("ignored-dir/keep.log");
+  });
+
+  it("holds with .gitignore off, and walkAdmits agrees with walkRepo", () => {
+    build();
+    for (const options of [{}, { respectGitignore: false }]) {
+      const listed = new Set(walkRepo(root, options).files.map((f) => f.path));
+      for (const rel of ["sub/keep.log", "sub/drop.log", "ignored-dir/keep.log", "top.log"]) {
+        expect(walkAdmits(root, rel, options), rel).toBe(listed.has(rel));
+      }
+      expect(listed.has("sub/keep.log")).toBe(true);
+    }
+  });
+});
