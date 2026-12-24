@@ -207,8 +207,11 @@ test("the listing tool is offered, read-only, on an account with the features on
   assert.equal(listing.annotations.destructiveHint, false);
   assert.deepEqual(Object.keys(listing.inputSchema.properties), ["database", "table"]);
   assert.deepEqual(listing.inputSchema.required ?? [], []);
-  // With infino_describe_columns offered, no listing of every table is offered beside it.
+  // With infino_describe_columns offered, no listing of every table is offered beside it,
+  // and the listing of the databases sends the model to describe_columns, not to a tool it lacks.
   assert.ok(!tools.some((t) => t.name === "infino_list_tables"));
+  assert.doesNotMatch(listing.description, /infino_list_tables/);
+  assert.match(listing.description, /infino_describe_columns with the question/);
   // Nothing was asked about the account's other databases at startup.
   assert.ok(!on.svc.seen.some((r) => r.route === "databases" || r.database === "archive"));
 
