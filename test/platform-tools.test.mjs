@@ -60,6 +60,17 @@ const SCHEMAS = { docs: DOCS_SCHEMA, tickets: TICKETS_SCHEMA, accounts: ACCOUNTS
  * table-wide total beside each, a read's first rows by path, then its
  * passages by id. */
 function rowsFor(query) {
+  // 2,500 rows hold "clause": the page the statement's LIMIT and OFFSET name.
+  if (query.includes("token_match('docs', 'content', 'clause'")) {
+    const [, limit, offset = "0"] = /LIMIT (\d+)(?: OFFSET (\d+))?$/.exec(query);
+    const from = Number(offset);
+    const to = Math.min(from + Number(limit), 2_500);
+    return Array.from({ length: Math.max(0, to - from) }, (_, i) => ({
+      __infino_total: 2_500,
+      _id: from + i,
+      content: "clause",
+    }));
+  }
   if (query.includes("token_match('docs'")) {
     return [
       {
@@ -248,6 +259,31 @@ test("find reads the table's shape once, then matches every word in its text col
   assert.deepEqual(again.routes, ["query_sql"]);
   assert.deepEqual(svc.seen.at(-1).body.rerank, { question: "what is capped?", k: 500 });
   assert.equal(JSON.parse(again.text).matches.length, 2);
+});
+
+test("find without a question pages through every match, past the grader's pool, fetching only `limit` rows", async () => {
+  const { svc, call } = await serve({ agent_apis: true });
+  const seen = [];
+  let skip = 0;
+  // Pages of 300 cross the 1,000 rows a grader orders, and reach the last match.
+  for (let page = 0; page < 9 && skip !== undefined; page++) {
+    const found = await call("infino_find", { table: "docs", query: "clause", limit: 300, skip });
+    assert.ok(found.ok, found.text);
+    const statement = svc.seen.at(-1).body;
+    assert.ok(!("rerank" in statement), "no grader is asked without a question");
+    assert.match(statement.query, new RegExp(`LIMIT 300${skip > 0 ? ` OFFSET ${skip}` : ""}$`));
+    const body = JSON.parse(found.text);
+    assert.ok(!("pages_end" in body), `skip ${skip}: no end of a grader's order without a question`);
+    assert.equal(body.matches.length, Math.min(300, 2_500 - skip), `skip ${skip}: a full page`);
+    seen.push(...body.matches.map((m) => m._id));
+    skip = body.next_skip;
+  }
+  assert.equal(skip, undefined, "the last page gives no next_skip");
+  assert.deepEqual(
+    seen,
+    Array.from({ length: 2_500 }, (_, i) => i),
+    "every match once, in order",
+  );
 });
 
 test("find over a table with no full-text column says so, and a table without a card is read from its schema", async () => {

@@ -349,20 +349,17 @@ test("the statements of a batch share the one size budget", async () => {
   const { call } = await serve();
   const wide = "SELECT n, body FROM bm25_search('docs', 'body', 'wide', 10)";
   // Alone, three rows of 5,000 characters fit the budget whole.
-  const alone = await call("infino_sql", { query: wide, budget: true });
+  const alone = await call("infino_sql", { query: wide });
   assert.ok(alone.ok, alone.text);
   assert.ok(!("hint" in alone.body));
   assert.ok(alone.body.rows.every((row) => row.body === WIDE));
   // Two statements have half of it each: the third row keeps its short cells.
-  const batch = await call("infino_sql", { queries: [wide, `${wide} -- again`], budget: true });
+  const batch = await call("infino_sql", { queries: [wide, `${wide} -- again`] });
   assert.ok(batch.ok, batch.text);
   for (const entry of batch.body.results) {
     assert.match(entry.hint, /1 of 3 rows carry their keys and short cells only/);
     assert.deepEqual(entry.rows[2], { n: 3 });
   }
-  // Without `budget` a batch returns every row whole, as a statement alone does.
-  const whole = await call("infino_sql", { queries: [wide, `${wide} -- again`] });
-  for (const entry of whole.body.results) assert.ok(entry.rows.every((row) => row.body === WIDE));
 });
 
 test("a search batch returns each query's own result, in order, and reports a failed one beside the rest", async () => {

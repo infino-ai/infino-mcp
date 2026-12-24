@@ -17,7 +17,9 @@ import {
   ok,
   otherDatabase,
   reachesAccount,
+  RESULT_CHAR_BUDGET,
   type ToolContext,
+  sentSize,
 } from "./context.js";
 import { rowCitation } from "./row-citation.js";
 import { fetchCard } from "../platform/table-shape.js";
@@ -27,6 +29,99 @@ import {
   DESCRIBE_COLUMNS_PATTERN_PARAM,
   DESCRIBE_COLUMNS_QUESTION_PARAM,
 } from "./supergrep-text.js";
+
+/** The cards of a question held to the result budget (RESULT_CHAR_BUDGET),
+ * so the client hands them to the model instead of keeping them in a file.
+ * The service ranks the tables for the question, most relevant first: they
+ * are kept whole in that order while they fit, and the first that does not
+ * fit keeps the columns that do, leaving its joins out when they leave no
+ * room for a column. Every table left out, and every column (and the joins)
+ * of the one cut, is named in `left_out` with the call that returns it, so
+ * the whole card is a call away. Cards that are not the service's list of
+ * tables come as they are. */
+export function fitCards(result: Record<string, unknown>): Record<string, unknown> {
+  if (sentSize(result) <= RESULT_CHAR_BUDGET) return result;
+  const cards = result.cards as { tables?: unknown } | undefined;
+  if (!cards || typeof cards !== "object" || !Array.isArray(cards.tables)) return result;
+  const tables = cards.tables as Record<string, unknown>[];
+  const nameOf = (table: Record<string, unknown>) => String(table.table ?? "");
+  const call = (name: string) => `infino_describe_columns with table "${name}" and your question`;
+  const kept: Record<string, unknown>[] = [];
+  // Every table counted as left out first, so a table kept frees its entry
+  // and the size measured is always the size sent.
+  const leftOut: {
+    table: string;
+    columns?: string[];
+    call: string;
+    joins?: string[];
+    joins_call?: string;
+  }[] = tables.map((t) => ({
+    table: nameOf(t),
+    call: call(nameOf(t)),
+  }));
+  const shaped = () => ({ ...result, cards: { ...cards, tables: kept }, left_out: leftOut });
+  const fits = () => sentSize(shaped()) <= RESULT_CHAR_BUDGET;
+  for (const table of tables) {
+    const name = nameOf(table);
+    const entry = leftOut.shift()!;
+    kept.push(table);
+    if (fits()) continue;
+    kept.pop();
+    // The first table that does not fit whole keeps the columns that do.
+    const schema = Array.isArray(table.schema) ? (table.schema as Record<string, unknown>[]) : [];
+    const part: Record<string, unknown> = { ...table, schema: [] as unknown[] };
+    const columns = schema.map((c) => String(c.name ?? ""));
+    leftOut.unshift({ ...entry, columns });
+    kept.push(part);
+    // A wide table's joins can outweigh its columns: when they leave no room
+    // for one, they are left out and named with the call that returns them.
+    const joined = Array.isArray(table.joins) && table.joins.length > 0;
+    const leaveJoinsOut = () => {
+      delete part.joins;
+      const others = [
+        ...new Set(
+          (table.joins as Record<string, unknown>[])
+            .flatMap((j) => [j.from_table, j.to_table])
+            .filter((t): t is string => typeof t === "string" && t !== name),
+        ),
+      ];
+      leftOut[0] = {
+        ...leftOut[0]!,
+        joins: others,
+        joins_call: `infino_join_keys with tables ["${name}", "<a table in joins>"]: the keys the two join on`,
+      };
+    };
+    // The columns that fit, in the card's order, up to the first that does not.
+    const keepColumns = () => {
+      for (const column of schema) {
+        (part.schema as unknown[]).push(column);
+        columns.shift();
+        if (!fits()) {
+          (part.schema as unknown[]).pop();
+          columns.unshift(String(column.name ?? ""));
+          break;
+        }
+      }
+    };
+    if (!fits() && joined) leaveJoinsOut();
+    keepColumns();
+    // Joins that fit alone can still leave no room for the first column.
+    if ((part.schema as unknown[]).length === 0 && joined && "joins" in part) {
+      leaveJoinsOut();
+      keepColumns();
+    }
+    if ((part.schema as unknown[]).length === 0) {
+      kept.pop();
+      leftOut[0] = entry;
+    } else if (columns.length === 0) {
+      // Every column kept: what is left to name is the joins, if they were left out.
+      if (leftOut[0]!.joins === undefined) leftOut.shift();
+      else delete leftOut[0]!.columns;
+    }
+    break;
+  }
+  return leftOut.length === 0 ? { ...result, cards: { ...cards, tables: kept } } : shaped();
+}
 
 export function registerAgentTools(
   server: McpServer,
@@ -95,16 +190,18 @@ export function registerAgentTools(
             } catch {
               // Not JSON: handed over as it came.
             }
-            return ok({
-              ...there,
-              question: asked,
-              cards,
-              // Tables with no card yet: describe_columns with the table
-              // answers from its schema.
-              ...(rendered.missing.length > 0 ? { missing: rendered.missing } : {}),
-              ...(rendered.vocabulary ? { vocabulary: rendered.vocabulary } : {}),
-              ...(rendered.note ? { note: rendered.note } : {}),
-            });
+            return ok(
+              fitCards({
+                ...there,
+                question: asked,
+                cards,
+                // Tables with no card yet: describe_columns with the table
+                // answers from its schema.
+                ...(rendered.missing.length > 0 ? { missing: rendered.missing } : {}),
+                ...(rendered.vocabulary ? { vocabulary: rendered.vocabulary } : {}),
+                ...(rendered.note ? { note: rendered.note } : {}),
+              }),
+            );
           }
           table = names[0]!;
         } catch (err) {
