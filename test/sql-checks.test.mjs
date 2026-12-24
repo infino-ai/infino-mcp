@@ -455,12 +455,13 @@ test("a statement reading information_schema is refused before it is sent, namin
     for (const query of ["SELECT table_name FROM information_schema.columns", "SHOW TABLES"]) {
       const result = await client.callTool({ name: "infino_sql", arguments: { query } });
       assert.ok(result.isError, query);
-      assert.match(result.content[0].text, /infino_list_tables/);
-      // With the agent tools there is no infino_describe_table to send it to.
+      // With the agent tools there is no infino_list_tables or infino_describe_table to send it to.
       if (columnsTool) {
         assert.match(result.content[0].text, /infino_describe_columns/);
+        assert.doesNotMatch(result.content[0].text, /infino_list_tables/);
         assert.doesNotMatch(result.content[0].text, /infino_describe_table\b/);
       } else {
+        assert.match(result.content[0].text, /infino_list_tables/);
         assert.match(result.content[0].text, /infino_describe_table/);
         assert.doesNotMatch(result.content[0].text, /infino_describe_columns/);
       }

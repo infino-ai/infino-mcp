@@ -206,6 +206,8 @@ export function registerPlatformTools(
           );
         }
         // One statement over every full-text column.
+        // Without a question the matches keep the statement's own order, so
+        // every match can be paged and a find fetches no more than `limit`.
         const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
         return ok({ ...from(database), ...found });
       } catch (err) {

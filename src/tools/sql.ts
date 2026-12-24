@@ -4,9 +4,9 @@
 // infino_sql: one statement, with the search functions callable inside it. On
 // Infino Cloud its rows can be checked against the question, and a join held
 // to the keys the service found. On an account with the agent tools on, a
-// read is also ordered for its question by the service's grader, and, when
-// the caller asks, held to a size budget (`budget`) and joined by the rows
-// the service's graph links to it (`expand`).
+// read is also ordered for its question by the service's grader, held to a
+// size budget as SuperGrep's sql is, and, when the caller asks, joined by the
+// rows the service's graph links to it (`expand`).
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -32,7 +32,7 @@ import {
 import { jsonify } from "../platform/json.js";
 import { overPool, overPoolNote } from "../platform/rows.js";
 import { ENGINE_ID_COLUMN, sqlIdentifier, sqlLiteral } from "../platform/table-shape.js";
-import { sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
+import { GROUP_FACTS_NOTE, sqlRulesText, VALIDATION_NOTE } from "./supergrep-text.js";
 import {
   agentErrFor,
   annotations,
@@ -44,9 +44,12 @@ import {
   otherDatabase,
   queryArgs,
   reachesAccount,
+  RESULT_CHAR_BUDGET,
   timed,
   type AgentContext,
   type ToolContext,
+  sentSizeIn,
+  shedFields,
 } from "./context.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
@@ -201,6 +204,122 @@ const TABLES_TTL_MS = 60_000;
 // The name the link lookup reads each row's key under, as a string.
 export const LINK_KEY_ALIAS = "__infino_link_key";
 
+/** `code` with its quoted text and everything inside parentheses blanked:
+ * what is left is the outermost statement, whose ORDER BY and LIMIT are the
+ * ones that order and cut its rows. */
+export function outermost(code: string): string {
+  let out = "";
+  let depth = 0;
+  for (let i = 0; i < code.length;) {
+    const c = code[i]!;
+    if (c === "'" || c === '"') {
+      const close = code.indexOf(c, i + 1);
+      const end = close < 0 ? code.length : close + 1;
+      out += " ".repeat(end - i);
+      i = end;
+      continue;
+    }
+    if (c === "(") depth += 1;
+    out += depth > 0 ? " " : c;
+    if (c === ")") depth = Math.max(0, depth - 1);
+    i += 1;
+  }
+  return out;
+}
+
+/** How the rows a result leaves out are read: the statement that returned
+ * them, as run (comments removed), and whether the service's grader ordered
+ * them. `inBatch` is the statement as sent, when it is one of a call's
+ * `queries`: the result is then measured as its entry of the batch's
+ * `results` (sentSizeIn), where it is sent. */
+export interface Paging {
+  code?: string;
+  reranked?: boolean;
+  inBatch?: string;
+}
+
+/** What a result whose first `shown` rows were kept says of the next ones:
+ * how to read them, where OFFSET pages the statement's own order and not
+ * otherwise. */
+function nextRowsNote(shown: number, paging: Paging): string {
+  if (shown === 0) {
+    return (
+      "The first row alone passes that, so no OFFSET returns it: select fewer or shorter columns (substr) " +
+      "for it."
+    );
+  }
+  const fewer = "or select fewer rows or columns.";
+  if (paging.reranked) {
+    return (
+      "The rows are in the order the service's grader gave them for the question, which OFFSET does not page: " +
+      "it skips rows of the statement's own order, not of this one. For the rest, select fewer or shorter columns " +
+      "(substr), or narrow the statement (a WHERE, a smaller k or LIMIT)."
+    );
+  }
+  if (paging.code === undefined) {
+    return (
+      `Run the statement again with OFFSET ${shown} added (to any OFFSET it has, under the same ORDER BY, and any ` +
+      `LIMIT it has lowered by ${shown}) for the next rows, ${fewer}`
+    );
+  }
+  const outer = outermost(paging.code);
+  if (!/\border\s+by\b/i.test(outer)) {
+    return (
+      "The statement has no ORDER BY, so its rows have no stable order to page by OFFSET: add an ORDER BY that " +
+      `gives every row its own place (a key last), then run it with OFFSET ${shown} for the next rows, ${fewer}`
+    );
+  }
+  const cut = /\blimit\s+(\d+)(?:\s+offset\s+(\d+))?\s*$/i.exec(outer.trimEnd());
+  if (cut) {
+    const limit = Number(cut[1]);
+    const offset = Number(cut[2] ?? 0);
+    return (
+      `Run the statement again with LIMIT ${limit - shown} OFFSET ${offset + shown}, under the same ORDER BY, ` +
+      `for the next rows (its LIMIT lowered by the ${shown} rows returned, so the pages end where it did), ${fewer}`
+    );
+  }
+  if (/\blimit\b/i.test(outer)) {
+    return (
+      `Run the statement again with OFFSET ${shown} added to any OFFSET it has and its LIMIT lowered by ${shown}, ` +
+      `under the same ORDER BY, for the next rows, ${fewer}`
+    );
+  }
+  return `Run the statement again with OFFSET ${shown} added (to any OFFSET it has, under the same ORDER BY) for the next rows, ${fewer}`;
+}
+
+/** `body` held to `budget` characters as sent, so the client hands it to the
+ * model whole instead of keeping it in a file: its last rows are left out
+ * until it fits, and `more` says how many and how to read them (`Paging`).
+ * Every row stays one call away. A field too large to fit beside any rows
+ * (a long `validation` or `connected`) is left out and named in `too_large`
+ * (shedFields), since no page of rows would make room for it. */
+export function pageRows<B extends { rows: unknown[] }>(
+  body: B,
+  budget: number,
+  paging: Paging = {},
+): B & { more?: string; too_large?: string } {
+  const size = (value: object) => sentSizeIn(value, paging.inBatch);
+  if (size(body) <= budget) return body;
+  const all = body.rows;
+  const lean = shedFields(body, "rows", budget, size);
+  if (size(lean) <= budget) return lean;
+  const shaped = (shown: number) => ({
+    ...lean,
+    rows: all.slice(0, shown),
+    more:
+      `${all.length - shown} of ${all.length} rows were left out to keep the result under ${RESULT_CHAR_BUDGET} ` +
+      `characters, the size an agent client shows whole. ${nextRowsNote(shown, paging)}`,
+  });
+  let lo = 0;
+  let hi = all.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (size(shaped(mid)) <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return shaped(lo);
+}
+
 // A statement that reads: what can be ordered, budgeted and expanded on an
 // account with the agent tools on. A write's result is returned as it came.
 const READ_STATEMENT = /^\s*(?:select|with)\b/i;
@@ -247,6 +366,15 @@ export function catalogRead(code: string): string | null {
   // Blank string values; keep double-quoted names, which can name the view.
   const names = code.replace(QUOTED_RUN, (run) => (run.startsWith('"') ? run : "''"));
   return CATALOG_VIEWS.test(names) ? "information_schema" : null;
+}
+
+/** The question a read with none is ordered for: the texts its statement
+ * embeds, the query it searches by meaning, or nothing where it embeds none. */
+function embedQuestion(embeds: Record<string, string> | undefined): string | undefined {
+  const texts = Object.values(embeds ?? {})
+    .map((t) => t.trim())
+    .filter((t) => t !== "");
+  return texts.length > 0 ? texts.join(" ") : undefined;
 }
 
 /** The statement that reads the link column `link` of the rows of `table`
@@ -399,10 +527,11 @@ export function registerSqlTool(
     return pending;
   }
 
-  // A read's result on an account with the agent tools on. As it came, unless
-  // the caller asked for more: with `budget`, the verdict's facts about a
-  // ranked aggregate's groups are folded into the rows and the rows held to
-  // the size budget; with `expand`, and a statement over one table, the rows
+  // A read's result on an account with the agent tools on, as SuperGrep's sql
+  // returns it: the verdict's facts about a ranked aggregate's groups folded
+  // into the rows and the rows held to the size budget (SQL_RESULT_CHAR_BUDGET,
+  // under the 50,000 characters past which an agent client keeps a tool's
+  // result in a file); with `expand`, and a statement over one table, the rows
   // the service's graph links to them are added, at the cost of one more
   // request. `checked` is what the service said of the rows when it was
   // asked to check or order them.
@@ -411,7 +540,6 @@ export function registerSqlTool(
       statement: string;
       code: string;
       embeds?: Record<string, string>;
-      budget?: boolean;
       expand?: boolean;
       // How many statements the call carries, when it carries `queries`:
       // they share the one size budget.
@@ -449,34 +577,39 @@ export function registerSqlTool(
         );
       } else graph = NO_CONNECTED.notOneTable;
     }
-    let out: Record<string, unknown>[] = rows;
-    let validation = checked.validation;
-    let hint: string | null = null;
-    if (asked.budget) {
-      const folded = foldValidationFacts(rows, validation);
-      const held = budgetSqlRows(
-        folded.rows,
-        (row) => jsonify(row).length,
-        SQL_RESULT_CHAR_BUDGET / (asked.share ?? 1),
-      );
-      out = held.rows;
-      validation = folded.verdict;
-      hint = sqlBudgetHint(folded.rows.length, held.budget);
-    }
+    const folded = foldValidationFacts(rows, checked.validation);
+    const held = budgetSqlRows(
+      folded.rows,
+      (row) => jsonify(row).length,
+      SQL_RESULT_CHAR_BUDGET / (asked.share ?? 1),
+    );
+    const out = held.rows;
+    const validation = folded.verdict;
+    const hint = sqlBudgetHint(folded.rows.length, held.budget);
     // Rows the grader's pool left out are said, so the rows returned are not
     // taken for every row there is.
     const reranked = checked.rerank !== undefined && checked.rerank.skipped === undefined;
     const cut = reranked ? overPool(checked.rerank) : 0;
-    return ok({
-      ...(other === undefined ? {} : { database: other }),
-      rows: out,
-      ...(hint ? { hint } : {}),
-      ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
-      ...(connected ? { connected } : graph ? { graph } : {}),
-      ...(validation ? { validation } : {}),
-      ...(linked.links ? { links: linked.links } : {}),
-      took_ms: tookMs,
-    });
+    return ok(
+      pageRows(
+        {
+          ...(other === undefined ? {} : { database: other }),
+          rows: out,
+          ...(hint ? { hint } : {}),
+          ...(cut > 0 ? { over_pool: `${overPoolNote(cut)}. ${OVER_POOL_SQL_HINT}` } : {}),
+          ...(connected ? { connected } : graph ? { graph } : {}),
+          ...(validation ? { validation } : {}),
+          ...(linked.links ? { links: linked.links } : {}),
+          took_ms: tookMs,
+        },
+        RESULT_CHAR_BUDGET / (asked.share ?? 1),
+        {
+          code: asked.code,
+          reranked,
+          ...(asked.share === undefined ? {} : { inBatch: asked.statement }),
+        },
+      ),
+    );
   }
 
   // A statement over another database of the account, named on the call. Only
@@ -549,7 +682,7 @@ export function registerSqlTool(
         );
       }
     }
-    const order = question?.trim() || undefined;
+    const order = question?.trim() || embedQuestion(asked.embeds);
     if (searched || order) {
       const t0 = performance.now();
       try {
@@ -605,11 +738,15 @@ export function registerSqlTool(
           ? "This server is read-only: one SELECT, or a WITH that only selects, per call; any other statement is refused."
           : "Any single statement is allowed, DDL/DML included.") +
         " Several read statements at once: pass `queries`." +
-        " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
-        (agentApi && agentTools ? "infino_describe_columns" : "infino_describe_table") +
-        " list the tables and their columns." +
+        (agentApi && agentTools
+          ? " A statement that reads information_schema, or a SHOW statement, is refused: call " +
+            "infino_describe_columns with your question for the cards of the tables it needs, then with a table " +
+            "for its columns."
+          : " A statement that reads information_schema, or a SHOW statement, is refused: infino_list_tables and " +
+            "infino_describe_table list the tables and their columns.") +
         (agentApi
           ? VALIDATION_NOTE +
+            (agentTools ? GROUP_FACTS_NOTE : "") +
             " A GROUP BY " +
             "over a search function with a k under 300 is refused, since its totals rank a share of the top k rather " +
             "than the table."
@@ -620,22 +757,22 @@ export function registerSqlTool(
             " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
             "`over_pool` then says when rows past the grader's pool were left out. " +
-            "Two optional arguments change a read's result, and without them nothing changes: " +
-            "`budget: true` keeps every row but " +
-            "cuts long text cells and, past a size budget, leaves rows their short cells only (`hint` says " +
-            "so), and puts `file_lines` and `term_lines` on the rows of a ranking grouped by a column where " +
-            "the service measured them" +
-            "; `expand: true` adds `connected`, the rows of other tables and facts " +
+            "A result past the tool's budget keeps every row's keys and places and cuts the text, so select " +
+            "the lines you mean rather than whole windows. " +
+            "`expand: true` adds `connected`, the rows of other tables and facts " +
             "the service's graph links to the result of a read over one table, for one more request to the " +
             "service, which may be metered."
           : "") +
         (account
           ? " With `database`, a read runs over that database of the account instead of the connected one " +
             "(infino_list_databases names them), held to that database's join keys; a statement that writes " +
-            "is refused there, and `expand` does not go with it. infino_list_tables and infino_describe_table " +
-            "read the connected database only: for another database's tables and columns, call " +
-            "infino_list_databases with `database` (and `table`)" +
-            (agentApi && agentTools ? ", or infino_describe_columns with `database`." : ".")
+            "is refused there, and `expand` does not go with it. " +
+            (agentApi && agentTools
+              ? "infino_describe_columns reads the connected database unless it is given `database`: for another " +
+                "database's tables and columns, call infino_list_databases with `database` (and `table`), or " +
+                "infino_describe_columns with `database`."
+              : "infino_list_tables and infino_describe_table read the connected database only: for another " +
+                "database's tables and columns, call infino_list_databases with `database` (and `table`).")
           : "") +
         (data
           ? " On Infino Cloud, a {{name}} placeholder that searches a table the service embedded is embedded " +
@@ -647,8 +784,8 @@ export function registerSqlTool(
           "Several read statements in one call (each a SELECT, or a WITH that only selects), run at the same " +
             "time and sharing the other arguments; the result is then `results`, one statement's result per " +
             "statement in the same order, each under its `query`, a failed or refused one as its `error`. " +
-            // `budget` is an argument only on an account with the agent tools on.
-            (agentApi && agentTools ? "With `budget`, the statements share the one size budget. " : "") +
+            // The size budget holds only on an account with the agent tools on.
+            (agentApi && agentTools ? "The statements share the one size budget. " : "") +
             "A statement that writes is refused " +
             "here: send it alone, as `query`. Use it in place of one call per statement. With it, `query` " +
             "is not read.",
@@ -671,23 +808,9 @@ export function registerSqlTool(
                     "the rows against it - the result's 'validation' then says whether they answer it and what " +
                     "is missing if not." +
                     (agentTools
-                      ? " On this account the service's grader also orders a read's rows for it."
+                      ? " On this account the service's grader also orders a read's rows for it; absent, a read " +
+                        "that embeds a text is ordered for that text."
                       : ""),
-                ),
-            }
-          : {}),
-        ...(agentApi && agentTools
-          ? {
-              budget: z
-                .boolean()
-                .optional()
-                .describe(
-                  "Reads only. true holds the result to a size budget: every row is kept, a text cell over " +
-                    "12,000 characters is cut, and once the result passes 24,000 characters the remaining rows " +
-                    "carry their short cells only, with `hint` saying what was cut. It also moves the facts the " +
-                    "check reports about a ranked aggregate's groups from `validation.groups` onto the rows, as " +
-                    "`file_lines` and `term_lines`. Absent or false, rows and `validation` come back whole, as " +
-                    "the service sent them.",
                 ),
             }
           : {}),
@@ -744,7 +867,7 @@ export function registerSqlTool(
     },
     batched(
       "sql",
-      async ({ query, embed: embeds, question, budget, expand, database, table: about, share, links }) => {
+      async ({ query, embed: embeds, question, expand, database, table: about, share, links }) => {
         // Read-only mode (INFINO_MCP_READ_ONLY): anything but a read is refused
         // here, before a placeholder is embedded or a request made. So is a
         // write among `queries` in any mode: the statements of a batch run at
@@ -774,8 +897,8 @@ export function registerSqlTool(
             `sql refused: this statement reads ${catalog}. ` +
               (elsewhere === undefined
                 ? agentic
-                  ? "List the tables with infino_list_tables, and a table's columns, or the columns a question " +
-                    "needs, with infino_describe_columns"
+                  ? "Call infino_describe_columns with your question for the cards of the tables it needs, then " +
+                    "with a table for its columns"
                   : "List the tables with infino_list_tables, and a table's columns with infino_describe_table"
                 : `List the tables of ${elsewhere} with infino_list_databases and \`database\`, and a table's ` +
                   "columns there with `database` and `table`" +
@@ -812,7 +935,6 @@ export function registerSqlTool(
             statement: query,
             code,
             embeds: texts,
-            budget,
             expand,
             share,
             links: links === true,
@@ -829,8 +951,10 @@ export function registerSqlTool(
               ? await checkedColumn(code, knownTables)
               : searchedTextColumn(code)
             : null;
-          // The grader orders a read for its question, in the call that runs it.
-          const asked = reads ? question?.trim() || undefined : undefined;
+          // The grader orders a read for its question, in the call that runs it:
+          // every query is a question, so a read without one is ordered for the
+          // texts its statement embeds.
+          const asked = reads ? question?.trim() || embedQuestion(texts) : undefined;
           if (agentApi && (searched || asked)) {
             const t0 = performance.now();
             try {
@@ -846,7 +970,13 @@ export function registerSqlTool(
                   rerank: checked.rerank,
                 });
               }
-              return ok({ rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs });
+              return ok(
+                pageRows(
+                  { rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs },
+                  RESULT_CHAR_BUDGET / (share ?? 1),
+                  { code, ...(share === undefined ? {} : { inBatch: query }) },
+                ),
+              );
             } catch (err) {
               // A statement with no text search of its own (checked against its
               // table's text column, or sent for its order alone): whatever kept
@@ -868,13 +998,20 @@ export function registerSqlTool(
           if (READ_STATEMENT.test(code)) {
             const linked =
               links === true ? await withLinks(code, rows as RowRecord[]) : { rows: rows as RowRecord[] };
-            return ok({
-              rows: linked.rows,
-              ...(linked.links ? { links: linked.links } : {}),
-              took_ms: tookMs,
-            });
+            return ok(
+              pageRows(
+                { rows: linked.rows, ...(linked.links ? { links: linked.links } : {}), took_ms: tookMs },
+                RESULT_CHAR_BUDGET / (share ?? 1),
+                { code, ...(share === undefined ? {} : { inBatch: query }) },
+              ),
+            );
           }
-          return ok({ rows, took_ms: tookMs });
+          return ok(
+            pageRows({ rows: rows as unknown[], took_ms: tookMs }, RESULT_CHAR_BUDGET / (share ?? 1), {
+              code,
+              ...(share === undefined ? {} : { inBatch: query }),
+            }),
+          );
         } catch (err) {
           return fail(`sql failed: ${errText(err)}`);
         }
