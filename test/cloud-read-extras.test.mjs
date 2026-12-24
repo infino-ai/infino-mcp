@@ -681,6 +681,19 @@ test("a search with a question asks the graph only when expand says so", async (
   const alone = await call("infino_hybrid_search", { table: "docs", query: "indemnity cap", expand: true });
   assert.ok(alone.ok, alone.text);
   assert.equal(to(alone.sent, "graph_expand").length, 1);
+  // The tool's text says so: expand is not held to `question` alone.
+  for (const text of [hybrid.description, hybrid.inputSchema.properties.expand.description]) {
+    assert.doesNotMatch(text, /Only with `question`/);
+    assert.doesNotMatch(text, /With `question`, `expand: true`/);
+  }
+  assert.match(
+    hybrid.inputSchema.properties.expand.description,
+    /^Only where the service runs the search: with `question`, or without it on a table whose vector column the service fills/,
+  );
+  assert.match(
+    hybrid.description,
+    /Wherever the service runs the search, `expand: true` also adds `connected`/,
+  );
 });
 
 test("a table whose vectors the service does not fill is ranked by keywords, and says so", async () => {

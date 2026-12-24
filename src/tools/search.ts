@@ -514,13 +514,16 @@ export function registerSearchTools(
             "from a wider pool than `k`: the service embeds the query itself, so the semantic half needs a vector " +
             "column the service fills, and a table without one is ranked by keywords alone (the result's `ranking` " +
             "says which). " +
-            "With `question`, `expand: true` also adds `connected`, the rows of other tables and facts " +
-            "the service's graph links to the hits, for one more request to the service, which may be metered. " +
-            "Without `question`, on a table whose vector column the service fills, the grader orders the hits for the query itself."
+            "Without `question`, on a table whose vector column the service fills, the service runs the search " +
+            "the same way and its grader orders the hits for the query itself, except under mode 'and'. " +
+            "Wherever the service runs the search, `expand: true` also adds `connected`, the rows of other " +
+            "tables and facts the service's graph links to the hits, for one more request to the service, " +
+            "which may be metered."
           : "") +
         (agent && account
-          ? " With `question` and `database`, the service searches that database of the account instead of " +
-            "the connected one (infino_list_databases names them); `expand` does not go with `database`."
+          ? " With `database`, the service searches that database of the account instead of the connected " +
+            "one (infino_list_databases names them), with `question` or where it runs the search without one; " +
+            "`expand` does not go with `database`."
           : "") +
         (data ? SERVICE_EMBEDS_NOTE : ""),
       inputSchema: {
@@ -568,7 +571,9 @@ export function registerSearchTools(
                 .boolean()
                 .optional()
                 .describe(
-                  "Only with `question`. true asks the service's graph for the rows of other tables and the " +
+                  "Only where the service runs the search: with `question`, or without it on a table whose " +
+                    "vector column the service fills (except under mode 'and'). true asks the service's graph " +
+                    "for the rows of other tables and the " +
                     "facts it links to the hits, returned as `connected` when it links any. It is one more " +
                     "request to the service, which may be metered, and can add up to five seconds. Absent or " +
                     "false, no such request is made.",
@@ -578,8 +583,10 @@ export function registerSearchTools(
         ...(agent && account
           ? {
               database: databaseArg(
-                "Only with `question`. Another database of the account to search instead of the connected " +
-                  "one, by the name infino_list_databases gives. Absent, the connected database.",
+                "Only where the service runs the search: with `question`, or without it on a table whose " +
+                  "vector column the service fills (except under mode 'and'). Another database of the account " +
+                  "to search instead of the connected one, by the name infino_list_databases gives. Absent, the " +
+                  "connected database.",
               ),
             }
           : {}),
