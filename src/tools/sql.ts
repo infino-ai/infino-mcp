@@ -48,7 +48,7 @@ import {
   timed,
   type AgentContext,
   type ToolContext,
-  sentSize,
+  sentSizeIn,
 } from "./context.js";
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
@@ -206,9 +206,16 @@ export const LINK_KEY_ALIAS = "__infino_link_key";
 /** `body` held to `budget` characters as sent, so the client hands it to the
  * model whole instead of keeping it in a file: its last rows are left out
  * until it fits, and `more` says how many and the statement that returns
- * them. Every row stays one call away. */
-export function pageRows<B extends { rows: unknown[] }>(body: B, budget: number): B & { more?: string } {
-  if (sentSize(body) <= budget) return body;
+ * them. Every row stays one call away. `inBatch` is the statement, when it
+ * is one of a call's `queries`: the body is then measured as its entry of
+ * the batch's `results` (sentSizeIn), where it is sent. */
+export function pageRows<B extends { rows: unknown[] }>(
+  body: B,
+  budget: number,
+  inBatch?: string,
+): B & { more?: string } {
+  const size = (value: object) => sentSizeIn(value, inBatch);
+  if (size(body) <= budget) return body;
   const all = body.rows;
   const shaped = (shown: number) => ({
     ...body,
@@ -222,7 +229,7 @@ export function pageRows<B extends { rows: unknown[] }>(body: B, budget: number)
   let hi = all.length - 1;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (sentSize(shaped(mid)) <= budget) lo = mid;
+    if (size(shaped(mid)) <= budget) lo = mid;
     else hi = mid - 1;
   }
   return shaped(lo);
@@ -511,6 +518,7 @@ export function registerSqlTool(
           took_ms: tookMs,
         },
         RESULT_CHAR_BUDGET / (asked.share ?? 1),
+        asked.share === undefined ? undefined : asked.statement,
       ),
     );
   }
@@ -877,6 +885,7 @@ export function registerSqlTool(
                 pageRows(
                   { rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs },
                   RESULT_CHAR_BUDGET / (share ?? 1),
+                  share === undefined ? undefined : query,
                 ),
               );
             } catch (err) {
@@ -904,11 +913,16 @@ export function registerSqlTool(
               pageRows(
                 { rows: linked.rows, ...(linked.links ? { links: linked.links } : {}), took_ms: tookMs },
                 RESULT_CHAR_BUDGET / (share ?? 1),
+                share === undefined ? undefined : query,
               ),
             );
           }
           return ok(
-            pageRows({ rows: rows as unknown[], took_ms: tookMs }, RESULT_CHAR_BUDGET / (share ?? 1)),
+            pageRows(
+              { rows: rows as unknown[], took_ms: tookMs },
+              RESULT_CHAR_BUDGET / (share ?? 1),
+              share === undefined ? undefined : query,
+            ),
           );
         } catch (err) {
           return fail(`sql failed: ${errText(err)}`);

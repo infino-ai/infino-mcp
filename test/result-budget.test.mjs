@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RESULT_CHAR_BUDGET, fitResult, ok, sentSize, toText } from "../dist/tools/context.js";
+import { RESULT_CHAR_BUDGET, batched, fitResult, ok, sentSize, toText } from "../dist/tools/context.js";
 import { fitCards } from "../dist/tools/agent.js";
 import { pageRows } from "../dist/tools/sql.js";
 
@@ -135,4 +135,65 @@ test("any other tool's result past the budget keeps the first entries of its lon
   // A result with no list of rows comes as it is.
   const record = { table: "docs", text: "t".repeat(60_000) };
   assert.deepEqual(fitResult(record), record);
+});
+
+/** A statement's rows: `n` rows of five short columns. */
+const shortRows = (n, tag) =>
+  Array.from({ length: n }, (_, i) => ({ id: `${tag}${i}`, a: "x", b: i, c: "yy", d: true }));
+
+test("statements sent together each keep their result, and the batch as sent fits the budget", async () => {
+  for (const n of [2, 3, 5]) {
+    const queries = Array.from({ length: n }, (_, i) => `SELECT * FROM t${i}`);
+    // As infino_sql does: each statement fitted to its share, measured as its entry of the batch.
+    const handler = batched("sql", async ({ query, share }) =>
+      ok(
+        pageRows(
+          { rows: shortRows(2_000, query.slice(-2)), took_ms: 1 },
+          RESULT_CHAR_BUDGET / (share ?? 1),
+          share === undefined ? undefined : query,
+        ),
+      ),
+    );
+    const sent = (await handler({ queries })).content[0].text;
+    const body = JSON.parse(sent);
+    assert.ok(JSON.stringify(sent).length <= RESULT_CHAR_BUDGET, `${n}: ${JSON.stringify(sent).length}`);
+    assert.deepEqual(
+      body.results.map((r) => r.query),
+      queries,
+      `${n}: every statement keeps its entry`,
+    );
+    for (const entry of body.results) {
+      assert.ok(entry.rows.length > 0, `${n}: ${entry.query} keeps rows`);
+      assert.match(entry.more, new RegExp(`^${2_000 - entry.rows.length} of 2000 rows were left out`));
+      assert.match(entry.more, new RegExp(`OFFSET ${entry.rows.length}`));
+    }
+  }
+});
+
+test("a batch of results with no share of their own is cut within each entry, never by leaving one out", async () => {
+  const queries = ["alpha", "beta", "gamma"];
+  const handler = batched("hybrid_search", async ({ query }) =>
+    ok({ table: "docs", query, hits: shortRows(2_000, query), took_ms: 1 }),
+  );
+  const sent = (await handler({ queries })).content[0].text;
+  assert.ok(JSON.stringify(sent).length <= RESULT_CHAR_BUDGET);
+  const body = JSON.parse(sent);
+  assert.deepEqual(
+    body.results.map((r) => r.query),
+    queries,
+  );
+  for (const entry of body.results) {
+    assert.ok(entry.hits.length > 0, entry.query);
+    assert.deepEqual(entry.hits, shortRows(2_000, entry.query).slice(0, entry.hits.length));
+    // Counted from the 2,000 the search returned, though the tool's own result was cut first.
+    assert.match(entry.more, new RegExp(`^${2_000 - entry.hits.length} of 2000 hits were left out`));
+    assert.match(entry.more, /fewer `queries` in one call/);
+  }
+  // A small entry beside large ones comes whole.
+  const mixed = batched("hybrid_search", async ({ query }) =>
+    ok({ table: "docs", query, hits: shortRows(query === "small" ? 3 : 2_000, query), took_ms: 1 }),
+  );
+  const out = JSON.parse((await mixed({ queries: ["big", "small"] })).content[0].text);
+  assert.deepEqual(out.results[1].hits, shortRows(3, "small"));
+  assert.ok(!("more" in out.results[1]));
 });

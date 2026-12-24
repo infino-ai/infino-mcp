@@ -134,8 +134,62 @@ export const RESULT_CHAR_BUDGET = 40_000;
  * the client wraps it. */
 export const sentSize = (value: unknown) => JSON.stringify(toText(value)).length;
 
+// A took_ms as wide as any a batch carries, so an entry is never measured
+// short of what is sent.
+const WIDEST_TOOK_MS = 9_999_999.999;
+
+/** The size of `value` as sent: alone, or, with `query`, as one entry of a
+ * batch's `results` (`batched`), nested one level deeper under its query.
+ * An entry is measured inside a batch's whole wrapper, which the entries of
+ * one batch share, so entries each held to their share of the budget by this
+ * measure stay within the budget together. */
+export const sentSizeIn = (value: object, query?: string) =>
+  query === undefined
+    ? sentSize(value)
+    : sentSize({ results: [{ query, ...value }], took_ms: WIDEST_TOOK_MS });
+
 // The lists of a result that hold its rows, in the names the tools use.
 const ROW_LISTS = ["rows", "hits", "matches", "results", "files", "columns", "tables"] as const;
+
+/** What a result cut by `fitTo` says it left out. `LEFT_OUT` reads the counts
+ * back, so an entry cut again keeps counting from what the tool returned. */
+const leftOutNote = (key: string, left: number, total: number, batch: boolean) =>
+  `${left} of ${total} ${key} were left out to keep the result under ${RESULT_CHAR_BUDGET} characters, ` +
+  "the size an agent client shows whole. Call again for the rest: fewer at a time (a smaller k or limit, " +
+  `or skip where the tool takes it${batch ? ", or fewer `queries` in one call" : ""}) or narrower ` +
+  "(a filter, fewer columns).";
+const LEFT_OUT = /^(\d+) of (\d+) (\w+) were left out to keep the result under /;
+
+/** `value` held to `budget` characters as sent: past it, the first entries of
+ * its longest list of rows that fit, with `more` saying how many were left
+ * out and how to ask for them. A result with no such list comes as it is.
+ * `batch` says the result is one query's entry of a batch. */
+function fitTo(value: unknown, budget: number, batch = false): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  if (sentSize(value) <= budget) return value;
+  const body = value as Record<string, unknown>;
+  const lists = ROW_LISTS.filter((key) => Array.isArray(body[key]) && (body[key] as unknown[]).length > 1);
+  if (lists.length === 0) return value;
+  const key = lists.reduce((a, b) => (toText(body[a]).length >= toText(body[b]).length ? a : b));
+  const all = body[key] as unknown[];
+  // A list the tool already cut is counted from what it held before.
+  const before = typeof body.more === "string" ? LEFT_OUT.exec(body.more) : null;
+  const earlier = before && before[3] === key ? Number(before[1]) : 0;
+  const total = before && before[3] === key ? Number(before[2]) : all.length;
+  const shaped = (shown: number) => ({
+    ...body,
+    [key]: all.slice(0, shown),
+    more: leftOutNote(key, earlier + all.length - shown, total, batch),
+  });
+  let lo = 0;
+  let hi = all.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (sentSize(shaped(mid)) <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return shaped(lo);
+}
 
 /** `value` held to RESULT_CHAR_BUDGET as sent, for every tool: a tool that
  * holds its own result to the budget (infino_sql, infino_describe_columns)
@@ -143,29 +197,29 @@ const ROW_LISTS = ["rows", "hits", "matches", "results", "files", "columns", "ta
  * longest list of rows that fit, with `more` saying how many were left out
  * and how to ask for them. A result with no such list comes as it is. */
 export function fitResult(value: unknown): unknown {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  if (sentSize(value) <= RESULT_CHAR_BUDGET) return value;
-  const body = value as Record<string, unknown>;
-  const lists = ROW_LISTS.filter((key) => Array.isArray(body[key]) && (body[key] as unknown[]).length > 1);
-  if (lists.length === 0) return value;
-  const key = lists.reduce((a, b) => (toText(body[a]).length >= toText(body[b]).length ? a : b));
-  const all = body[key] as unknown[];
-  const shaped = (shown: number) => ({
-    ...body,
-    [key]: all.slice(0, shown),
-    more:
-      `${all.length - shown} of ${all.length} ${key} were left out to keep the result under ` +
-      `${RESULT_CHAR_BUDGET} characters, the size an agent client shows whole. Call again for the rest: ` +
-      "fewer at a time (a smaller k or limit, or skip where the tool takes it) or narrower (a filter, fewer columns).",
+  return fitTo(value, RESULT_CHAR_BUDGET);
+}
+
+/** A batch's results held to RESULT_CHAR_BUDGET as sent, every query keeping
+ * its entry: an entry that fits a fair share comes whole, and the others are
+ * each cut to the largest share that lets the whole batch fit, within the
+ * entry (`fitTo`), never by leaving an entry out. */
+export function fitBatch(results: Record<string, unknown>[], tookMs: number) {
+  const whole = { results, took_ms: tookMs };
+  if (sentSize(whole) <= RESULT_CHAR_BUDGET) return whole;
+  const sizes = results.map((r) => sentSize(r));
+  const capped = (cap: number) => ({
+    results: results.map((r, i) => (sizes[i]! <= cap ? r : (fitTo(r, cap, true) as Record<string, unknown>))),
+    took_ms: tookMs,
   });
   let lo = 0;
-  let hi = all.length - 1;
+  let hi = Math.max(...sizes);
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (sentSize(shaped(mid)) <= RESULT_CHAR_BUDGET) lo = mid;
+    if (sentSize(capped(mid)) <= RESULT_CHAR_BUDGET) lo = mid;
     else hi = mid - 1;
   }
-  return shaped(lo);
+  return capped(lo);
 }
 
 export const ok = (value: unknown) => ({
@@ -216,14 +270,17 @@ export function batched<A extends { query?: string; queries?: string[] }>(
       const results = await Promise.all(
         queries.map((q) => single({ ...rest, query: q, share: queries.length })),
       );
-      return ok({
-        results: results.map((r, i) =>
+      // Held to the budget within each query's entry (fitBatch), so no
+      // query's result is left out whole.
+      const fitted = fitBatch(
+        results.map((r, i) =>
           "isError" in r
             ? { query: queries[i], error: r.content[0].text }
             : { query: queries[i], ...(JSON.parse(r.content[0].text) as object) },
         ),
-        took_ms: Math.round((performance.now() - t0) * 1000) / 1000,
-      });
+        Math.round((performance.now() - t0) * 1000) / 1000,
+      );
+      return { content: [{ type: "text" as const, text: toText(fitted) }] };
     }
     if (typeof query !== "string") return fail(`${tool}: give query, or queries for several at once`);
     return single({ ...rest, query });

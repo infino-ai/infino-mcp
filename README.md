@@ -402,7 +402,7 @@ On those accounts a read (a `SELECT` or `WITH`) through `infino_sql` is also ord
 
 ### Result size
 
-Every tool's result is held to 40,000 characters as sent, so it reaches the model whole: past 50,000 characters Claude Code and Hermes keep a result in a file and hand the model only its path, and a client may count the result after escaping it into a JSON string, as Hermes does, so the 40,000 is measured on the escaped text. `infino_sql` and `infino_describe_columns` fit their own results, as above. Any other result past it keeps the first entries of its longest list of rows (`rows`, `hits`, `matches`, ...) that fit, and `more` says how many were left out and how to ask for them.
+Every tool's result is held to 40,000 characters as sent, so it reaches the model whole: past 50,000 characters Claude Code and Hermes keep a result in a file and hand the model only its path, and a client may count the result after escaping it into a JSON string, as Hermes does, so the 40,000 is measured on the escaped text. `infino_sql` and `infino_describe_columns` fit their own results, as above. Any other result past it keeps the first entries of its longest list of rows (`rows`, `hits`, `matches`, ...) that fit, and `more` says how many were left out and how to ask for them. A call with `queries` keeps every query's entry: one past its share of the budget is cut within itself, the same way, never left out whole.
 
 ### Agent tools (Infino Cloud)
 
