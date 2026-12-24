@@ -609,6 +609,10 @@ export function registerSearchTools(
           }
         } catch {
           // The search below reads the table itself, and says why it cannot.
+          // The failed read is not kept, as searchForQuestion keeps none: a
+          // failure that passes leaves the next search ordered by default.
+          if (other === undefined) shapes.delete(table);
+          else data!.forget(other, table);
         }
       }
       if (other !== undefined && !asked) {

@@ -48,7 +48,7 @@ const SCHEMAS = {
 /** A stand-in for the service. `script` answers the routes a test cares
  * about, each a function of the request's body returning `[status, body]`:
  * `sql` (query_sql), `graph` (graph_expand), `search` (hybrid_search and
- * bm25_search). Absent, query_sql answers one row with a verdict, the graph
+ * bm25_search), `schema` (schema; undefined answers from SCHEMAS). Absent, query_sql answers one row with a verdict, the graph
  * reaches nothing, and a search returns two hits. */
 async function standIn(features, script = {}) {
   const seen = [];
@@ -75,6 +75,8 @@ async function standIn(features, script = {}) {
       if (route === "graph_expand")
         return send(...(script.graph?.(body) ?? [200, { connected: [], seeds: 0 }]));
       if (route === "schema") {
+        const scripted = script.schema?.(body);
+        if (scripted) return send(...scripted);
         const fields = SCHEMAS[body.table_name];
         return fields ? send(200, fields) : send(404, { error: `table ${body.table_name} not found` });
       }
@@ -733,4 +735,20 @@ test("without a question, a search the service runs is ordered for the query its
   const off = await (await serve(OFF)).call("infino_hybrid_search", args);
   assert.ok(off.sent.length > 0);
   assert.ok(off.sent.every((r) => r.binding));
+});
+
+test("a table's shape that fails to read once does not turn off the default order for the session", async () => {
+  const args = { table: "docs", query: "indemnity cap", k: 3, columns: ["id"] };
+  let failures = 1;
+  const { call } = await serve(ON, {
+    schema: () => (failures-- > 0 ? [500, { error: "the schema could not be read" }] : undefined),
+  });
+  // The shape cannot be read: the search runs in the binding, which the stand-in cannot answer.
+  const first = await call("infino_hybrid_search", args);
+  assert.deepEqual(to(first.sent, "hybrid_search"), []);
+  // The next search reads the shape again, and the service orders it for the query.
+  const second = await call("infino_hybrid_search", args);
+  assert.ok(second.ok, second.text);
+  assert.ok(to(second.sent, "schema").length > 0, "the shape is read again");
+  assert.deepEqual(to(second.sent, "hybrid_search")[0].body.rerank, { question: "indemnity cap", k: 3 });
 });
