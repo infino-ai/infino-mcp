@@ -104,6 +104,35 @@ test("a table whose joins leave no room for a column keeps its columns, and name
   assert.equal(part.schema.length + (entry.columns?.length ?? 0), 40, "every column is kept or named");
 });
 
+test("joins that fit but leave no room for a column are left out, and the column kept", () => {
+  const events = card("events", 3, 8_000);
+  events.joins = Array.from({ length: 120 }, (_, i) => ({
+    from_table: "events",
+    from_column: `c${i}`,
+    to_table: i % 2 ? "accounts" : "visitors",
+    to_column: "id",
+    inclusion: 1,
+    coverage: 0.5,
+    verified: true,
+  }));
+  // The card with its joins and no column fits; with its first column it does not.
+  const joins = sentSize({ question: "q", cards: { dataset: "d", tables: [{ ...events, schema: [] }] } });
+  assert.ok(joins > 30_000 && joins < 36_000, `about 33k characters of joins as sent: ${joins}`);
+  assert.ok(joins + 8_000 > RESULT_CHAR_BUDGET);
+  const fitted = fitCards({ question: "q", cards: { dataset: "d", tables: [events] } });
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET);
+  // The table is kept, with columns, rather than left out whole.
+  assert.equal(fitted.cards.tables.length, 1);
+  const part = fitted.cards.tables[0];
+  assert.equal(part.table, "events");
+  assert.ok(!("joins" in part), "the joins are left out");
+  assert.ok(part.schema.length > 0, "a column is kept");
+  const entry = fitted.left_out.find((e) => e.table === "events");
+  assert.deepEqual(entry.joins.sort(), ["accounts", "visitors"]);
+  assert.match(entry.joins_call, /^infino_join_keys with tables \["events", /);
+  assert.equal(part.schema.length + (entry.columns?.length ?? 0), 3, "every column is kept or named");
+});
+
 test("rows past the budget leave the last rows out, and say the OFFSET that returns them", () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: `M${i}`, subject: "s".repeat(300) }));
   const paged = pageRows({ rows, took_ms: 1 }, RESULT_CHAR_BUDGET, { code: "SELECT * FROM m ORDER BY id" });

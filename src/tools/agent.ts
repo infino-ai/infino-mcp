@@ -75,7 +75,8 @@ export function fitCards(result: Record<string, unknown>): Record<string, unknow
     kept.push(part);
     // A wide table's joins can outweigh its columns: when they leave no room
     // for one, they are left out and named with the call that returns them.
-    if (!fits() && Array.isArray(table.joins) && table.joins.length > 0) {
+    const joined = Array.isArray(table.joins) && table.joins.length > 0;
+    const leaveJoinsOut = () => {
       delete part.joins;
       const others = [
         ...new Set(
@@ -89,15 +90,25 @@ export function fitCards(result: Record<string, unknown>): Record<string, unknow
         joins: others,
         joins_call: `infino_join_keys with tables ["${name}", "<a table in joins>"]: the keys the two join on`,
       };
-    }
-    for (const column of schema) {
-      (part.schema as unknown[]).push(column);
-      columns.shift();
-      if (!fits()) {
-        (part.schema as unknown[]).pop();
-        columns.unshift(String(column.name ?? ""));
-        break;
+    };
+    // The columns that fit, in the card's order, up to the first that does not.
+    const keepColumns = () => {
+      for (const column of schema) {
+        (part.schema as unknown[]).push(column);
+        columns.shift();
+        if (!fits()) {
+          (part.schema as unknown[]).pop();
+          columns.unshift(String(column.name ?? ""));
+          break;
+        }
       }
+    };
+    if (!fits() && joined) leaveJoinsOut();
+    keepColumns();
+    // Joins that fit alone can still leave no room for the first column.
+    if ((part.schema as unknown[]).length === 0 && joined && "joins" in part) {
+      leaveJoinsOut();
+      keepColumns();
     }
     if ((part.schema as unknown[]).length === 0) {
       kept.pop();
