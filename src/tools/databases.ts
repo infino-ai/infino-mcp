@@ -34,8 +34,8 @@ export function registerDatabaseTools(server: McpServer, { hosted, data }: ToolC
         "the one the other tools act on; with database, that database's tables; with database and table, the " +
         "table's columns with their types, which columns are full-text indexed, the vector column and what it " +
         "embeds, and the column that names a row. Call it before the first query over another database; the " +
-        "tools that take `database` then read it. infino_list_tables stays the listing of the connected " +
-        "database.",
+        "tools that take `database` then read it. For the tables a question needs in the connected database, " +
+        "call infino_describe_columns with the question: it returns their cards.",
       inputSchema: {
         database: z
           .string()

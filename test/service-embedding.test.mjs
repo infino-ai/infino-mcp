@@ -221,7 +221,11 @@ test("infino_sql leaves the placeholder of a table the service embedded for the 
     {
       route: "query_sql",
       binding: false,
-      body: { query: `SELECT id FROM vector_search('docs', 'embedding', {{q:"rust jobs"}}, 5)` },
+      // Every query is a question: the read is ordered for the text it embeds.
+      body: {
+        query: `SELECT id FROM vector_search('docs', 'embedding', {{q:"rust jobs"}}, 5)`,
+        rerank: { question: "rust jobs" },
+      },
     },
   ]);
   assert.deepEqual(first.embedded, [], "this server's embedder is not asked");
@@ -271,6 +275,7 @@ test("each placeholder is embedded by whoever embedded the table it searches", a
         `SELECT id FROM vector_search('docs', 'embedding', {{q:"rust jobs"}}, 5) UNION ALL ` +
         `SELECT id FROM vector_search('notes', 'vec', ${literal("rust jobs")}, 5) UNION ALL ` +
         `SELECT id FROM vector_search('notes', 'vec', ${literal("go jobs")}, 5)`,
+      rerank: { question: "rust jobs go jobs" },
     },
   });
   assert.deepEqual(result.embedded, ["rust jobs", "go jobs"]);
@@ -484,23 +489,31 @@ test("a table this server embedded is searched as it always was, on either kind 
     // With the features on, the service is asked once who embeds a query for
     // the column; it says not the service, and that is the one request more.
     const first = { ...(await on.call(tool, args)) };
-    if (tool === "infino_sql") first.sent = checkReads(first.sent);
+    if (tool === "infino_sql") {
+      // Every query is a question: with the features on, the read goes to the
+      // service, its vector embedded here as before, ordered for the text.
+      const read = first.sent.filter((r) => !r.binding).at(-1);
+      assert.equal(read.route, "query_sql", tool);
+      assert.ok(carries(read.body), tool);
+      assert.deepEqual(read.body.rerank, { question: "rust jobs" }, tool);
+      assert.ok(first.embedded.includes("rust jobs"), tool);
+      continue;
+    }
     const second = { ...(await on.call(tool, args)) };
     if (tool === "infino_sql") second.sent = checkReads(second.sent);
     const check = { route: "vector_search", binding: false, body: CHECK("notes", "vec") };
-    // A hybrid search that names no column also asks the table's shape which
-    // column is full-text indexed, on each call while it is not served.
-    const shape = tool === "infino_hybrid_search" ? [SHAPE("notes")] : [];
+    // A hybrid search also asks the table's shape (whether the service runs
+    // the whole search, and which column is full-text indexed) while it is
+    // not served: those reads aside, the service is asked nothing more.
+    const isShape = (r) => JSON.stringify(r) === JSON.stringify(SHAPE("notes"));
+    const asked = (sent) => sent.filter((r) => !r.binding && !isShape(r));
+    if (tool === "infino_hybrid_search") assert.ok(first.sent.some(isShape), tool);
     assert.deepEqual(
-      first.sent.filter((r) => !r.binding),
-      tool === LOCAL_CALLS[0].tool ? [check] : shape,
+      asked(first.sent),
+      tool === LOCAL_CALLS[0].tool ? [check] : [],
       `${tool}: asked once, on the first call that needs it`,
     );
-    assert.deepEqual(
-      second.sent.filter((r) => !r.binding),
-      shape,
-      tool,
-    );
+    assert.deepEqual(asked(second.sent), [], tool);
     // The binding is sent the same request, with the same vector, and the
     // tool says the same thing. (infino_sql on such an account also lists the
     // tables for its join check, as it does on main.)
@@ -575,14 +588,17 @@ test("a check the service cannot answer fails the call as temporary, embeds noth
     const first = await call(tool, args);
     assert.ok(!first.ok, tool);
     assert.equal(first.text, `${op} failed: ${UNAVAILABLE}`);
-    const asked = first.sent.filter((r) => !r.binding);
+    // A hybrid search first reads the table's shape, to see whether the
+    // service runs the whole search; the stand-in cannot describe it.
+    const shapeRead = (r) => ["schema", "table_card", "hydrate"].includes(r.route);
+    const asked = first.sent.filter((r) => !r.binding && !shapeRead(r));
     assert.deepEqual(asked, [{ route: "vector_search", binding: false, body: CHECK("flaky", "embedding") }]);
     assert.ok(!first.sent.some((r) => r.route === route && r !== asked[0]), `${tool} searched`);
     assert.deepEqual(first.embedded, [], tool);
     // Not kept: the next call asks again, hears yes, and the service embeds.
     const second = await call(tool, args);
     assert.ok(second.ok, second.text);
-    const again = second.sent.filter((r) => !r.binding);
+    const again = second.sent.filter((r) => !r.binding && !shapeRead(r));
     assert.deepEqual(again[0].body, CHECK("flaky", "embedding"));
     assert.equal(again.at(-1).route, route);
     assert.ok(JSON.stringify(again.at(-1).body).includes("rust jobs"), tool);

@@ -512,11 +512,11 @@ const PINNED = {
   local: bindingTools(),
   "hosted, agent tools": [
     // A table is read from its card here: infino_describe_columns replaces
-    // infino_describe_table, and a question may name no table.
+    // infino_list_tables and infino_describe_table, and a question may name no table.
     ...bindingTools({
       hybrid: ", question?, expand?, database?",
-      sql: ", question?, budget?, expand?, database?, table?, links?",
-    }).filter((tool) => tool !== "infino_describe_table(table)"),
+      sql: ", question?, expand?, database?, table?, links?",
+    }).filter((tool) => tool !== "infino_list_tables()" && tool !== "infino_describe_table(table)"),
     "infino_describe_columns(question?, table?, pattern?, limit?, database?)",
     "infino_join_keys(tables, database?)",
     "infino_list_databases(database?, table?)",
