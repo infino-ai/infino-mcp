@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The Infino Authors
 //
-// The checks infino_sql runs on an Infino Cloud connection: a query that
-// searches a text column has its rows checked against its question, and on an
+// The checks infino_sql runs on an Infino Cloud connection: every read over a
+// table has its rows checked against its question (against the column its text
+// search names, else its table's main text column), and on an
 // account with the agent tools on, a statement that joins tables without a key
 // the service found is refused with the keys. Unit-level over the join gate
 // and the HTTPS client, and end to end: the built server spawned over stdio
@@ -18,7 +19,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { AgentApi, AgentApiError, searchedTextColumn, validationUnavailable } from "../dist/agent-api.js";
 import { joinGate, joinsTables, withoutComments } from "../dist/join-gate.js";
-import { LINK_KEY_ALIAS, linkLookupSql } from "../dist/tools/sql.js";
+import { LINK_KEY_ALIAS, catalogRead, linkLookupSql } from "../dist/tools/sql.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -252,6 +253,36 @@ test("the link lookup quotes a table's own key the same way, quotes doubled", ()
   );
 });
 
+// --- the catalog views, unit-level ------------------------------------------
+
+test("a statement reading information_schema, or a SHOW statement, reads the catalog's views", () => {
+  for (const sql of [
+    "SELECT table_name, column_name FROM information_schema.columns WHERE column_name ILIKE '%app%' LIMIT 50",
+    'SELECT * FROM "information_schema"."tables"',
+    "select * from INFORMATION_SCHEMA.TABLES",
+    "WITH c AS (SELECT * FROM information_schema.columns) SELECT count(*) FROM c",
+    // An apostrophe in a double-quoted name must not pair with a later quote.
+    `SELECT "don't" FROM information_schema.columns WHERE x = 'a'`,
+  ]) {
+    assert.equal(catalogRead(withoutComments(sql)), "information_schema", sql);
+  }
+  for (const sql of ["SHOW TABLES", "  show columns from events", "SHOW CREATE TABLE events"]) {
+    assert.equal(catalogRead(withoutComments(sql)), "a SHOW statement", sql);
+  }
+});
+
+test("a value or a comment naming information_schema is not a read of it", () => {
+  for (const sql of [
+    "SELECT * FROM events WHERE note = 'see information_schema.columns'",
+    `SELECT "it's" FROM events WHERE note = 'information_schema'`,
+    "SELECT * FROM events -- not information_schema",
+    "SELECT show_count FROM events",
+    "DESCRIBE events",
+  ]) {
+    assert.equal(catalogRead(withoutComments(sql)), null, sql);
+  }
+});
+
 // --- the server, end to end -------------------------------------------------
 
 /** A stand-in for the service: the features route answers `features`, the
@@ -270,6 +301,14 @@ async function standIn(features, sqlRefusal) {
       };
       if (req.url === "/v1/account/features") return send(200, features);
       if (req.url === "/v1/list_tables/catalog") return send(200, ["events", "visitors"]);
+      // The tables' schemas, with no card: events' text column is read off its type.
+      if (req.url === "/v1/schema/catalog") {
+        const table = JSON.parse(body).table_name;
+        return send(200, [
+          { name: "id", type: "int64" },
+          ...(table === "events" ? [{ name: "body", type: "large_utf8" }] : []),
+        ]);
+      }
       if (req.url === "/v1/join_keys/catalog") {
         return send(200, {
           joins: [
@@ -328,6 +367,52 @@ test("a text search on Cloud comes back with its verdict, whatever the account's
   }
 });
 
+test("without the agent tools, a read with no text search of its own runs unchecked", async () => {
+  const { client, svc } = await serve({ agent_apis: false });
+  // The stand-in answers no binding read, so only what was asked is checked.
+  await client.callTool({
+    name: "infino_sql",
+    arguments: { query: "SELECT id FROM events WHERE id > 1", question: "who frobnicates?" },
+  });
+  const checked = svc.seen.filter((r) => r.url === "/v1/query_sql/catalog").map((r) => JSON.parse(r.body));
+  assert.ok(
+    checked.every((b) => b.validate === undefined),
+    JSON.stringify(checked),
+  );
+});
+
+test("with the agent tools, a read with no text search is checked too, against its table's main text column", async () => {
+  const { client, svc } = await serve({ agent_apis: true });
+  const result = await client.callTool({
+    name: "infino_sql",
+    arguments: { query: "SELECT id FROM events WHERE id > 1", question: "who frobnicates?" },
+  });
+  assert.ok(!result.isError, result.content[0].text);
+  assert.deepEqual(JSON.parse(result.content[0].text).validation.absent, ["frobnicate"]);
+  const sent = JSON.parse(svc.seen.find((r) => r.url === "/v1/query_sql/catalog").body);
+  assert.deepEqual(sent.validate, { table_name: "events", field_name: "body", question: "who frobnicates?" });
+});
+
+test("a read over a table with no text column runs without a check", async () => {
+  const { client, svc } = await serve({ agent_apis: false });
+  await client.callTool({
+    name: "infino_sql",
+    arguments: { query: "SELECT id FROM visitors", question: "q?" },
+  });
+  const checked = svc.seen.filter((r) => r.url === "/v1/query_sql/catalog").map((r) => JSON.parse(r.body));
+  assert.ok(
+    checked.every((b) => b.validate === undefined),
+    JSON.stringify(checked),
+  );
+});
+
+test("the tool text tells the agent to pass its question, in SuperGrep's words", async () => {
+  const { client } = await serve({ agent_apis: false });
+  const sql = (await client.listTools()).tools.find((t) => t.name === "infino_sql");
+  assert.match(sql.description, /Pass the question you are answering as 'question'/);
+  assert.match(sql.description, /Query again on a refusal rather than answering from it/);
+});
+
 test("the service's refusal of a statement reaches the caller in its words", async () => {
   const { client } = await serve(
     { agent_apis: false },
@@ -359,4 +444,28 @@ test("without the agent tools, a join is not checked and the tool text does not 
     arguments: { query: "SELECT * FROM events e JOIN visitors v ON e.account = v.account" },
   });
   assert.ok(!svc.seen.some((r) => r.url === "/v1/join_keys/catalog"));
+});
+
+test("a statement reading information_schema is refused before it is sent, naming the tools to use", async () => {
+  for (const [features, columnsTool] of [
+    [{ agent_apis: true }, true],
+    [{ agent_apis: false }, false],
+  ]) {
+    const { client, svc } = await serve(features);
+    for (const query of ["SELECT table_name FROM information_schema.columns", "SHOW TABLES"]) {
+      const result = await client.callTool({ name: "infino_sql", arguments: { query } });
+      assert.ok(result.isError, query);
+      // With the agent tools there is no infino_list_tables or infino_describe_table to send it to.
+      if (columnsTool) {
+        assert.match(result.content[0].text, /infino_describe_columns/);
+        assert.doesNotMatch(result.content[0].text, /infino_list_tables/);
+        assert.doesNotMatch(result.content[0].text, /infino_describe_table\b/);
+      } else {
+        assert.match(result.content[0].text, /infino_list_tables/);
+        assert.match(result.content[0].text, /infino_describe_table/);
+        assert.doesNotMatch(result.content[0].text, /infino_describe_columns/);
+      }
+    }
+    assert.ok(!svc.seen.some((r) => r.url === "/v1/query_sql/catalog"), "the refused statements never ran");
+  }
 });

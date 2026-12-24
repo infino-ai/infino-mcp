@@ -4,8 +4,8 @@
 // What infino_sql and infino_hybrid_search add on an Infino Cloud account
 // with the agent tools on, end to end: the built server spawned over stdio
 // against a local stand-in for the service. For infino_sql: a read ordered
-// by the service's grader for its question; with `budget`, the size budget
-// and the verdict's facts folded into the rows; with `expand`, the rows the
+// by the service's grader for its question; always, the size budget and the
+// verdict's facts folded into the rows; with `expand`, the rows the
 // service's graph links to a result. For infino_hybrid_search: the search
 // run by the service when a question is given, expanded when asked. And
 // what stays as it was: a call with the arguments the tools always took, a
@@ -48,7 +48,7 @@ const SCHEMAS = {
 /** A stand-in for the service. `script` answers the routes a test cares
  * about, each a function of the request's body returning `[status, body]`:
  * `sql` (query_sql), `graph` (graph_expand), `search` (hybrid_search and
- * bm25_search). Absent, query_sql answers one row with a verdict, the graph
+ * bm25_search), `schema` (schema; undefined answers from SCHEMAS). Absent, query_sql answers one row with a verdict, the graph
  * reaches nothing, and a search returns two hits. */
 async function standIn(features, script = {}) {
   const seen = [];
@@ -75,6 +75,8 @@ async function standIn(features, script = {}) {
       if (route === "graph_expand")
         return send(...(script.graph?.(body) ?? [200, { connected: [], seeds: 0 }]));
       if (route === "schema") {
+        const scripted = script.schema?.(body);
+        if (scripted) return send(...scripted);
         const fields = SCHEMAS[body.table_name];
         return fields ? send(200, fields) : send(404, { error: `table ${body.table_name} not found` });
       }
@@ -188,17 +190,18 @@ test("a service that offers no rerank is asked again without one, and the check 
   assert.ok(!("rerank" in to(second.sent, "query_sql")[0].body));
 });
 
-test("a question on a statement with no text search is sent for its order alone", async () => {
+test("a statement with no text search is checked against its table's text column, and ordered for its question", async () => {
   const { call } = await serve(ON, { sql: () => [200, { rows: [{ id: "b" }, { id: "a" }] }] });
   const query = "SELECT id FROM docs WHERE id <> 'z'";
   const result = await call("infino_sql", { query, question: "which documents matter?" });
   assert.ok(result.ok, result.text);
   assert.deepEqual(to(result.sent, "query_sql")[0].body, {
     query,
+    validate: { table_name: "docs", field_name: "content", question: "which documents matter?" },
     rerank: { question: "which documents matter?" },
   });
-  // Nothing was checked, so no verdict is reported.
-  assert.deepEqual(Object.keys(result.body), ["rows", "took_ms"]);
+  // The rows were checked, so the verdict the service gave (none here) is reported.
+  assert.deepEqual(Object.keys(result.body), ["rows", "validation", "took_ms"]);
   assert.deepEqual(result.body.rows, [{ id: "b" }, { id: "a" }]);
 });
 
@@ -237,7 +240,7 @@ test("the verdict's facts about a ranked aggregate's groups are folded into the 
       },
     ],
   });
-  const result = await call("infino_sql", { query, budget: true });
+  const result = await call("infino_sql", { query });
   assert.ok(result.ok, result.text);
   assert.deepEqual(to(result.sent, "graph_expand"), [], "a budget asks nothing more of the service");
   assert.deepEqual(result.body.rows, [
@@ -252,10 +255,10 @@ test("the verdict's facts about a ranked aggregate's groups are folded into the 
   });
 });
 
-test("with budget, a wide result keeps every row within the budget, and says what was cut", async () => {
+test("a wide result keeps every row within the budget, and says what was cut", async () => {
   const rows = Array.from({ length: 4 }, (_, i) => ({ id: `d${i}`, content: "x".repeat(13_000) }));
   const { call } = await serve(ON, { sql: () => [200, { rows, validation: { valid: true } }] });
-  const result = await call("infino_sql", { query: SEARCH, budget: true });
+  const result = await call("infino_sql", { query: SEARCH });
   assert.deepEqual(Object.keys(result.body ?? {}), ["rows", "hint", "validation", "took_ms"]);
   assert.ok(result.ok, result.text);
   assert.equal(result.body.rows.length, 4);
@@ -266,6 +269,30 @@ test("with budget, a wide result keeps every row within the budget, and says wha
   assert.match(result.body.hint, /3 of 4 rows carry their keys and short cells only/);
   assert.match(result.body.hint, /4 long text cells were cut at 12000 characters/);
   assert.ok(result.text.length < 40_000, "the result fits what a client shows inline");
+});
+
+test("rows past the budget say how to read the rest: never by OFFSET when the grader ordered them", async () => {
+  const rows = Array.from({ length: 3_000 }, (_, i) => ({ id: `d${i}`, content: `row ${i}` }));
+  const { call } = await serve(ON, {
+    sql: (body) => [
+      200,
+      { rows, validation: { valid: true }, ...(body.rerank ? { rerank: { graded: 1000 } } : {}) },
+    ],
+  });
+  const graded = await call("infino_sql", { query: SEARCH, question: "what caps the indemnity?" });
+  assert.ok(graded.ok, graded.text);
+  assert.ok(graded.body.rows.length > 0 && graded.body.rows.length < 3_000);
+  assert.match(
+    graded.body.more,
+    /the service's grader gave them for the question, which OFFSET does not page/,
+  );
+  // The same statement unordered by the grader has no ORDER BY of its own to page by.
+  const plain = await call("infino_sql", { query: SEARCH });
+  assert.ok(plain.ok, plain.text);
+  assert.match(plain.body.more, /has no ORDER BY, so its rows have no stable order to page by OFFSET/);
+  const ordered = await call("infino_sql", { query: `${SEARCH} ORDER BY id LIMIT 3000` });
+  const shown = ordered.body.rows.length;
+  assert.match(ordered.body.more, new RegExp(`LIMIT ${3_000 - shown} OFFSET ${shown},`));
 });
 
 test("a GROUP BY over a ranked search's small k is not refused here: the statement is sent", async () => {
@@ -281,14 +308,21 @@ test("a GROUP BY over a ranked search's small k is not refused here: the stateme
   assert.ok(!result.ok);
   assert.match(result.text, /^sql failed: .*ranks a share/);
   assert.doesNotMatch(result.text, /sql refused/);
-  // A search by meaning has no text column to check: it goes to the binding
-  // as written, as it always has.
+  // A search by meaning names no text column of its own: it is checked
+  // against its table's main text column, as any read is; refused here, it
+  // then goes to the binding as written, as it always has.
   const byMeaning = await call("infino_sql", {
     query: "SELECT id, count(*) FROM vector_search('docs', 'embedding', '0.1,0.2', 20) GROUP BY id",
   });
   assert.deepEqual(
     byMeaning.sent.map((r) => [r.route, r.binding]),
-    [["query_sql", true]],
+    [
+      ["schema", false],
+      ["table_card", false],
+      ["hydrate", false],
+      ["query_sql", false],
+      ["query_sql", true],
+    ],
   );
 });
 
@@ -434,10 +468,9 @@ test("with expand and nothing connected, `graph` says why in one sentence, and o
 
 // --- infino_sql: what stays as it was ---------------------------------------------
 
-test("with the arguments it always took, a checked read sends and returns what it did", async () => {
-  // A result that every opt-in would change: a cell past the cell cap, rows
-  // past the budget, a verdict carrying group facts, and a graph with rows
-  // to add.
+test("with the arguments it always took, a checked read sends what it did, held to the budget", async () => {
+  // A result past the cell cap and the budget, a verdict carrying group facts,
+  // and a graph with rows to add, which only `expand` asks for.
   const wide = [
     { id: "a", n: 1, content: "x".repeat(13_000) },
     { id: "b", n: 2, content: "y".repeat(13_000) },
@@ -460,10 +493,11 @@ test("with the arguments it always took, a checked read sends and returns what i
     ],
   );
   assert.deepEqual(to(result.sent, "query_sql")[0].body, { query: SEARCH, validate: VALIDATE });
-  assert.deepEqual(Object.keys(result.body), ["rows", "validation", "took_ms"]);
-  assert.deepEqual(result.body, { rows: wide, validation, took_ms: result.body.took_ms });
-  assert.equal(result.body.rows[0].content.length, 13_000, "a long cell is not cut");
-  assert.equal(result.body.validation.groups.length, 1, "the verdict's groups stay where they came");
+  assert.deepEqual(Object.keys(result.body), ["rows", "hint", "validation", "took_ms"]);
+  assert.match(result.body.rows[0].content, /\[cut: 1000 more characters\]$/, "a long cell is cut");
+  assert.deepEqual(result.body.rows[0].file_lines, 900, "the verdict's group facts move onto the rows");
+  assert.ok(!("groups" in result.body.validation));
+  assert.ok(result.text.length < 50_000, "under the size an agent client keeps in a file");
 });
 
 test("a write goes to the binding as before: not refused, not ordered, not expanded", async () => {
@@ -518,11 +552,15 @@ test("an account without the agent tools gets none of it: the check alone, the r
     batch.sent.map((r) => [r.route, r.body]),
     Array(2).fill(["query_sql", { query: SEARCH, validate: { ...VALIDATE, question } }]),
   );
+  // Two statements share the result budget: each keeps the rows that fit, and says the OFFSET for the rest.
   for (const one of batch.body.results) {
-    assert.deepEqual(one, { query: SEARCH, rows: wide, validation, took_ms: one.took_ms });
+    assert.deepEqual(one.rows, wide.slice(0, one.rows.length));
+    assert.deepEqual(one.validation, validation);
+    assert.match(one.more, new RegExp(`^${3 - one.rows.length} of 3 rows were left out`));
   }
+  assert.ok(batch.text.length < 50_000, "under the size an agent client keeps in a file");
   // Arguments the account is not offered change nothing when sent anyway.
-  const extras = await call("infino_sql", { query: SEARCH, budget: true, expand: true });
+  const extras = await call("infino_sql", { query: SEARCH, expand: true });
   assert.deepEqual(
     extras.sent.map((r) => r.route),
     ["query_sql"],
@@ -638,12 +676,24 @@ test("a search with a question asks the graph only when expand says so", async (
       "took_ms",
     ]);
   }
-  // expand belongs to the service-run search: alone it is refused, and
-  // nothing is asked of the service.
+  // Every query is a question: without one the search the service runs is
+  // ordered for the query, and expand asks the graph as with a question.
   const alone = await call("infino_hybrid_search", { table: "docs", query: "indemnity cap", expand: true });
-  assert.ok(!alone.ok);
-  assert.match(alone.text, /'expand' goes with 'question'/);
-  assert.deepEqual(alone.sent, []);
+  assert.ok(alone.ok, alone.text);
+  assert.equal(to(alone.sent, "graph_expand").length, 1);
+  // The tool's text says so: expand is not held to `question` alone.
+  for (const text of [hybrid.description, hybrid.inputSchema.properties.expand.description]) {
+    assert.doesNotMatch(text, /Only with `question`/);
+    assert.doesNotMatch(text, /With `question`, `expand: true`/);
+  }
+  assert.match(
+    hybrid.inputSchema.properties.expand.description,
+    /^Only where the service runs the search: with `question`, or without it on a table whose vector column the service fills/,
+  );
+  assert.match(
+    hybrid.description,
+    /Wherever the service runs the search, `expand: true` also adds `connected`/,
+  );
 });
 
 test("a table whose vectors the service does not fill is ranked by keywords, and says so", async () => {
@@ -687,20 +737,31 @@ test("the service's refusal of a search reaches the caller in its words", async 
   assert.match(result.text, /^hybrid_search failed: .*column content has no full-text index/);
 });
 
-test("without a question, a search takes the path it takes on an account without the agent tools", async () => {
+test("without a question, a search the service runs is ordered for the query itself", async () => {
   const args = { table: "docs", query: "indemnity cap", k: 3, columns: ["id"] };
-  const taken = [];
-  for (const features of [ON, OFF]) {
-    const { call } = await serve(features);
-    // A blank question is no question.
-    const asked = features === ON ? { ...args, question: "  " } : args;
-    const result = await call("infino_hybrid_search", asked);
-    taken.push({ ok: result.ok, text: result.text, sent: result.sent });
-  }
-  // The binding opens the table (the stand-in cannot answer it), and nothing
-  // is asked of the routes the service-run search uses.
-  assert.ok(taken[0].sent.length > 0);
-  assert.ok(taken[0].sent.every((r) => r.binding));
-  assert.match(taken[0].text, /^hybrid_search failed: /);
-  assert.deepEqual(taken[0], taken[1]);
+  // Every query is a question; a blank question is no question.
+  const { call } = await serve(ON);
+  const result = await call("infino_hybrid_search", { ...args, question: "  " });
+  assert.ok(result.ok, result.text);
+  assert.deepEqual(to(result.sent, "hybrid_search")[0].body.rerank, { question: "indemnity cap", k: 3 });
+  // Without the features, the binding opens the table, as before.
+  const off = await (await serve(OFF)).call("infino_hybrid_search", args);
+  assert.ok(off.sent.length > 0);
+  assert.ok(off.sent.every((r) => r.binding));
+});
+
+test("a table's shape that fails to read once does not turn off the default order for the session", async () => {
+  const args = { table: "docs", query: "indemnity cap", k: 3, columns: ["id"] };
+  let failures = 1;
+  const { call } = await serve(ON, {
+    schema: () => (failures-- > 0 ? [500, { error: "the schema could not be read" }] : undefined),
+  });
+  // The shape cannot be read: the search runs in the binding, which the stand-in cannot answer.
+  const first = await call("infino_hybrid_search", args);
+  assert.deepEqual(to(first.sent, "hybrid_search"), []);
+  // The next search reads the shape again, and the service orders it for the query.
+  const second = await call("infino_hybrid_search", args);
+  assert.ok(second.ok, second.text);
+  assert.ok(to(second.sent, "schema").length > 0, "the shape is read again");
+  assert.deepEqual(to(second.sent, "hybrid_search")[0].body.rerank, { question: "indemnity cap", k: 3 });
 });

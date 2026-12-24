@@ -92,7 +92,11 @@ function tableGone(err: unknown): boolean {
   );
 }
 
-export function registerPlatformTools(server: McpServer, ctx: ToolContext): void {
+export function registerPlatformTools(
+  server: McpServer,
+  ctx: ToolContext,
+  describeTool = "infino_describe_table",
+): void {
   const { hosted, data, scope } = ctx;
   if (!data) return;
   const { READ_ONLY } = annotations(hosted);
@@ -202,6 +206,8 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
           );
         }
         // One statement over every full-text column.
+        // Without a question the matches keep the statement's own order, so
+        // every match can be paged and a find fetches no more than `limit`.
         const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
         return ok({ ...from(database), ...found });
       } catch (err) {
@@ -299,7 +305,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
         "discovering the shape by trial; call it once per table, before infino_sql or a search. A wide table's " +
         `card is laid out within a budget: the ${WHOLE_COLUMNS} columns with the most values whole, and the rest ` +
         "as one entry per name family (`property_*`), which infino_describe_columns lists. A table that has " +
-        "not been optimized since it was created has no card yet, and the call says so; infino_describe_table " +
+        `not been optimized since it was created has no card yet, and the call says so; ${describeTool} ` +
         "gives its columns." +
         databaseNote,
       inputSchema: {
@@ -404,7 +410,7 @@ export function registerPlatformTools(server: McpServer, ctx: ToolContext): void
       annotations: READ_ONLY,
       description:
         "Check a drafted answer's citations against the table its rows came from, before giving it. Over a " +
-        "table whose rows each have their own link (infino_describe_table names it as `link_column`), " +
+        `table whose rows each have their own link (${describeTool} names it as \`link_column\`), ` +
         "every link written in the answer is looked up among the table's rows: `unheld` names " +
         "each link no row has - made up or copied wrong, so drop it or find the row it meant - and `held` counts " +
         "the rest. Over a table of code, the answer's `path:line` citations are checked and repaired where the " +

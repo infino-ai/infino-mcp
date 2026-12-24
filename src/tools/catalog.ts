@@ -18,66 +18,78 @@ const COLUMN_TYPES = ["utf8", "large_utf8", "bool", "int32", "int64", "float32",
 // searches' column inference, and the tables the server creates all agree.
 const VECTOR_COLUMN = "embedding";
 
-export function registerCatalogTools(server: McpServer, ctx: ToolContext): void {
+/** `describeTable`: false on an Infino Cloud account with the agent tools,
+ * where infino_describe_columns reads a table from its card and names its
+ * link column, and a table's names and types alone say nothing more. */
+export function registerCatalogTools(
+  server: McpServer,
+  ctx: ToolContext,
+  opts: { describeTable: boolean } = { describeTable: true },
+): void {
   const { db, hosted, readOnly, data } = ctx;
   const agentErr = agentErrFor(hosted);
   const { READ_ONLY, ADDITIVE, ADDITIVE_IDEMPOTENT, DESTRUCTIVE } = annotations(hosted);
   const errText = errTextFor(hosted);
 
-  server.registerTool(
-    "infino_list_tables",
-    {
-      title: "List Infino tables",
-      annotations: READ_ONLY,
-      description:
-        "List the tables in the connected catalog. Call this first to discover what is available to search or query.",
-      inputSchema: {},
-    },
-    async () => {
-      try {
-        return ok({ tables: db.listTables() });
-      } catch (err) {
-        return fail(`list_tables failed: ${errText(err)}`);
-      }
-    },
-  );
-
-  server.registerTool(
-    "infino_describe_table",
-    {
-      title: "Describe an Infino table",
-      annotations: READ_ONLY,
-      description:
-        "Return a table's column names and types — call before searching so you know which column to target and what " +
-        "fields each result row carries. On Infino Cloud it also names the column holding each row's own link " +
-        "(`link_column`) and how an answer cites a row by it (`cite`).",
-      inputSchema: {
-        table: z.string().describe("Table name (from infino_list_tables)."),
+  // Where infino_describe_columns is offered (opts.describeTable false), the
+  // tables a question needs are its to return, with their cards: a listing
+  // of every table is not offered beside it.
+  if (opts.describeTable)
+    server.registerTool(
+      "infino_list_tables",
+      {
+        title: "List Infino tables",
+        annotations: READ_ONLY,
+        description:
+          "List the tables in the connected catalog. Call this first to discover what is available to search or query.",
+        inputSchema: {},
       },
-    },
-    async ({ table }) => {
-      try {
-        const columns = db
-          .openTable(table)
-          .schema()
-          .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }));
-        if (!data) return ok({ table, columns });
-        // On Infino Cloud, which column holds each row's own link and how an
-        // answer cites a row by it: what a reader opens to check the answer.
-        const cite = await data.shape(undefined, table).then(
-          (shape) => ({
-            key_column: shape.keyColumn,
-            link_column: shape.linkColumn,
-            cite: rowCitation(shape),
-          }),
-          (err: unknown) => ({ cite: `the table's link column could not be read: ${agentErr(err)}` }),
-        );
-        return ok({ table, columns, ...cite });
-      } catch (err) {
-        return fail(`describe_table failed: ${errText(err)}`);
-      }
-    },
-  );
+      async () => {
+        try {
+          return ok({ tables: db.listTables() });
+        } catch (err) {
+          return fail(`list_tables failed: ${errText(err)}`);
+        }
+      },
+    );
+
+  if (opts.describeTable)
+    server.registerTool(
+      "infino_describe_table",
+      {
+        title: "Describe an Infino table",
+        annotations: READ_ONLY,
+        description:
+          "Return a table's column names and types — call before searching so you know which column to target and what " +
+          "fields each result row carries. On Infino Cloud it also names the column holding each row's own link " +
+          "(`link_column`) and how an answer cites a row by it (`cite`).",
+        inputSchema: {
+          table: z.string().describe("Table name (from infino_list_tables)."),
+        },
+      },
+      async ({ table }) => {
+        try {
+          const columns = db
+            .openTable(table)
+            .schema()
+            .fields.map((f: { name: string; type: unknown }) => ({ name: f.name, type: String(f.type) }));
+          if (!data) return ok({ table, columns });
+          // On Infino Cloud, which column holds each row's own link and how an
+          // answer cites a row by it: what a reader opens to check the answer.
+          const cite = await data.shape(undefined, table).then(
+            (shape) => ({
+              key_column: shape.keyColumn,
+              link_column: shape.linkColumn,
+              cite: rowCitation(shape),
+            }),
+            (err: unknown) => ({ cite: `the table's link column could not be read: ${agentErr(err)}` }),
+          );
+          return ok({ table, columns, ...cite });
+        } catch (err) {
+          return fail(`describe_table failed: ${errText(err)}`);
+        }
+      },
+    );
 
   // --- catalog management ------------------------------------------------------
   // Every tool from here on writes, so a read-only server offers none of them.

@@ -12,6 +12,8 @@
 import { accountFeatures } from "./platform/account.js";
 import { PlatformDb, PlatformError, type AskRequest, type CheckedRows } from "./platform/client.js";
 import { GRAPH_TIMEOUT_MS, graphConnector, type GraphConnector } from "./platform/graph-expand.js";
+import { fetchCard, resolveTableShape } from "./platform/table-shape.js";
+import { AGENT_CARD_TIER } from "./tools/supergrep-text.js";
 
 export type { AskRequest, CheckedRows };
 
@@ -145,6 +147,9 @@ export class AgentApi {
    * and shown once a session whichever tool retrieved it. */
   readonly connected: GraphConnector;
 
+  /** Each table's main full-text column, read once (`primaryText`). */
+  private readonly textColumns = new Map<string, Promise<string>>();
+
   constructor(
     private readonly endpoint: HostedEndpoint,
     private readonly apiKey: string,
@@ -165,6 +170,23 @@ export class AgentApi {
       new PlatformDb(target, { fetch: fetchImpl, timeoutMs: GRAPH_TIMEOUT_MS, coldStartSecs: 0 }),
       (line) => console.error(line),
     );
+  }
+
+  /** The main full-text column of `table` in the connected database, as its
+   * shape names it: what a read over the table is checked against. "" when
+   * the table has none. Read once and kept; a read that failed is not kept,
+   * so the next call asks again. */
+  primaryText(table: string): Promise<string> {
+    let pending = this.textColumns.get(table);
+    if (!pending) {
+      const reading = resolveTableShape(this.db, table).then((shape) => shape.primaryText);
+      pending = reading;
+      this.textColumns.set(table, reading);
+      reading.catch(() => {
+        if (this.textColumns.get(table) === reading) this.textColumns.delete(table);
+      });
+    }
+    return pending;
   }
 
   /** Whether the account has the agent routes switched on. A service that
@@ -223,7 +245,7 @@ export class AgentApi {
   /** The column entries of `table`'s card whose names match `pattern`, most
    * populated first, as the service's optimizer last described them. */
   async describeColumns(table: string, lookup: ColumnLookup): Promise<Record<string, unknown>> {
-    return this.db.tableCard(table, undefined, {
+    return fetchCard(this.db, table, AGENT_CARD_TIER, (line) => console.error(line), {
       pattern: lookup.pattern,
       limit: lookup.limit,
       question: lookup.question,
