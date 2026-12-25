@@ -213,7 +213,31 @@ export const READ_DOCUMENTS_SENTENCE =
 export interface RoutingOptions {
   /** infino_find and infino_read (an Infino Cloud account with the agent tools). */
   rows: boolean;
+  /** infino_ask is offered (the agent tools and INFINO_MCP_ASK). */
+  ask?: boolean;
 }
+
+/** SuperGrep's TARGETED_ASKS, word for word: each ask is a targeted
+ * question, never the caller's own passed on. */
+export const TARGETED_ASKS =
+  "Each ask is a targeted question, never your own question passed on: decide first what you need back to answer - " +
+  "which rows, which counts, which columns, over which part of the data - and ask for exactly that.";
+
+/** SuperGrep's PREFER_SEVERAL_ASKS, word for word: several narrow asks in one
+ * reply in place of one broad question or a chain of the caller's own searches. */
+export const PREFER_SEVERAL_ASKS =
+  "Prefer several asks in one reply, one per part of the question, over one broad ask or a chain of " +
+  "your own searches. Ask narrow: one named thing, one mechanism, one file's role per ask - a narrow " +
+  "ask comes back in seconds with the lines, a broad one comes back thin and sends you looking yourself.";
+
+/** SuperGrep's ASK_LINE, first among the tool lines, with the tool's name
+ * mapped. SuperGrep's "(path:line and the code)" after "the rows it
+ * retrieved" is left out: it describes a code index's rows, and an ask over
+ * a database returns the table's own rows. */
+export const ASK_LINE =
+  "- infino_ask - a question or task in plain language, first for most questions; returns the rows it retrieved, " +
+  "not an answer: compose from them. It runs the searches and the statements " +
+  `itself. ${PREFER_SEVERAL_ASKS} ${TARGETED_ASKS}\n`;
 
 /** SuperGrep's `instructionsFor` over its rows surface (`rowsSurface`), for
  * a database of several tables: the choosing sentence, the tool lines, the
@@ -222,6 +246,7 @@ export interface RoutingOptions {
  * the lines for tools SuperGrep does not have, are the caller's. */
 export function routingText(o: RoutingOptions, others: string[]): string {
   const doors = [
+    ...(o.ask ? [ASK_LINE] : []),
     ...(o.rows
       ? [
           `- infino_find - every row whose ${text} holds every word of an exact phrase, where you would grep: complete ` +
