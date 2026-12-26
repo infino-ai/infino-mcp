@@ -319,6 +319,26 @@ for (const value of [undefined, "0", "no"]) {
   });
 }
 
+// The instructions name infino_ask only when the tool is offered: the
+// tool list alone does not pin it (#196 review).
+const ASK_LINE_START = /^- infino_ask - a question or task in plain language, first for most questions;/m;
+
+test("the instructions carry the infino_ask line when ask is offered", async () => {
+  const { client } = await serve({ agent_apis: true }, { INFINO_MCP_ASK: "1" });
+  assert.match(client.getInstructions(), ASK_LINE_START);
+});
+
+for (const [why, features, env] of [
+  ["INFINO_MCP_ASK is unset", { agent_apis: true }, {}],
+  ["INFINO_MCP_ASK is 0", { agent_apis: true }, { INFINO_MCP_ASK: "0" }],
+  ["the account has the agent routes off", { agent_apis: false }, { INFINO_MCP_ASK: "1" }],
+]) {
+  test(`the instructions leave the infino_ask line out when ${why}`, async () => {
+    const { client } = await serve(features, env);
+    assert.doesNotMatch(client.getInstructions(), ASK_LINE_START);
+  });
+}
+
 for (const [why, features] of [
   ["the account has them switched off", { agent_apis: false }],
   ["the service has no features route (404)", 404],

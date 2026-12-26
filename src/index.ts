@@ -229,7 +229,7 @@ const server = new McpServer(
       "retrieve from a connected catalog of tables." +
       // SuperGrep's routing, word for word (tools/supergrep-text.ts); the
       // lines for the tools SuperGrep does not have are infino-mcp's own.
-      routingText({ rows: Boolean(ctx.data) }, [
+      routingText({ rows: Boolean(ctx.data), ask: Boolean(agentApi && agentTools && askTool) }, [
         // SuperGrep's OVERVIEW_PREAMBLE, its tool's name mapped: on an account with
         // infino_describe_columns the cards are how a table is read, and
         // infino_describe_table's names and types say nothing a card does not.
