@@ -278,7 +278,7 @@ export function routingText(o: RoutingOptions, others: string[]): string {
  * (`apiToolsInstruction` over rows). */
 export const TABLE_CARD_LINE =
   "- infino_table_card - what a model needs to know about the table before its first query: its columns with " +
-  "their index roles, per-column statistics and sample rows, as the platform measured them. Call it once, first.\n";
+  "their index roles, per-column statistics and sample rows, as the platform measured them.\n";
 export const JOIN_KEYS_LINE =
   "- infino_join_keys - the keys two or more tables join on, found on their values: name the tables, get each join's " +
   "ON clause ready to paste. Call it before writing a statement across tables; never guess a key from a column name.\n";

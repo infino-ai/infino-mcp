@@ -302,7 +302,7 @@ export function registerPlatformTools(
         "What to know about a table before its first query: its columns with their index roles, per-column " +
         "statistics (rows with a value, min, max, distinct counts) and sample rows, as Infino Cloud last " +
         "measured them from the table itself. Use it to choose columns and write a statement without " +
-        "discovering the shape by trial; call it once per table, before infino_sql or a search. A wide table's " +
+        "discovering the shape by trial. A wide table's " +
         `card is laid out within a budget: the ${WHOLE_COLUMNS} columns with the most values whole, and the rest ` +
         "as one entry per name family (`property_*`), which infino_describe_columns lists. A table that has " +
         `not been optimized since it was created has no card yet, and the call says so; ${describeTool} ` +
