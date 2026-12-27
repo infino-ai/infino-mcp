@@ -574,6 +574,34 @@ test("an account without the agent tools gets none of it: the check alone, the r
 
 // --- infino_hybrid_search ---------------------------------------------------------
 
+test("a reranked search shows the grader's score, never the search's own", async () => {
+  const ranked = [
+    { _id: 2, content: "second", score: 5.7 },
+    { _id: 1, content: "first", score: 9.4 },
+  ];
+  const args = { table: "docs", query: "indemnity", question: "what caps the indemnity?" };
+  const search = async (rerank) => {
+    const { call } = await serve(ON, { search: () => [200, { rows: ranked, rerank }] });
+    const result = await call("infino_hybrid_search", args);
+    assert.ok(result.ok, result.text);
+    return result.body.results;
+  };
+  // The best row had the lower search score: the one shown follows the order.
+  assert.deepEqual(await search({ scored: 2, scores: [91, 12] }), [
+    { _id: 2, content: "second", score: 91 },
+    { _id: 1, content: "first", score: 12 },
+  ]);
+  // A row with no grade, or a service that sends none: no score at all.
+  assert.deepEqual(await search({ scored: 2, scores: [91, null] }), [
+    { _id: 2, content: "second", score: 91 },
+    { _id: 1, content: "first" },
+  ]);
+  assert.deepEqual(await search({ scored: 2 }), [
+    { _id: 2, content: "second" },
+    { _id: 1, content: "first" },
+  ]);
+});
+
 test("with a question, the service runs the search and its grader orders the hits", async () => {
   const linked = { table: "notes", rows: [{ _id: "90", id: "n1" }] };
   const { call, client } = await serve(ON, { graph: () => [200, { connected: [linked], seeds: 2 }] });
@@ -633,7 +661,7 @@ test("with a question, the service runs the search and its grader orders the hit
     "took_ms",
   ]);
   assert.equal(result.body.ranking, "hybrid");
-  assert.match(result.body.score_kind, /^ordered by the service's grader for the question; score is the /);
+  assert.match(result.body.score_kind, /^ordered by the service's grader, best first; score is how well/);
   assert.deepEqual(result.body.results, [
     { _id: 1, content: "first", score: 0.9 },
     { _id: 2, content: "second", score: 0.8 },

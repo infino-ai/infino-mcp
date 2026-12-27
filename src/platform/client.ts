@@ -234,6 +234,21 @@ export interface CheckedRows {
   rerank?: RowRecord;
 }
 
+/** A search's rows with the score that orders them. Reranked, that is the
+ * grader's, in percent (`rerank.scores`, beside the rows), and the search's
+ * own score comes off: the rows do not follow it, so the best one can carry
+ * the lowest. A row the service sent no grade for carries no score. */
+function gradedRows({ rows, rerank }: CheckedRows): RowRecord[] {
+  if (!rerank) return rows;
+  const scores: unknown[] = Array.isArray(rerank.scores) ? rerank.scores : [];
+  return rows.map((row, i) => {
+    const graded = { ...row };
+    delete graded.score;
+    if (typeof scores[i] === "number") graded.score = scores[i];
+    return graded;
+  });
+}
+
 /** Several tables' cards as the service's loop carries them in its prompt
  * (`GET /v1/table_card/{db}?tables=`): one rendering for the model inside
  * the loop and the one outside it. */
@@ -1114,7 +1129,7 @@ export class PlatformDb {
           ...readChecks(asked),
         },
         true,
-      ).then((exchange) => this.checkedRows(exchange, "hybrid_search").rows),
+      ).then((exchange) => gradedRows(this.checkedRows(exchange, "hybrid_search"))),
     );
   }
 
@@ -1170,7 +1185,7 @@ export class PlatformDb {
         "bm25_search",
         { table_name: table, field_name: field, query, k, mode, projection, ...readChecks(asked) },
         true,
-      ).then((exchange) => this.checkedRows(exchange, "bm25_search").rows),
+      ).then((exchange) => gradedRows(this.checkedRows(exchange, "bm25_search"))),
     );
   }
 
