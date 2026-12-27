@@ -67,6 +67,25 @@ test("cards past the budget keep the ranked tables that fit, and name the call f
   }
 });
 
+test("a database of many tables keeps the cards the question ranked, with their rules, and names five of the rest", () => {
+  const rules = ["Amounts are in cents."];
+  const tables = ["logins", "sessions"].map((t) => ({ ...card(t, 11, 600), data_source: { rules } }));
+  // A line for every table the ranking did not pick: alone, past the budget.
+  const rest = Array.from({ length: 142 }, (_, i) => ({ table: `t${i}`, rows: 10, about: "a".repeat(260) }));
+  const other_tables = { note: "judged least relevant", tables: rest };
+  assert.ok(sentSize(other_tables) > RESULT_CHAR_BUDGET);
+  const fitted = fitCards({ question: "q", cards: { dataset: "d", tables, other_tables } });
+  assert.ok(sentSize(fitted) <= RESULT_CHAR_BUDGET, String(sentSize(fitted)));
+  assert.deepEqual(fitted.cards.tables, tables);
+  assert.equal(fitted.left_out, undefined);
+  // The first the service lists, best first, and how many more there are.
+  assert.deepEqual(fitted.cards.other_tables, {
+    note: "judged least relevant",
+    tables: rest.slice(0, 5),
+    more: 137,
+  });
+});
+
 test("a table that does not fit whole keeps the columns that fit, and names the rest", () => {
   const big = card("messages", 60, 1_000);
   const fitted = fitCards({ question: "q", cards: { dataset: "d", tables: [big, card("traces", 5, 100)] } });
