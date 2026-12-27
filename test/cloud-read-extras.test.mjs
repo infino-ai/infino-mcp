@@ -740,7 +740,7 @@ test("a table whose vectors the service does not fill is ranked by keywords, and
     rerank: { question, k: 10 },
   });
   assert.equal(result.body.ranking, "keyword");
-  assert.match(result.body.score_kind, /bm25 relevance/);
+  assert.match(result.body.score_kind, /^ordered by the service's grader/);
 });
 
 test("a question does not go with mode 'and', and the refusal says how to search", async () => {
