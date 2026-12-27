@@ -64,6 +64,9 @@ const SCORE_KIND = {
   semantic: "distance: lower is closer, 0 is an identical vector",
   keyword: "bm25 relevance: higher is better",
   hybrid: "reciprocal-rank fusion of keyword and semantic ranks: higher is better",
+  graded:
+    "ordered by the service's grader, best first; score is how well the row answers the question, in " +
+    "percent: higher is better. A row with no score came without a grade",
 } as const;
 
 /** The sentence a tool that embeds a query gains on an Infino Cloud account
@@ -183,9 +186,7 @@ export function registerSearchTools(
         ...(database === undefined ? {} : { database }),
         query,
         // A service that runs no grader returned the search's own order.
-        score_kind: rowsOf.reranksOnRead
-          ? `ordered by the service's grader for the question; score is the ${SCORE_KIND[ranking]}`
-          : SCORE_KIND[ranking],
+        score_kind: rowsOf.reranksOnRead ? SCORE_KIND.graded : SCORE_KIND[ranking],
         ranking,
         results: rows.slice(0, k),
         ...(connected ? { connected } : graph ? { graph } : {}),

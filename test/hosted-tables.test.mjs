@@ -377,11 +377,12 @@ test("a keyword-only ranking is reported in the field the search for a question 
     "took_ms",
   ]);
   // The search this server runs says it in the same field, with the same
-  // value and the same kind of score, and adds why.
+  // value, and adds why. No grader ordered it, so its score is the search's.
   const plain = await call("infino_hybrid_search", args);
   assert.equal(plain.body.ranking, asked.body.ranking);
   assert.equal(plain.body.ranking, "keyword");
-  assert.ok(asked.body.score_kind.endsWith(plain.body.score_kind), asked.body.score_kind);
+  assert.match(asked.body.score_kind, /^ordered by the service's grader/);
+  assert.equal(plain.body.score_kind, "bm25 relevance: higher is better");
 });
 
 test("the tables' columns are not read at startup, and infino_read is offered", async () => {
