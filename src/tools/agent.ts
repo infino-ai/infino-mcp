@@ -32,6 +32,22 @@ import {
   TARGETED_ASKS,
 } from "./supergrep-text.js";
 
+/** The most tables named under a question's `other_tables`. */
+export const OTHER_TABLES_SHOWN = 5;
+
+/** The cards of a question with at most OTHER_TABLES_SHOWN of the tables the
+ * ranking did not pick, the first the service lists; `more` counts the rest.
+ * The service names every one, and on a database of many tables their lines
+ * alone pass the result budget and leave no room for a card. */
+function fewOtherTables(result: Record<string, unknown>): Record<string, unknown> {
+  const cards = result.cards as { other_tables?: unknown } | undefined;
+  const other = cards?.other_tables as { tables?: unknown } | undefined;
+  if (!Array.isArray(other?.tables) || other.tables.length <= OTHER_TABLES_SHOWN) return result;
+  const more = other.tables.length - OTHER_TABLES_SHOWN;
+  const other_tables = { ...other, tables: other.tables.slice(0, OTHER_TABLES_SHOWN), more };
+  return { ...result, cards: { ...cards, other_tables } };
+}
+
 /** The cards of a question held to the result budget (RESULT_CHAR_BUDGET),
  * so the client hands them to the model instead of keeping them in a file.
  * The service ranks the tables for the question, most relevant first: they
@@ -40,8 +56,10 @@ import {
  * room for a column. Every table left out, and every column (and the joins)
  * of the one cut, is named in `left_out` with the call that returns it, so
  * the whole card is a call away. Cards that are not the service's list of
- * tables come as they are. */
-export function fitCards(result: Record<string, unknown>): Record<string, unknown> {
+ * tables come as they are. The tables the ranking did not pick are cut to a
+ * few first (fewOtherTables), whatever the size. */
+export function fitCards(sent: Record<string, unknown>): Record<string, unknown> {
+  const result = fewOtherTables(sent);
   if (sentSize(result) <= RESULT_CHAR_BUDGET) return result;
   const cards = result.cards as { tables?: unknown } | undefined;
   if (!cards || typeof cards !== "object" || !Array.isArray(cards.tables)) return result;
