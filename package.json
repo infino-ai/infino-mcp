@@ -58,7 +58,7 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "@infino-ai/infino": "^1.2.1",
+    "@infino-ai/infino": "^1.4.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@vscode/tree-sitter-wasm": "^0.3.1",
     "apache-arrow": "^21.2.0",
