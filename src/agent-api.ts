@@ -59,9 +59,49 @@ export const CALL_TIMEOUT_MS = 120_000;
 const ROWS_TIMEOUT_MS = 40_000;
 const ROWS_COLD_START_SECS = 15;
 
-/** How long the startup check waits: the server must come up even when the
- * service is slow to answer, and a check that times out reads as off. */
-const FEATURES_TIMEOUT_MS = 10_000;
+/** The startup check of the account's features: how long each try waits,
+ * and the pauses between them. The first try waits as long as a metadata
+ * read is given (10 s), for a service that is slow to answer; the two after
+ * it are short, for a failure the next try may not repeat (a dropped
+ * connection, a 503 while the service restarts). A server must come up
+ * within its client's startup budget (commonly 30 s, tools/pages.ts): the
+ * tries and pauses take 17.5 s at most. */
+const FEATURES_TIMEOUTS_MS = [10_000, 3_000, 3_000];
+const FEATURES_PAUSES_MS = [500, 1_000];
+export const FEATURES_ATTEMPTS = FEATURES_TIMEOUTS_MS.length;
+
+/** Network error codes a later try may not repeat: a connection reset,
+ * refused or timed out, or a name lookup that failed for now. A name that
+ * does not resolve or a certificate refused is no such failure. */
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "EAI_AGAIN",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+/** Whether `err` is a failure a later try may not repeat: no answer in time,
+ * a connection dropped or refused (TRANSIENT_NETWORK_CODES), the service at
+ * capacity (429) or failing (5xx). A refusal (401, 403, 404, ...) is the
+ * service's answer; a missing credential, a name that does not resolve and a
+ * certificate refused are not transient either. */
+export function transientFailure(err: unknown): boolean {
+  if (!(err instanceof AgentApiError)) return false;
+  if (err.status === 429 || err.status >= 500) return true;
+  if (err.status !== 0) return false;
+  for (let at: unknown = err.cause, depth = 0; at instanceof Error && depth < 4; depth++) {
+    if (at.name === "TimeoutError" || at.name === "AbortError") return true;
+    const code = (at as { code?: unknown }).code;
+    if (typeof code === "string" && TRANSIENT_NETWORK_CODES.has(code)) return true;
+    at = at.cause;
+  }
+  return false;
+}
 
 /** What a SQL result is checked against: the question, and the
  * full-text-indexed column of the table the statement searched, where the
@@ -191,17 +231,24 @@ export class AgentApi {
 
   /** Whether the account has the agent routes switched on. A service that
    * does not know the features route (404) predates it and has none to
-   * offer; any other failure is reported to the caller, which decides. */
-  async agentApisEnabled(): Promise<boolean> {
-    try {
-      const features = await accountFeatures(
-        { baseUrl: this.endpoint.base, apiKey: this.apiKey },
-        { fetch: this.fetchImpl, timeoutMs: FEATURES_TIMEOUT_MS },
-      );
-      return features.agentApis;
-    } catch (err) {
-      if (err instanceof AgentApiError && err.status === 404) return false;
-      throw err;
+   * offer. A transient failure (`transientFailure`) is tried again, up to
+   * FEATURES_ATTEMPTS tries; the last failure, or any other, is reported to
+   * the caller, which decides. `pause` waits between tries. */
+  async agentApisEnabled(
+    pause: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ): Promise<boolean> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const features = await accountFeatures(
+          { baseUrl: this.endpoint.base, apiKey: this.apiKey },
+          { fetch: this.fetchImpl, timeoutMs: FEATURES_TIMEOUTS_MS[attempt - 1] },
+        );
+        return features.agentApis;
+      } catch (err) {
+        if (err instanceof AgentApiError && err.status === 404) return false;
+        if (attempt >= FEATURES_ATTEMPTS || !transientFailure(err)) throw err;
+        await pause(FEATURES_PAUSES_MS[attempt - 1]!);
+      }
     }
   }
 

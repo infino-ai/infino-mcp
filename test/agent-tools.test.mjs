@@ -15,7 +15,14 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AgentApi, AgentApiError, columnMatcher, hostedEndpoint, noCard } from "../dist/agent-api.js";
+import {
+  AgentApi,
+  AgentApiError,
+  FEATURES_ATTEMPTS,
+  columnMatcher,
+  hostedEndpoint,
+  noCard,
+} from "../dist/agent-api.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 const AGENT_TOOLS = ["infino_describe_columns", "infino_join_keys", "infino_ask"];
@@ -342,7 +349,7 @@ for (const [why, features, env] of [
 for (const [why, features] of [
   ["the account has them switched off", { agent_apis: false }],
   ["the service has no features route (404)", 404],
-  ["the features check fails (500)", 500],
+  ["the features check is refused (403)", 403],
 ]) {
   test(`no agent tools when ${why}, even with ask asked for`, async () => {
     const { client } = await serve(features, { INFINO_MCP_ASK: "1" });
@@ -351,6 +358,13 @@ for (const [why, features] of [
     assert.ok(listed.includes("infino_sql"), "the server still serves the binding's tools");
   });
 }
+
+test("the agent tools are served when the features check gets no answer (500), after every try", async () => {
+  const { client, svc } = await serve(500, { INFINO_MCP_ASK: "1" });
+  const listed = await names(client);
+  for (const tool of AGENT_TOOLS) assert.ok(listed.includes(tool), `${tool} left out after a failing check`);
+  assert.equal(svc.seen.filter((r) => r.url.endsWith("/account/features")).length, FEATURES_ATTEMPTS);
+});
 
 test("describe_columns sends a question with the lookup, and only when one is given", async () => {
   const { calls, fetchImpl } = recordingFetch(200, { matched: 0, card: { schema: [] } });

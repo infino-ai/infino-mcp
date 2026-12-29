@@ -213,7 +213,7 @@ test("an account with the features on is offered the five tools, read-only, afte
 for (const [why, features] of [
   ["the account has the features switched off", { agent_apis: false }],
   ["the service has no features route (404)", 404],
-  ["the features check fails (500)", 500],
+  ["the features check is refused (403)", 403],
 ]) {
   test(`none of the five tools is offered when ${why}`, async () => {
     const { client } = await serve(features);

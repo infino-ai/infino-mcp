@@ -10,10 +10,19 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AgentApi, AgentApiError, validationUnavailable } from "../dist/agent-api.js";
+import {
+  AgentApi,
+  AgentApiError,
+  FEATURES_ATTEMPTS,
+  transientFailure,
+  validationUnavailable,
+} from "../dist/agent-api.js";
 import { PlatformError } from "../dist/platform/client.js";
 
 const ENDPOINT = { base: "https://svc/tenant-a", database: "logs" };
+
+/** No wait between the features check's tries. */
+const noPause = async () => {};
 
 /** A fetch that records each call and answers from a script, in order. */
 function scripted(...script) {
@@ -34,13 +43,65 @@ test("a service without the features route reads as off, after one call", async 
   assert.equal(calls[0].url, "https://svc/tenant-a/v1/account/features");
 });
 
-test("a features check the service refuses is thrown, not read as off", async () => {
-  const { api } = scripted({ status: 403, body: JSON.stringify({ error: "key lacks the scope" }) });
-  await assert.rejects(api.agentApisEnabled(), (err) => {
+test("a features check the service refuses is thrown, not read as off, after one call", async () => {
+  const { calls, api } = scripted({ status: 403, body: JSON.stringify({ error: "key lacks the scope" }) });
+  await assert.rejects(api.agentApisEnabled(noPause), (err) => {
     assert.ok(err instanceof AgentApiError);
     assert.equal(err.status, 403);
+    assert.equal(transientFailure(err), false);
     return true;
   });
+  assert.equal(calls.length, 1);
+});
+
+test("a features check that fails for now is tried again and read from the answer", async () => {
+  const { calls, api } = scripted(
+    { status: 503, body: JSON.stringify({ error: "starting" }) },
+    { status: 429, body: JSON.stringify({ error: "slow down" }) },
+    { status: 200, body: JSON.stringify({ agent_apis: true }) },
+  );
+  assert.equal(await api.agentApisEnabled(noPause), true);
+  assert.equal(calls.length, 3);
+});
+
+test("a features check that never gets an answer is thrown as transient after every try", async () => {
+  const busy = Array.from({ length: FEATURES_ATTEMPTS }, () => ({ status: 502, body: "bad gateway" }));
+  const { calls, api } = scripted(...busy);
+  await assert.rejects(api.agentApisEnabled(noPause), (err) => {
+    assert.equal(err.status, 502);
+    assert.equal(transientFailure(err), true);
+    return true;
+  });
+  assert.equal(calls.length, FEATURES_ATTEMPTS);
+});
+
+test("a features check with no response at all is transient", async () => {
+  const fetchImpl = async () => {
+    throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+  };
+  const api = new AgentApi(ENDPOINT, "inf_key", fetchImpl);
+  await assert.rejects(api.agentApisEnabled(noPause), (err) => {
+    assert.equal(err.status, 0);
+    assert.equal(transientFailure(err), true);
+    return true;
+  });
+});
+
+test("a connection dropped is transient; a name that does not resolve is asked once and is not", async () => {
+  const failing = (code) => {
+    const calls = [];
+    const fetchImpl = async (url) => {
+      calls.push(url);
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+    };
+    return { calls, api: new AgentApi(ENDPOINT, "inf_key", fetchImpl) };
+  };
+  const reset = failing("ECONNRESET");
+  await assert.rejects(reset.api.agentApisEnabled(noPause), (err) => transientFailure(err));
+  assert.equal(reset.calls.length, FEATURES_ATTEMPTS);
+  const unknown = failing("ENOTFOUND");
+  await assert.rejects(unknown.api.agentApisEnabled(noPause), (err) => !transientFailure(err));
+  assert.equal(unknown.calls.length, 1);
 });
 
 test("a busy answer is reported at once, with the seconds the service named", async () => {
