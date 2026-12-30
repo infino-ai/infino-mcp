@@ -159,6 +159,7 @@ test("hydrate from a bucket posts the service's own request and returns the job"
     fts: ["message"],
     embed: { column: "emb", source: ["message"] },
     if_exists: "append",
+    json_mode: "paths",
     notify_email: "ops@example.com",
     options: { csv: { delimiter: ";" } },
   });
@@ -172,6 +173,7 @@ test("hydrate from a bucket posts the service's own request and returns the job"
     fts: [{ column: "message" }],
     embed: { column: "emb", source: ["message"] },
     if_exists: "append",
+    json_mode: "paths",
     notify: { email: "ops@example.com" },
   };
   assert.equal(loaded.sent[0].method, "POST");
