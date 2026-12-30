@@ -355,7 +355,7 @@ export function registerSearchTools(
           .array(z.string())
           .optional()
           .describe(
-            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
+            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Name the table's own columns, spelled as infino_describe_columns lists them: a name the table doesn't have is refused. Its id column alone keeps hits compact at a large k; add its text column to read each hit in full. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
         links: LINKS_PARAM,
         filter: z
@@ -465,7 +465,7 @@ export function registerSearchTools(
           .array(z.string())
           .optional()
           .describe(
-            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the searched column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
+            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the searched column; '_id' and 'score' are always included. Name the table's own columns, spelled as infino_describe_columns lists them: a name the table doesn't have is refused. Its id column alone keeps hits compact at a large k; add its text column to read each hit in full. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
         links: LINKS_PARAM,
       },
@@ -549,7 +549,7 @@ export function registerSearchTools(
           .array(z.string())
           .optional()
           .describe(
-            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
+            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Name the table's own columns, spelled as infino_describe_columns lists them: a name the table doesn't have is refused. Its id column alone keeps hits compact at a large k; add its text column to read each hit in full. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
         links: LINKS_PARAM,
         ...(agent
