@@ -28,11 +28,17 @@ export const PAGE_RESULT_MAX_CHARS = 500_000;
 export const TABLES_STARTUP_BUDGET_MS = 5_000;
 
 /** Tables of the connected database startup asks about at most, one
- * request each, all made at once.
+ * request each, PAGES_READ_CONCURRENCY at a time.
  * ponytail: a table past this is not asked whether it has pages, so a
  * database whose only paged table is listed after it gets no infino_page;
  * ask in batches within the budget if such a database turns up. */
 export const TABLES_READ_MAX = 50;
+
+/** Requests startup has in flight at once while it asks which tables have
+ * pages. Every session's server asks at its start, all on the same account,
+ * and fifty at once from each is a burst on the service while the servers
+ * starting beside it wait on their own startup check. */
+export const PAGES_READ_CONCURRENCY = 16;
 
 /** Whether the service says any table of the connected database has pages
  * (the `pages` beside a table's card), read at startup within `budgetMs`:
@@ -47,17 +53,28 @@ export async function anyTablePaged(
 ): Promise<boolean> {
   const without = "none of them is known to have pages, so infino_page is not offered";
   const quick = data.quick();
+  // Set when the budget is spent, so the readers ask nothing more.
+  let spent = false;
+  // The tables listed, and how many were asked about: said when the budget runs out.
+  let listed = 0;
+  let asked = 0;
   const probing = (async () => {
-    const names = await quick.listTables();
-    const paged = await Promise.all(
-      names.slice(0, TABLES_READ_MAX).map((table) =>
-        quick.tableCard(table, SHAPE_CARD_TIER).then(
-          (record) => record?.pages === true,
-          () => false,
-        ),
-      ),
-    );
-    return paged.includes(true);
+    const names = (await quick.listTables()).slice(0, TABLES_READ_MAX);
+    listed = names.length;
+    // PAGES_READ_CONCURRENCY readers take the tables in order and all stop
+    // at the first table with pages, or when the budget is spent.
+    let next = 0;
+    let found = false;
+    const reader = async () => {
+      while (!found && !spent && next < names.length) {
+        const table = names[next++]!;
+        asked++;
+        const record = await quick.tableCard(table, SHAPE_CARD_TIER).catch(() => undefined);
+        if (record?.pages === true) found = true;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PAGES_READ_CONCURRENCY, names.length) }, reader));
+    return found;
   })();
   let timer: NodeJS.Timeout | undefined;
   const cut = new Promise<null>((resolve) => {
@@ -66,9 +83,11 @@ export async function anyTablePaged(
   try {
     const read = await Promise.race([probing, cut]);
     if (read !== null) return read;
+    spent = true;
     probing.catch(() => {});
     console.error(
-      `The tables of ${data.database} were not read within ${budgetMs / 1000} s of startup; ${without}.`,
+      `The tables of ${data.database} were not read within ${budgetMs / 1000} s of startup ` +
+        `(${asked} of ${listed} asked about); ${without}.`,
     );
   } catch (err) {
     console.error(`The tables of ${data.database} could not be read (${why(err)}); ${without}.`);

@@ -64,6 +64,9 @@ const SCORE_KIND = {
   semantic: "distance: lower is closer, 0 is an identical vector",
   keyword: "bm25 relevance: higher is better",
   hybrid: "reciprocal-rank fusion of keyword and semantic ranks: higher is better",
+  graded:
+    "ordered by the service's grader, best first; score is how well the row answers the question, in " +
+    "percent: higher is better. A row with no score came without a grade",
 } as const;
 
 /** The sentence a tool that embeds a query gains on an Infino Cloud account
@@ -183,9 +186,7 @@ export function registerSearchTools(
         ...(database === undefined ? {} : { database }),
         query,
         // A service that runs no grader returned the search's own order.
-        score_kind: rowsOf.reranksOnRead
-          ? `ordered by the service's grader for the question; score is the ${SCORE_KIND[ranking]}`
-          : SCORE_KIND[ranking],
+        score_kind: rowsOf.reranksOnRead ? SCORE_KIND.graded : SCORE_KIND[ranking],
         ranking,
         results: rows.slice(0, k),
         ...(connected ? { connected } : graph ? { graph } : {}),
@@ -354,7 +355,7 @@ export function registerSearchTools(
           .array(z.string())
           .optional()
           .describe(
-            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
+            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Name the table's own columns, spelled as infino_describe_columns lists them: a name the table doesn't have is refused. Its id column alone keeps hits compact at a large k; add its text column to read each hit in full. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
         links: LINKS_PARAM,
         filter: z
@@ -464,7 +465,7 @@ export function registerSearchTools(
           .array(z.string())
           .optional()
           .describe(
-            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the searched column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
+            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the searched column; '_id' and 'score' are always included. Name the table's own columns, spelled as infino_describe_columns lists them: a name the table doesn't have is refused. Its id column alone keeps hits compact at a large k; add its text column to read each hit in full. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
         links: LINKS_PARAM,
       },
@@ -548,7 +549,7 @@ export function registerSearchTools(
           .array(z.string())
           .optional()
           .describe(
-            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Any column works: ['id'] for compact hits at a large k, ['id', 'text'] to get the full text alongside an id to cite, ['title', 'created_at'] for metadata. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
+            "Which of the table's columns each hit returns, with full values (a projection passed straight to the engine). Defaults to the text column; '_id' and 'score' are always included. Name the table's own columns, spelled as infino_describe_columns lists them: a name the table doesn't have is refused. Its id column alone keeps hits compact at a large k; add its text column to read each hit in full. Nothing is truncated; read fewer columns or a smaller k to keep results small.",
           ),
         links: LINKS_PARAM,
         ...(agent

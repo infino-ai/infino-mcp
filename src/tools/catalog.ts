@@ -20,7 +20,9 @@ const VECTOR_COLUMN = "embedding";
 
 /** `describeTable`: false on an Infino Cloud account with the agent tools,
  * where infino_describe_columns reads a table from its card and names its
- * link column, and a table's names and types alone say nothing more. */
+ * link column, and a table's names and types alone say nothing more. True
+ * beside them where the startup check got no answer, for an account that
+ * turns out not to have them. */
 export function registerCatalogTools(
   server: McpServer,
   ctx: ToolContext,
