@@ -302,6 +302,8 @@ export interface PlatformIndexes {
 
 /** One ask: a question about the database, and how wide and how long. */
 export interface AskRequest {
+  /** The question, in the caller's words. Empty only beside `calls`, for
+   * queries no question came with. */
   question: string;
   /** Text the service's model reads beside the question, not as part of it. */
   context?: string;
@@ -313,6 +315,17 @@ export interface AskRequest {
   k?: number;
   /** A shorter wall-clock budget than the service allows, in seconds. */
   maxWallSecs?: number;
+  /** Retrieval calls the service runs together before its model's first
+   * turn, their rows one result graded once for the question. */
+  calls?: AskCall[];
+}
+
+/** One retrieval call of an ask (`AskRequest.calls`): a tool of the
+ * service's sub-agent (`hybrid_search`, `vector_search`, `bm25_search`,
+ * `query_sql`, `find`) with the arguments its model would give it. */
+export interface AskCall {
+  tool: string;
+  args: Record<string, unknown>;
 }
 
 /** A 400 that says the deployment does not offer validation on a read: the
@@ -1329,12 +1342,14 @@ export class PlatformDb {
    * The call's budget is the ask's own plus a margin, or ten minutes when it
    * names none. */
   async ask(request: AskRequest): Promise<RowRecord> {
-    const body: RowRecord = { question: request.question };
+    const body: RowRecord = {};
+    if (request.question.trim() !== "") body.question = request.question;
     if (request.context !== undefined) body.context = request.context;
     if (request.table !== undefined) body.table = request.table;
     if (request.tables !== undefined && request.tables.length > 0) body.tables = request.tables;
     if (request.k !== undefined) body.k = request.k;
     if (request.maxWallSecs !== undefined) body.max_wall_secs = request.maxWallSecs;
+    if (request.calls !== undefined && request.calls.length > 0) body.calls = request.calls;
     const timeoutMs =
       request.maxWallSecs !== undefined
         ? (request.maxWallSecs + ASK_MARGIN_SECS) * MS_PER_SEC

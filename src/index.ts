@@ -312,7 +312,7 @@ if (ctx.data) {
 }
 // infino_find and infino_read, and beside them, when asked for,
 // infino_table_card and infino_validate.
-registerPlatformTools(server, ctx, describeTool);
+registerPlatformTools(server, ctx, describeTool, agentApi && agentTools ? agentApi : null);
 
 // The code tools, over the index of a repository on this machine, when the
 // host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of

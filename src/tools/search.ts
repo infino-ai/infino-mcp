@@ -373,67 +373,89 @@ export function registerSearchTools(
           ),
       },
     },
-    batched("semantic_search", async ({ table, query, k, column, vectorColumn, columns, links, filter }) => {
-      try {
-        const handle = db.openTable(table);
-        const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
-        // The text shown beside a hit needs no index, so the pick by type serves.
-        const textCol = column ?? inferTextColumn(handle);
-        if (!vecCol) {
-          // A local table whose vectors sit in a table beside it.
-          const beside = locals?.vectors(table);
-          if (!beside) {
-            return fail(
-              `semantic_search: no vector column in '${table}', so there is nothing to rank its meaning by: ` +
-                "pass 'vectorColumn', or search its words with infino_keyword_search or infino_hybrid_search.",
+    batched(
+      "semantic_search",
+      async ({ table, query, k, column, vectorColumn, columns, links, filter }) => {
+        try {
+          const handle = db.openTable(table);
+          const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
+          // The text shown beside a hit needs no index, so the pick by type serves.
+          const textCol = column ?? inferTextColumn(handle);
+          if (!vecCol) {
+            // A local table whose vectors sit in a table beside it.
+            const beside = locals?.vectors(table);
+            if (!beside) {
+              return fail(
+                `semantic_search: no vector column in '${table}', so there is nothing to rank its meaning by: ` +
+                  "pass 'vectorColumn', or search its words with infino_keyword_search or infino_hybrid_search.",
+              );
+            }
+            if (filter) {
+              return fail(
+                `semantic_search: 'filter' does not go with '${table}', whose vectors are kept in ` +
+                  `'${beside.table}': the pre-filter runs inside one table. Drop 'filter', or use ` +
+                  "infino_hybrid_search to rank by words and meaning together.",
+              );
+            }
+            return await searchBeside(beside, {
+              table,
+              query,
+              k,
+              columns: columns && columns.length > 0 ? columns : textCol ? [textCol] : [],
+            });
+          }
+          const projection = searchProjection(
+            columns,
+            textCol,
+            links === true ? await citeColumnsOf(table) : [],
+          );
+          if (await serviceEmbeds(table, vecCol)) {
+            return await searchOnService(
+              "semantic_search",
+              { table, query, score_kind: SCORE_KIND.semantic },
+              (rows) =>
+                rows.vectorSearchText(table, vecCol, query, k, {
+                  projection,
+                  ...(filter ? { filter: { ...filter, mode: wireMode(filter.mode) } } : {}),
+                }),
             );
           }
-          if (filter) {
-            return fail(
-              `semantic_search: 'filter' does not go with '${table}', whose vectors are kept in ` +
-                `'${beside.table}': the pre-filter runs inside one table. Drop 'filter', or use ` +
-                "infino_hybrid_search to rank by words and meaning together.",
-            );
-          }
-          return await searchBeside(beside, {
+          await assertVectorWidth(handle, table, vecCol);
+          const vector = await embed(query);
+          const { value: results, tookMs } = timed(() =>
+            handle.vectorSearch(vecCol, vector, k, { projection, filter }),
+          );
+          return ok({
             table,
             query,
-            k,
-            columns: columns && columns.length > 0 ? columns : textCol ? [textCol] : [],
+            score_kind: SCORE_KIND.semantic,
+            results,
+            took_ms: tookMs,
           });
+        } catch (err) {
+          return fail(`semantic_search failed: ${errText(err)}`);
         }
-        const projection = searchProjection(
-          columns,
-          textCol,
-          links === true ? await citeColumnsOf(table) : [],
-        );
-        if (await serviceEmbeds(table, vecCol)) {
-          return await searchOnService(
-            "semantic_search",
-            { table, query, score_kind: SCORE_KIND.semantic },
-            (rows) =>
-              rows.vectorSearchText(table, vecCol, query, k, {
-                projection,
-                ...(filter ? { filter: { ...filter, mode: wireMode(filter.mode) } } : {}),
-              }),
-          );
-        }
-        await assertVectorWidth(handle, table, vecCol);
-        const vector = await embed(query);
-        const { value: results, tookMs } = timed(() =>
-          handle.vectorSearch(vecCol, vector, k, { projection, filter }),
-        );
-        return ok({
-          table,
-          query,
-          score_kind: SCORE_KIND.semantic,
-          results,
-          took_ms: tookMs,
-        });
-      } catch (err) {
-        return fail(`semantic_search failed: ${errText(err)}`);
-      }
-    }),
+      },
+      // On an account with the agent tools, a batch over the vector column
+      // the service fills is one ask: the service embeds and searches each
+      // query together, merges the hits and reranks
+      // them once for the queries together: the tool takes no question. Another vector column, a `filter` or `links` sends the batch
+      // one query at a time.
+      agent
+        ? {
+            ask: (request) => agent.ask(request),
+            call: async ({ table, vectorColumn, filter, links }, query) => {
+              if (filter || links) return null;
+              const shape = await shapeOf(table);
+              if (!shape.vectorColumn) return null;
+              if (vectorColumn !== undefined && vectorColumn !== shape.vectorColumn) return null;
+              return { tool: "vector_search", args: { table, query } };
+            },
+            question: () => undefined,
+            k: ({ k }) => k,
+          }
+        : null,
+    ),
   );
 
   server.registerTool(
@@ -470,30 +492,48 @@ export function registerSearchTools(
         links: LINKS_PARAM,
       },
     },
-    batched("keyword_search", async ({ table, query, k, column, mode, columns, links }) => {
-      try {
-        const handle = db.openTable(table);
-        const col = column ?? (await textColumnOf(handle, table));
-        if (col === null) return noIndexedText("keyword_search", table);
-        if (!col) {
-          return fail(`keyword_search: no text column found in '${table}' — pass 'column' explicitly.`);
+    batched(
+      "keyword_search",
+      async ({ table, query, k, column, mode, columns, links }) => {
+        try {
+          const handle = db.openTable(table);
+          const col = column ?? (await textColumnOf(handle, table));
+          if (col === null) return noIndexedText("keyword_search", table);
+          if (!col) {
+            return fail(`keyword_search: no text column found in '${table}' — pass 'column' explicitly.`);
+          }
+          const projection = searchProjection(columns, col, links === true ? await citeColumnsOf(table) : []);
+          const { value: results, tookMs } = timed(() =>
+            handle.bm25Search(col, query, k, { mode, projection }),
+          );
+          return ok({
+            table,
+            column: col,
+            query,
+            score_kind: SCORE_KIND.keyword,
+            results,
+            took_ms: tookMs,
+          });
+        } catch (err) {
+          return fail(`keyword_search failed: ${errText(err)}`);
         }
-        const projection = searchProjection(columns, col, links === true ? await citeColumnsOf(table) : []);
-        const { value: results, tookMs } = timed(() =>
-          handle.bm25Search(col, query, k, { mode, projection }),
-        );
-        return ok({
-          table,
-          column: col,
-          query,
-          score_kind: SCORE_KIND.keyword,
-          results,
-          took_ms: tookMs,
-        });
-      } catch (err) {
-        return fail(`keyword_search failed: ${errText(err)}`);
-      }
-    }),
+      },
+      // On an account with the agent tools, a batch is one ask: the service
+      // runs the keyword searches together, merges the hits and reranks
+      // them once for the queries together: the tool takes no question. Mode 'and' or `links` sends the batch one query
+      // at a time.
+      agent
+        ? {
+            ask: (request) => agent.ask(request),
+            call: ({ table, column, mode, links }, query) =>
+              mode === "and" || links
+                ? null
+                : { tool: "bm25_search", args: { table, query, ...(column ? { column } : {}) } },
+            question: () => undefined,
+            k: ({ k }) => k,
+          }
+        : null,
+    ),
   );
 
   server.registerTool(
@@ -593,141 +633,169 @@ export function registerSearchTools(
           : {}),
       },
     },
-    batched("hybrid_search", async (args) => {
-      const { table, query, k, column, vectorColumn, mode, columns, links, question, expand, database } =
-        args;
-      const given = question?.trim();
-      let asked = agent ? given : undefined;
-      // Another database is searched by the service alone: the search without
-      // a question runs in the binding, which reaches the connected database.
-      const other = agent ? otherDatabase(data, database) : undefined;
-      // Every query is a question: without one the grader orders the hits for
-      // the query itself, wherever the service runs the whole search - a table
-      // whose vector column the service fills. A query with mode 'and' keeps
-      // its every-term match, and a table this server embedded, or one with no
-      // vector column, is searched here as before.
-      if (agent && !given && mode !== "and") {
-        try {
-          const shape =
-            other === undefined
-              ? await shapeOf(table)
-              : await data!.shape(other, table, { checkVector: true });
-          if (shape.vectorColumn && (vectorColumn === undefined || vectorColumn === shape.vectorColumn)) {
-            asked = query.trim() || undefined;
+    batched(
+      "hybrid_search",
+      async (args) => {
+        const { table, query, k, column, vectorColumn, mode, columns, links, question, expand, database } =
+          args;
+        const given = question?.trim();
+        let asked = agent ? given : undefined;
+        // Another database is searched by the service alone: the search without
+        // a question runs in the binding, which reaches the connected database.
+        const other = agent ? otherDatabase(data, database) : undefined;
+        // Every query is a question: without one the grader orders the hits for
+        // the query itself, wherever the service runs the whole search - a table
+        // whose vector column the service fills. A query with mode 'and' keeps
+        // its every-term match, and a table this server embedded, or one with no
+        // vector column, is searched here as before.
+        if (agent && !given && mode !== "and") {
+          try {
+            const shape =
+              other === undefined
+                ? await shapeOf(table)
+                : await data!.shape(other, table, { checkVector: true });
+            if (shape.vectorColumn && (vectorColumn === undefined || vectorColumn === shape.vectorColumn)) {
+              asked = query.trim() || undefined;
+            }
+          } catch {
+            // The search below reads the table itself, and says why it cannot.
+            // The failed read is not kept, as searchForQuestion keeps none: a
+            // failure that passes leaves the next search ordered by default.
+            if (other === undefined) shapes.delete(table);
+            else data!.forget(other, table);
           }
-        } catch {
-          // The search below reads the table itself, and says why it cannot.
-          // The failed read is not kept, as searchForQuestion keeps none: a
-          // failure that passes leaves the next search ordered by default.
-          if (other === undefined) shapes.delete(table);
-          else data!.forget(other, table);
         }
-      }
-      if (other !== undefined && !asked) {
-        return fail(
-          "hybrid_search: 'database' goes with 'question', since only the search the service runs reaches " +
-            "another database; pass the question, or drop 'database'.",
-        );
-      }
-      if (other !== undefined && expand) {
-        return fail(
-          "hybrid_search: 'expand' reads the connected database's graph and does not go with 'database'; drop one.",
-        );
-      }
-      if (agent && expand && !asked) {
-        return fail("hybrid_search: 'expand' goes with 'question'; pass the question, or drop 'expand'.");
-      }
-      if (agent && asked) {
-        if (mode === "and" && given) {
+        if (other !== undefined && !asked) {
           return fail(
-            "hybrid_search: with 'question' the keyword half matches any query token; " +
-              "drop mode 'and', or drop 'question' to search as before.",
+            "hybrid_search: 'database' goes with 'question', since only the search the service runs reaches " +
+              "another database; pass the question, or drop 'database'.",
           );
         }
-        return searchForQuestion(agent, asked, {
-          table,
-          query,
-          k,
-          column,
-          vectorColumn,
-          columns,
-          links,
-          expand,
-          ...(other === undefined ? {} : { database: other }),
-        });
-      }
-      try {
-        const handle = db.openTable(table);
-        const textCol = column ?? (await textColumnOf(handle, table));
-        if (textCol === null) return noIndexedText("hybrid_search", table);
-        if (!textCol) return fail(`hybrid_search: no text column in '${table}' — pass 'column'.`);
-        const projection = searchProjection(
-          columns,
-          textCol,
-          links === true ? await citeColumnsOf(table) : [],
-        );
-        const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
-        if (!vecCol) {
-          // A local table whose vectors sit in a table beside it: the keyword
-          // half ranks the column named, or every full-text column.
-          const beside = locals?.vectors(table);
-          // No vectors anywhere, and the call named no vector column: the
-          // keyword half is the whole search, and the result says so. A
-          // vector column the call names and the table lacks is the
-          // engine's to refuse, below.
-          if (!beside) {
-            const { value: results, tookMs } = timed(() =>
-              handle.bm25Search(textCol, query, k, { mode, projection }),
+        if (other !== undefined && expand) {
+          return fail(
+            "hybrid_search: 'expand' reads the connected database's graph and does not go with 'database'; drop one.",
+          );
+        }
+        if (agent && expand && !asked) {
+          return fail("hybrid_search: 'expand' goes with 'question'; pass the question, or drop 'expand'.");
+        }
+        if (agent && asked) {
+          if (mode === "and" && given) {
+            return fail(
+              "hybrid_search: with 'question' the keyword half matches any query token; " +
+                "drop mode 'and', or drop 'question' to search as before.",
             );
-            return ok({
-              table,
-              column: textCol,
-              query,
-              score_kind: SCORE_KIND.keyword,
-              // The field the search the service runs for a question says
-              // the same thing in, and why in words.
-              ranking: "keyword",
-              note: `${table} has no vector column, so this is ranked by keyword matching alone`,
-              results,
-              took_ms: tookMs,
-            });
           }
-          const searched = column ? [column] : locals!.shape(table).textColumns;
-          return await searchBeside(beside, {
+          return searchForQuestion(agent, asked, {
             table,
             query,
             k,
-            columns: columns && columns.length > 0 ? columns : searched,
-            keyword: { columns: searched, mode },
+            column,
+            vectorColumn,
+            columns,
+            links,
+            expand,
+            ...(other === undefined ? {} : { database: other }),
           });
         }
-        if (await serviceEmbeds(table, vecCol)) {
-          return await searchOnService(
-            "hybrid_search",
-            { table, query, score_kind: SCORE_KIND.hybrid },
-            (rows) =>
-              rows.hybridSearch(table, textCol, vecCol, query, k, projection, undefined, wireMode(mode)),
+        try {
+          const handle = db.openTable(table);
+          const textCol = column ?? (await textColumnOf(handle, table));
+          if (textCol === null) return noIndexedText("hybrid_search", table);
+          if (!textCol) return fail(`hybrid_search: no text column in '${table}' — pass 'column'.`);
+          const projection = searchProjection(
+            columns,
+            textCol,
+            links === true ? await citeColumnsOf(table) : [],
           );
+          const vecCol = vectorColumn ?? (await vectorColumnOf(handle, table));
+          if (!vecCol) {
+            // A local table whose vectors sit in a table beside it: the keyword
+            // half ranks the column named, or every full-text column.
+            const beside = locals?.vectors(table);
+            // No vectors anywhere, and the call named no vector column: the
+            // keyword half is the whole search, and the result says so. A
+            // vector column the call names and the table lacks is the
+            // engine's to refuse, below.
+            if (!beside) {
+              const { value: results, tookMs } = timed(() =>
+                handle.bm25Search(textCol, query, k, { mode, projection }),
+              );
+              return ok({
+                table,
+                column: textCol,
+                query,
+                score_kind: SCORE_KIND.keyword,
+                // The field the search the service runs for a question says
+                // the same thing in, and why in words.
+                ranking: "keyword",
+                note: `${table} has no vector column, so this is ranked by keyword matching alone`,
+                results,
+                took_ms: tookMs,
+              });
+            }
+            const searched = column ? [column] : locals!.shape(table).textColumns;
+            return await searchBeside(beside, {
+              table,
+              query,
+              k,
+              columns: columns && columns.length > 0 ? columns : searched,
+              keyword: { columns: searched, mode },
+            });
+          }
+          if (await serviceEmbeds(table, vecCol)) {
+            return await searchOnService(
+              "hybrid_search",
+              { table, query, score_kind: SCORE_KIND.hybrid },
+              (rows) =>
+                rows.hybridSearch(table, textCol, vecCol, query, k, projection, undefined, wireMode(mode)),
+            );
+          }
+          await assertVectorWidth(handle, table, vecCol);
+          const vector = await embed(query);
+          const { value: results, tookMs } = timed(() =>
+            handle.hybridSearch(textCol, query, vecCol, vector, k, {
+              mode,
+              projection,
+            }),
+          );
+          return ok({
+            table,
+            query,
+            score_kind: SCORE_KIND.hybrid,
+            results,
+            took_ms: tookMs,
+          });
+        } catch (err) {
+          return fail(`hybrid_search failed: ${errText(err)}`);
         }
-        await assertVectorWidth(handle, table, vecCol);
-        const vector = await embed(query);
-        const { value: results, tookMs } = timed(() =>
-          handle.hybridSearch(textCol, query, vecCol, vector, k, {
-            mode,
-            projection,
-          }),
-        );
-        return ok({
-          table,
-          query,
-          score_kind: SCORE_KIND.hybrid,
-          results,
-          took_ms: tookMs,
-        });
-      } catch (err) {
-        return fail(`hybrid_search failed: ${errText(err)}`);
-      }
-    }),
+      },
+      // On an account with the agent tools, a batch is one ask: the service
+      // runs the queries' searches together, merges the hits and grades them
+      // once for the question, or for the queries together without one. A query the
+      // service would not search as this tool does (mode 'and', `expand`,
+      // `links`, another database, a vector column other than the one it
+      // fills) sends the batch one query at a time.
+      agent
+        ? {
+            ask: (request) => agent.ask(request),
+            call: async ({ table, column, vectorColumn, mode, expand, links, database }, query) => {
+              if (mode === "and" || expand || links || otherDatabase(data, database) !== undefined)
+                return null;
+              const shape = await shapeOf(table);
+              if (vectorColumn !== undefined && vectorColumn !== shape.vectorColumn) return null;
+              return shape.vectorColumn
+                ? {
+                    tool: "hybrid_search",
+                    args: { table, query, ...(column ? { text_column: column } : {}) },
+                  }
+                : { tool: "bm25_search", args: { table, query, ...(column ? { column } : {}) } };
+            },
+            question: ({ question }) => question,
+            k: ({ k }) => k,
+          }
+        : null,
+    ),
   );
 
   server.registerTool(
