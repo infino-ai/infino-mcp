@@ -434,19 +434,31 @@ test("a hybrid search batch with the question is one ask; a refused one reports 
     );
   }
 
-  // The searches the binding runs fail here (the stand-in does not answer
-  // it): each query carries its own failure, in the tool's words.
-  for (const [name, tool] of [
-    ["infino_keyword_search", "keyword_search"],
-    ["infino_semantic_search", "semantic_search"],
-  ]) {
-    const failed = await call(name, { table: "docs", queries: ["fees", "indemnity"] });
-    assert.ok(failed.ok, failed.text);
-    assert.deepEqual(
-      failed.body.results.map((r) => r.query),
-      ["fees", "indemnity"],
-    );
-    for (const entry of failed.body.results)
-      assert.ok(entry.error.startsWith(`${tool} failed: `), entry.error);
-  }
+  // A keyword batch is one ask too, graded once for the queries.
+  const keyword = await call("infino_keyword_search", {
+    table: "docs",
+    queries: ["fees", "indemnity"],
+    k: 4,
+  });
+  assert.ok(keyword.ok, keyword.text);
+  assert.deepEqual(keyword.body.queries, ["fees", "indemnity"]);
+  const keywordAsk = keyword.sent.find((r) => r.route === "sub_agent");
+  assert.deepEqual([keywordAsk.body.question, keywordAsk.body.k], ["fees; indemnity", 4]);
+  assert.deepEqual(keywordAsk.body.calls, [
+    { tool: "bm25_search", args: { table: "docs", query: "fees" } },
+    { tool: "bm25_search", args: { table: "docs", query: "indemnity" } },
+  ]);
+
+  // docs has no vector column the service fills, so a semantic batch runs
+  // in the binding one query at a time, and fails here (the stand-in does
+  // not answer it): each query carries its own failure, in the tool's words.
+  const failed = await call("infino_semantic_search", { table: "docs", queries: ["fees", "indemnity"] });
+  assert.ok(failed.ok, failed.text);
+  assert.deepEqual(
+    failed.body.results.map((r) => r.query),
+    ["fees", "indemnity"],
+  );
+  for (const entry of failed.body.results)
+    assert.ok(entry.error.startsWith("semantic_search failed: "), entry.error);
+  assert.ok(!failed.sent.some((r) => r.route === "sub_agent"));
 });

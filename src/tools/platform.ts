@@ -218,16 +218,16 @@ export function registerPlatformTools(
           return failed("find", table, err, database);
         }
       },
-      // On an account with the agent tools, finds with the question are one
-      // ask: the service runs them together, merges the matches and grades
-      // them once for it. A find without the question (no grader reads it),
-      // one that pages (`skip`), reads another database, or would be refused
-      // alone sends the batch one find at a time, so each says why.
+      // On an account with the agent tools, a batch of finds is one ask: the
+      // service runs them together, merges the matches and grades them once,
+      // for the question or, without one, for the strings. A find that pages
+      // (`skip`), reads another database, or would be refused alone sends the
+      // batch one find at a time, so each says why.
       agent
         ? {
             ask: (request) => agent.ask(request),
-            call: async ({ table, limit, skip, database, question }, query) => {
-              if (!question?.trim() || skip || otherDatabase(data, database) !== undefined) return null;
+            call: async ({ table, limit, skip, database }, query) => {
+              if (skip || otherDatabase(data, database) !== undefined) return null;
               const shape = await shapeOf(table, database);
               if (shape.primaryText === "") return null;
               checkFindQuery(query, shape.primaryText, limit);
