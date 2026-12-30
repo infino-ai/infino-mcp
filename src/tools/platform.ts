@@ -11,13 +11,14 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { AgentApiError } from "../agent-api.js";
+import { AgentApiError, type AgentApi } from "../agent-api.js";
 import {
   DEFAULT_FIND_LIMIT,
   MAX_FIND_LIMIT,
   READ_LINES_CAP,
   READ_PATHS_MAX,
   RERANK_POOL_ROWS,
+  checkFindQuery,
   findRows,
   readNextCalls,
   readRanges,
@@ -96,6 +97,7 @@ export function registerPlatformTools(
   server: McpServer,
   ctx: ToolContext,
   describeTool = "infino_describe_table",
+  agent: AgentApi | null = null,
 ): void {
   const { hosted, data, scope } = ctx;
   if (!data) return;
@@ -196,24 +198,46 @@ export function registerPlatformTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    batched("find", async ({ table, query, limit, skip, question, database }) => {
-      try {
-        const shape = await shapeOf(table, database);
-        if (shape.primaryText === "") {
-          return fail(
-            `find failed: no column of ${table} is full-text indexed, so there is no find over it; ` +
-              "infino_sql filters its columns",
-          );
+    batched(
+      "find",
+      async ({ table, query, limit, skip, question, database }) => {
+        try {
+          const shape = await shapeOf(table, database);
+          if (shape.primaryText === "") {
+            return fail(
+              `find failed: no column of ${table} is full-text indexed, so there is no find over it; ` +
+                "infino_sql filters its columns",
+            );
+          }
+          // One statement over every full-text column.
+          // Without a question the matches keep the statement's own order, so
+          // every match can be paged and a find fetches no more than `limit`.
+          const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
+          return ok({ ...from(database), ...found });
+        } catch (err) {
+          return failed("find", table, err, database);
         }
-        // One statement over every full-text column.
-        // Without a question the matches keep the statement's own order, so
-        // every match can be paged and a find fetches no more than `limit`.
-        const found = await findRows(rowsOf(database), shape, query, { limit, skip, question });
-        return ok({ ...from(database), ...found });
-      } catch (err) {
-        return failed("find", table, err, database);
-      }
-    }),
+      },
+      // On an account with the agent tools, a batch of finds is one ask: the
+      // service runs them together, merges the matches and grades them once
+      // for the question, or for the strings together without one. A find that pages
+      // (`skip`), reads another database, or would be refused alone sends the
+      // batch one find at a time, so each says why.
+      agent
+        ? {
+            ask: (request) => agent.ask(request),
+            call: async ({ table, limit, skip, database }, query) => {
+              if (skip || otherDatabase(data, database) !== undefined) return null;
+              const shape = await shapeOf(table, database);
+              if (shape.primaryText === "") return null;
+              checkFindQuery(query, shape.primaryText, limit);
+              return { tool: "find", args: { table, literal: query } };
+            },
+            question: ({ question }) => question,
+            k: ({ limit }) => limit,
+          }
+        : null,
+    ),
   );
 
   server.registerTool(

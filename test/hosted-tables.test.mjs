@@ -185,6 +185,9 @@ async function standIn({ features = { agent_apis: true }, tables = Object.keys(T
         return send(403, { error: "the agent APIs are not enabled for this account" });
       }
       if (route === "list_tables") return send(200, tables);
+      if (route === "sub_agent") {
+        return send(200, { facts: (body.calls ?? []).map((c) => ({ row: { tool: c.tool, ...c.args } })) });
+      }
       const held = table !== undefined && tables.includes(table);
       if (route === "schema") {
         if (!held) return send(404, { error: `table ${table} not found` });
@@ -349,14 +352,27 @@ test("on Infino Cloud a hybrid search of a table with no vector column ranks by 
     assert.ok(!hybrid.asked.some((r) => ["hybrid_search", "vector_search"].includes(r.route)), where);
 
     const several = await call("infino_hybrid_search", { table: "traces", queries: ["a", "b"] });
-    assert.deepEqual(
-      several.body.results.map((r) => [r.query, r.ranking, r.note]),
-      [
-        ["a", "keyword", NOTE],
-        ["b", "keyword", NOTE],
-      ],
-      where,
-    );
+    if (features.agent_apis) {
+      // With the agent tools the batch is one ask of keyword searches, graded once.
+      assert.deepEqual(several.body.queries, ["a", "b"], where);
+      assert.deepEqual(
+        last(several, "sub_agent").body.calls,
+        [
+          { tool: "bm25_search", args: { table: "traces", query: "a" } },
+          { tool: "bm25_search", args: { table: "traces", query: "b" } },
+        ],
+        where,
+      );
+    } else {
+      assert.deepEqual(
+        several.body.results.map((r) => [r.query, r.ranking, r.note]),
+        [
+          ["a", "keyword", NOTE],
+          ["b", "keyword", NOTE],
+        ],
+        where,
+      );
+    }
   }
 });
 
