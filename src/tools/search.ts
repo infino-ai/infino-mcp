@@ -438,8 +438,8 @@ export function registerSearchTools(
       },
       // On an account with the agent tools, a batch over the vector column
       // the service fills is one ask: the service embeds and searches each
-      // query together, merges the hits and returns
-      // them ungraded: the tool takes no question. Another vector column, a `filter` or `links` sends the batch
+      // query together, merges the hits and reranks
+      // them once for the queries together: the tool takes no question. Another vector column, a `filter` or `links` sends the batch
       // one query at a time.
       agent
         ? {
@@ -519,8 +519,8 @@ export function registerSearchTools(
         }
       },
       // On an account with the agent tools, a batch is one ask: the service
-      // runs the keyword searches together, merges the hits and returns
-      // them ungraded: the tool takes no question. Mode 'and' or `links` sends the batch one query
+      // runs the keyword searches together, merges the hits and reranks
+      // them once for the queries together: the tool takes no question. Mode 'and' or `links` sends the batch one query
       // at a time.
       agent
         ? {
@@ -772,7 +772,7 @@ export function registerSearchTools(
       },
       // On an account with the agent tools, a batch is one ask: the service
       // runs the queries' searches together, merges the hits and grades them
-      // once for the question, or returns them ungraded without one. A query the
+      // once for the question, or for the queries together without one. A query the
       // service would not search as this tool does (mode 'and', `expand`,
       // `links`, another database, a vector column other than the one it
       // fills) sends the batch one query at a time.

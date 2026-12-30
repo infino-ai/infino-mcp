@@ -316,7 +316,8 @@ export const queryArgs = (
  * batch one query at a time), and the question and `k` the call carries.
  * The sub-agent runs the queries as written, with no model turn, merges
  * their rows and grades them once for the question. A batch sent with no
- * question goes with none: its rows come back merged and ungraded. */
+ * question goes with none: the service reranks the union once for the
+ * queries' own texts together. */
 export interface BatchAsk<R> {
   ask: (request: AskRequest) => Promise<Record<string, unknown>>;
   call: (args: R, query: string) => Promise<AskCall | null> | AskCall | null;
