@@ -246,30 +246,23 @@ test("a SQL batch with the question is one ask: the statements run together and 
   );
 });
 
-test("a SQL batch no grader reads runs every statement, in order, each as it runs alone, a failed one beside the rest", async () => {
+test("a SQL batch with no question is one ask with none: the rows come back as the statements returned", async () => {
   const { call } = await serve();
-  const alone = await call("infino_sql", { query: search("indemnity") });
-  assert.ok(alone.ok, alone.text);
-  assert.deepEqual(Object.keys(alone.body), ["rows", "validation", "took_ms"]);
-
-  const queries = [search("fees"), search("broken"), search("indemnity")];
+  const queries = [search("fees"), search("indemnity")];
   const batch = await call("infino_sql", { queries });
   assert.ok(batch.ok, batch.text);
-  assert.deepEqual(Object.keys(batch.body), ["results", "took_ms"]);
-  const [fees, broken, indemnity] = batch.body.results;
+  assert.deepEqual(batch.body.queries, queries);
   assert.deepEqual(
-    batch.body.results.map((r) => r.query),
-    queries,
-  );
-  assert.deepEqual(untimed(indemnity), untimed({ query: queries[2], ...alone.body }));
-  assert.deepEqual(fees.rows, [{ ran: queries[0] }]);
-  assert.deepEqual(Object.keys(broken), ["query", "error"]);
-  assert.match(broken.error, /^sql failed: .*no such column: broken/);
-  const statements = batch.sent.filter((r) => r.route === "query_sql");
-  assert.deepEqual(statements.map((r) => r.body.query).sort(), [...queries].sort());
-  assert.deepEqual(
-    batch.sent.filter((r) => r.route === "sub_agent"),
+    batch.sent.filter((r) => r.route === "query_sql"),
     [],
+  );
+  const asks = batch.sent.filter((r) => r.route === "sub_agent");
+  assert.equal(asks.length, 1);
+  // No question is made up for queries that came with none.
+  assert.ok(!("question" in asks[0].body), JSON.stringify(asks[0].body));
+  assert.deepEqual(
+    asks[0].body.calls,
+    queries.map((sql) => ({ tool: "query_sql", args: { sql } })),
   );
 });
 
@@ -308,7 +301,7 @@ test("a batch past sixteen, or holding an empty string, is refused by the schema
   const sixteen = Array.from({ length: 16 }, (_, i) => search(`word${i}`));
   const full = await call("infino_sql", { queries: sixteen });
   assert.ok(full.ok, full.text);
-  assert.equal(full.body.results.length, 16);
+  assert.equal(full.body.queries.length, 16);
   for (const queries of [
     [...sixteen, search("more")],
     [search("fees"), ""],
@@ -384,11 +377,12 @@ test("the statements of a batch share the one size budget", async () => {
   assert.ok(alone.ok, alone.text);
   assert.ok(!("hint" in alone.body));
   assert.ok(alone.body.rows.every((row) => row.body === WIDE));
-  // Two statements have half of it each: the third row keeps its short cells.
-  const batch = await call("infino_sql", { queries: [wide, `${wide} -- again`] });
+  // A batch run one statement at a time (here for the write in it, which is
+  // refused) shares the budget: the third row keeps its short cells.
+  const batch = await call("infino_sql", { queries: [wide, `${wide} -- again`, "DELETE FROM docs"] });
   assert.ok(batch.ok, batch.text);
-  for (const entry of batch.body.results) {
-    assert.match(entry.hint, /1 of 3 rows carry their keys and short cells only/);
+  for (const entry of batch.body.results.slice(0, 2)) {
+    assert.match(entry.hint, /\d of 3 rows carry their keys and short cells only/);
     assert.deepEqual(entry.rows[2], { n: 3 });
   }
 });
@@ -443,7 +437,9 @@ test("a hybrid search batch with the question is one ask; a refused one reports 
   assert.ok(keyword.ok, keyword.text);
   assert.deepEqual(keyword.body.queries, ["fees", "indemnity"]);
   const keywordAsk = keyword.sent.find((r) => r.route === "sub_agent");
-  assert.deepEqual([keywordAsk.body.question, keywordAsk.body.k], ["fees; indemnity", 4]);
+  // The keyword tool takes no question, and none is made up.
+  assert.ok(!("question" in keywordAsk.body));
+  assert.equal(keywordAsk.body.k, 4);
   assert.deepEqual(keywordAsk.body.calls, [
     { tool: "bm25_search", args: { table: "docs", query: "fees" } },
     { tool: "bm25_search", args: { table: "docs", query: "indemnity" } },

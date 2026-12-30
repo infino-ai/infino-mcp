@@ -219,8 +219,8 @@ export function registerPlatformTools(
         }
       },
       // On an account with the agent tools, a batch of finds is one ask: the
-      // service runs them together, merges the matches and grades them once,
-      // for the question or, without one, for the strings. A find that pages
+      // service runs them together, merges the matches and grades them once
+      // for the question, or returns them ungraded without one. A find that pages
       // (`skip`), reads another database, or would be refused alone sends the
       // batch one find at a time, so each says why.
       agent

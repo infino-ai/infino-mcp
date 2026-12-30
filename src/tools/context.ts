@@ -314,9 +314,9 @@ export const queryArgs = (
  * as one ask (`batched`): the client to ask, each query as one call of the
  * sub-agent's (null for a query that must run alone, which sends the whole
  * batch one query at a time), and the question and `k` the call carries.
- * The sub-agent runs the calls together, merges their rows and grades them
- * once for the question, where one graded read per query would put a grader
- * pool per query to the grader. */
+ * The sub-agent runs the queries as written, with no model turn, merges
+ * their rows and grades them once for the question. A batch sent with no
+ * question goes with none: its rows come back merged and ungraded. */
 export interface BatchAsk<R> {
   ask: (request: AskRequest) => Promise<Record<string, unknown>>;
   call: (args: R, query: string) => Promise<AskCall | null> | AskCall | null;
@@ -338,7 +338,7 @@ export function batched<A extends { query?: string; queries?: string[] }>(
         const t0 = performance.now();
         try {
           const answer = await merged.ask({
-            question: merged.question(rest)?.trim() || queries.join("; "),
+            question: merged.question(rest)?.trim() ?? "",
             calls,
             ...(merged.k?.(rest) !== undefined ? { k: merged.k(rest) } : {}),
           });

@@ -52,6 +52,9 @@ async function standIn() {
       if (route === "schema") return send(200, DOCS);
       if (route === "table_card") return send(404, { error: "no lean card for the table" });
       if (route === "join_keys") return send(200, { joins: [] });
+      if (route === "sub_agent") {
+        return send(200, { facts: (body.calls ?? []).map(() => ({ row: { served_by: database } })) });
+      }
       if (route === "query_sql") {
         let rows = [{ served_by: database }];
         if (body.query.includes("token_match("))
@@ -215,19 +218,16 @@ test("the scope holds every query of a batch: a database sent with queries reach
   const { call, svc } = await serve({ INFINO_MCP_SCOPE: "database" });
   const other = { database: "archive" };
 
+  // Each batch is one ask, and it goes to the connected database.
   const sql = await call("infino_sql", { queries: [SEARCH, SEARCH.replace("10)", "20)")], ...other });
   assert.ok(sql.ok, sql.text);
   assert.deepEqual(sql.databases, ["catalog"]);
-  assert.equal(sql.body.results.length, 2);
-  for (const entry of sql.body.results) {
-    assert.deepEqual(entry.rows, [{ served_by: "catalog" }]);
-    assert.ok(!("database" in entry));
-  }
+  assert.deepEqual(sql.body.facts, [{ row: { served_by: "catalog" } }, { row: { served_by: "catalog" } }]);
 
   const found = await call("infino_find", { table: "docs", queries: ["indemnity", "fees"], ...other });
   assert.ok(found.ok, found.text);
   assert.deepEqual(found.databases, ["catalog"]);
-  for (const entry of found.body.results) assert.match(JSON.stringify(entry), /held in catalog/);
+  assert.equal(found.body.facts.length, 2);
 
   const searched = await call("infino_hybrid_search", {
     table: "docs",
@@ -237,7 +237,7 @@ test("the scope holds every query of a batch: a database sent with queries reach
   });
   assert.ok(searched.ok, searched.text);
   assert.deepEqual(searched.databases, ["catalog"]);
-  assert.equal(searched.body.results.length, 2);
+  assert.equal(searched.body.facts.length, 2);
   assert.ok(!svc.seen.some((r) => r.database === "archive"));
 });
 

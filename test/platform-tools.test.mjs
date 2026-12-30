@@ -504,7 +504,7 @@ test("find with queries runs each string, shares the other arguments, and report
     assert.match(entry.error, /^find failed: no column of accounts/);
 });
 
-test("a batch of finds is one ask, graded once for the question or the strings", async () => {
+test("a batch of finds is one ask, graded once for the question, ungraded without one", async () => {
   const { svc, call } = await serve({ agent_apis: true });
   const batch = await call("infino_find", {
     table: "docs",
@@ -525,9 +525,9 @@ test("a batch of finds is one ask, graded once for the question or the strings",
     { tool: "find", args: { table: "docs", literal: "fees" } },
   ]);
 
-  // Without the question the strings are what the merged matches are graded for.
+  // Without the question none is made up: the merged matches come back ungraded.
   const plain = await call("infino_find", { table: "docs", queries: ["indemnity", "fees"], limit: 2 });
   assert.ok(plain.ok, plain.text);
   assert.deepEqual(JSON.parse(plain.text).queries, ["indemnity", "fees"]);
-  assert.equal(svc.seen.filter((r) => r.route === "sub_agent").at(-1).body.question, "indemnity; fees");
+  assert.ok(!("question" in svc.seen.filter((r) => r.route === "sub_agent").at(-1).body));
 });

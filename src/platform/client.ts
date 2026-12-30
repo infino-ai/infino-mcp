@@ -302,6 +302,8 @@ export interface PlatformIndexes {
 
 /** One ask: a question about the database, and how wide and how long. */
 export interface AskRequest {
+  /** The question, in the caller's words. Empty only beside `calls`, for
+   * queries no question came with. */
   question: string;
   /** Text the service's model reads beside the question, not as part of it. */
   context?: string;
@@ -1340,7 +1342,8 @@ export class PlatformDb {
    * The call's budget is the ask's own plus a margin, or ten minutes when it
    * names none. */
   async ask(request: AskRequest): Promise<RowRecord> {
-    const body: RowRecord = { question: request.question };
+    const body: RowRecord = {};
+    if (request.question.trim() !== "") body.question = request.question;
     if (request.context !== undefined) body.context = request.context;
     if (request.table !== undefined) body.table = request.table;
     if (request.tables !== undefined && request.tables.length > 0) body.tables = request.tables;
