@@ -174,6 +174,17 @@ export function registerAgentTools(
             "The table: one of the tables in the database. Absent with a question: the cards of the tables " +
               "the question needs.",
           ),
+        tables: z
+          .array(z.string().min(1))
+          .min(1)
+          .optional()
+          .describe(
+            "With a question and no table: rank only these tables' cards. Each entry is a table's " +
+              "name or a pattern where `*` matches any run of characters (`prod_*`); case does not " +
+              "matter. Pass it when the question is about one set of tables, such as one environment, " +
+              "tenant or source named in the tables' names, so that tables from other sets with the " +
+              "same kind of data are not ranked. Absent: every table in the database is ranked.",
+          ),
         pattern: z.string().min(1).optional().describe(DESCRIBE_COLUMNS_PATTERN_PARAM),
         limit: z
           .number()
@@ -184,8 +195,16 @@ export function registerAgentTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table: namedTable, pattern: named, limit, question, database }) => {
+    async ({ table: namedTable, tables: scope, pattern: named, limit, question, database }) => {
       const asked = question?.trim() || undefined;
+      // `tables` scopes the ranking of a question's cards; with `table` there
+      // is no ranking for it to scope, so the two together are refused.
+      if (scope !== undefined && namedTable !== undefined) {
+        return fail("describe_columns takes `table` or `tables`, not both");
+      }
+      if (scope !== undefined && !asked) {
+        return fail("describe_columns needs `question` with `tables`");
+      }
       // A table alone lists its columns, every one matched (`*`).
       if (named === undefined && !asked && namedTable === undefined) {
         return fail("describe_columns needs `table`, or `question` (what you need the columns for)");
@@ -201,7 +220,20 @@ export function registerAgentTools(
           return fail("describe_columns needs `table`, or `question` (what you need the columns for)");
         if (!data) return fail("describe_columns needs `table` on this connection");
         try {
-          const names = await data.tableNames(other);
+          let names = await data.tableNames(other);
+          if (scope !== undefined) {
+            // Every entry must match a table: one that matches none is named,
+            // never dropped, so a mistyped scope does not rank the rest alone.
+            const unmatched = scope.filter((entry) => !names.some(columnMatcher(entry)));
+            if (unmatched.length > 0) {
+              return fail(
+                `describe_columns: no table matches ${unmatched.map((e) => `\`${e}\``).join(", ")}` +
+                  (other === undefined ? "" : ` in database ${other}`),
+              );
+            }
+            const matchers = scope.map(columnMatcher);
+            names = names.filter((name) => matchers.some((match) => match(name)));
+          }
           if (names.length !== 1) {
             const rendered = await data.quick(other).tableCards(names, AGENT_CARD_TIER, asked);
             let cards: unknown = rendered.cards;

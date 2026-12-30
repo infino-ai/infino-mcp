@@ -518,7 +518,7 @@ const PINNED = {
       hybrid: ", question?, expand?, database?",
       sql: ", question?, expand?, database?, table?, links?",
     }).filter((tool) => tool !== "infino_list_tables()" && tool !== "infino_describe_table(table)"),
-    "infino_describe_columns(question?, table?, pattern?, limit?, database?)",
+    "infino_describe_columns(question?, table?, tables?, pattern?, limit?, database?)",
     "infino_join_keys(tables, database?)",
     "infino_list_databases(database?, table?)",
     "infino_hydrate(database?, table?, kind, bucket?, prefix?, format?, fts?, embed?, no_embed?, chunk?, " +
