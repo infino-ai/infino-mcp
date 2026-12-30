@@ -1016,6 +1016,35 @@ export function registerSqlTool(
           return fail(`sql failed: ${errText(err)}`);
         }
       },
+      // On an account with the agent tools, a batch of reads is one ask: the
+      // service runs the statements as written, together, merges their rows
+      // and grades them once for the question, or returns them ungraded when
+      // the call carries none. A statement that writes, reads the catalog or
+      // another database, or asks for `expand`, `links` or `table` sends the
+      // batch one statement at a time, as before.
+      agentApi && agentTools
+        ? {
+            ask: (request) => agentApi.ask(request),
+            call: async ({ embed: embeds, expand, database, table: about, links }, query) => {
+              const code = withoutComments(query);
+              if (expand || links || about !== undefined || otherDatabase(data, database) !== undefined)
+                return null;
+              if (!READ_STATEMENT.test(code) || writeWord(code) !== null || catalogRead(code) !== null)
+                return null;
+              const filled = await applyEmbeds(
+                query,
+                embeds as Record<string, string> | undefined,
+                data ? (table, column) => data.serviceEmbeds(undefined, table, column) : undefined,
+              );
+              const sql = guardSql(filled.sql);
+              return {
+                tool: "query_sql",
+                args: { sql: filled.folded.length > 0 ? foldedForService(sql, filled.folded) : sql },
+              };
+            },
+            question: ({ question }) => question,
+          }
+        : null,
     ),
   );
 }
