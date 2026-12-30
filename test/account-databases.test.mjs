@@ -527,14 +527,28 @@ test("describe_columns with tables ranks only the tables they name or match", as
   });
   assert.ok(there.ok, there.text);
   assert.deepEqual(there.routes.slice(0, 1), ["list_tables/archive"]);
-  // An entry that matches no table is named, and no card is asked for.
+  // A table made since the kept listing is found: the list is read again
+  // before an entry is refused.
+  ACCOUNT.catalog.tables.sessions = [{ name: "visitor_id", type: "utf8" }];
+  try {
+    const made = await call("infino_describe_columns", {
+      question: "how long are sessions?",
+      tables: ["sessions", "events"],
+    });
+    assert.ok(made.ok, made.text);
+    assert.deepEqual(made.routes, ["list_tables/catalog", "table_card/catalog"]);
+    assert.equal(made.sent.find((r) => r.route === "table_card").query.tables, "events,sessions");
+  } finally {
+    delete ACCOUNT.catalog.tables.sessions;
+  }
+  // An entry that matches no table, read again, is named, and no card is asked for.
   const none = await call("infino_describe_columns", {
     question: "who visited?",
     tables: ["visitors", "prod_*"],
   });
   assert.ok(!none.ok);
   assert.equal(none.text, "describe_columns: no table matches `prod_*`");
-  assert.ok(!none.routes.some((route) => route.startsWith("table_card")));
+  assert.deepEqual(none.routes, ["list_tables/catalog"]);
   // `tables` with `table`, or without a question, is refused before anything is sent.
   const seen = svc.seen.length;
   const both = await call("infino_describe_columns", { question: "q", table: "docs", tables: ["docs"] });

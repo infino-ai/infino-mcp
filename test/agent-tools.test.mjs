@@ -101,6 +101,10 @@ test("a column pattern matches whole names, * for any run, case ignored", () => 
   assert.deepEqual(pick("*"), names);
   assert.deepEqual(pick("a.b"), ["a.b"], "a dot is a dot, not any character");
   assert.deepEqual(pick("prop"), [], "a name is matched whole");
+  // A table scope reads the same way: a bare name reaches that table alone.
+  const tables = ["events", "events_archive", "old_events"];
+  assert.deepEqual(tables.filter(columnMatcher("events")), ["events"]);
+  assert.equal(columnMatcher("events")("events_archive"), false);
 });
 
 test("only the service's 404 reads as no card; other failures stay failures", () => {

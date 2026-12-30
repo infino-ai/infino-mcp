@@ -224,7 +224,15 @@ export function registerAgentTools(
           if (scope !== undefined) {
             // Every entry must match a table: one that matches none is named,
             // never dropped, so a mistyped scope does not rank the rest alone.
-            const unmatched = scope.filter((entry) => !names.some(columnMatcher(entry)));
+            const unmatchedIn = (listed: string[]) =>
+              scope.filter((entry) => !listed.some(columnMatcher(entry)));
+            let unmatched = unmatchedIn(names);
+            // A table the kept list lacks may have been made since it was
+            // read, so the list is read once more before an entry is refused.
+            if (unmatched.length > 0) {
+              names = await data.tableNames(other, true);
+              unmatched = unmatchedIn(names);
+            }
             if (unmatched.length > 0) {
               return fail(
                 `describe_columns: no table matches ${unmatched.map((e) => `\`${e}\``).join(", ")}` +
