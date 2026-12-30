@@ -1016,6 +1016,37 @@ export function registerSqlTool(
           return fail(`sql failed: ${errText(err)}`);
         }
       },
+      // On an account with the agent tools, reads that would each be graded
+      // alone - with the question, or for the texts they embed - are one
+      // ask: the service runs the statements together, merges their rows and
+      // grades them once. A statement that writes, reads the catalog or
+      // another database, asks for `expand` or `links`, or that no grader
+      // would read sends the batch one statement at a time, as before.
+      agentApi && agentTools
+        ? {
+            ask: (request) => agentApi.ask(request),
+            call: async ({ embed: embeds, expand, database, table: about, links, question }, query) => {
+              const code = withoutComments(query);
+              if (!question?.trim() && Object.keys(embeds ?? {}).length === 0) return null;
+              if (expand || links || about !== undefined || otherDatabase(data, database) !== undefined)
+                return null;
+              if (!READ_STATEMENT.test(code) || writeWord(code) !== null || catalogRead(code) !== null)
+                return null;
+              const filled = await applyEmbeds(
+                query,
+                embeds as Record<string, string> | undefined,
+                data ? (table, column) => data.serviceEmbeds(undefined, table, column) : undefined,
+              );
+              const sql = guardSql(filled.sql);
+              return {
+                tool: "query_sql",
+                args: { sql: filled.folded.length > 0 ? foldedForService(sql, filled.folded) : sql },
+              };
+            },
+            question: ({ question, embed: embeds }) =>
+              question?.trim() || Object.values((embeds ?? {}) as Record<string, string>).join("; "),
+          }
+        : null,
     ),
   );
 }

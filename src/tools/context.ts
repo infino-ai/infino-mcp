@@ -6,6 +6,7 @@
 import type { connect } from "@infino-ai/infino";
 import { z } from "zod";
 import { AgentApiError, type AgentApi } from "../agent-api.js";
+import type { AskCall, AskRequest } from "../platform/client.js";
 import type { Scope } from "../config.js";
 import { errText as translate } from "../guards.js";
 import type { DataPlane } from "../platform/data.js";
@@ -309,11 +310,44 @@ export const queryArgs = (
  * read. Without it (or with an empty list), `query` runs alone and its
  * result is returned as it is. Neither is a refusal that says so. The cap
  * on `queries` is the schema's (`queriesArg`). Returns the tool's handler. */
+/** How a tool sends a batch of several queries to the service's sub-agent
+ * as one ask (`batched`): the client to ask, each query as one call of the
+ * sub-agent's (null for a query that must run alone, which sends the whole
+ * batch one query at a time), and the question and `k` the call carries.
+ * The sub-agent runs the calls together, merges their rows and grades them
+ * once for the question, where one graded read per query would put a grader
+ * pool per query to the grader. */
+export interface BatchAsk<R> {
+  ask: (request: AskRequest) => Promise<Record<string, unknown>>;
+  call: (args: R, query: string) => Promise<AskCall | null> | AskCall | null;
+  question: (args: R) => string | undefined;
+  k?: (args: R) => number | undefined;
+}
+
 export function batched<A extends { query?: string; queries?: string[] }>(
   tool: string,
   single: (args: Omit<A, "query" | "queries"> & { query: string; share?: number }) => Promise<ToolResult>,
+  merged?: BatchAsk<Omit<A, "query" | "queries">> | null,
 ): (args: A) => Promise<ToolResult> {
   return async ({ queries, query, ...rest }) => {
+    if (merged && queries && queries.length > 1) {
+      const calls = await Promise.all(
+        queries.map((q) => Promise.resolve(merged.call(rest, q)).catch(() => null)),
+      );
+      if (calls.every((call): call is AskCall => call !== null)) {
+        const t0 = performance.now();
+        try {
+          const answer = await merged.ask({
+            question: merged.question(rest)?.trim() || queries.join("; "),
+            calls,
+            ...(merged.k?.(rest) !== undefined ? { k: merged.k(rest) } : {}),
+          });
+          return ok({ queries, ...answer, took_ms: Math.round((performance.now() - t0) * 1000) / 1000 });
+        } catch (err) {
+          return fail(`${tool} failed: ${translate(err, { hosted: true })}`);
+        }
+      }
+    }
     if (queries && queries.length > 0) {
       const t0 = performance.now();
       const results = await Promise.all(

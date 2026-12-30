@@ -313,6 +313,17 @@ export interface AskRequest {
   k?: number;
   /** A shorter wall-clock budget than the service allows, in seconds. */
   maxWallSecs?: number;
+  /** Retrieval calls the service runs together before its model's first
+   * turn, their rows one result graded once for the question. */
+  calls?: AskCall[];
+}
+
+/** One retrieval call of an ask (`AskRequest.calls`): a tool of the
+ * service's sub-agent (`hybrid_search`, `vector_search`, `bm25_search`,
+ * `query_sql`, `find`) with the arguments its model would give it. */
+export interface AskCall {
+  tool: string;
+  args: Record<string, unknown>;
 }
 
 /** A 400 that says the deployment does not offer validation on a read: the
@@ -1335,6 +1346,7 @@ export class PlatformDb {
     if (request.tables !== undefined && request.tables.length > 0) body.tables = request.tables;
     if (request.k !== undefined) body.k = request.k;
     if (request.maxWallSecs !== undefined) body.max_wall_secs = request.maxWallSecs;
+    if (request.calls !== undefined && request.calls.length > 0) body.calls = request.calls;
     const timeoutMs =
       request.maxWallSecs !== undefined
         ? (request.maxWallSecs + ASK_MARGIN_SECS) * MS_PER_SEC

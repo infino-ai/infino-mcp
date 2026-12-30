@@ -153,6 +153,10 @@ async function standIn(features) {
         }
         return send(200, { valid: false, reason: "no rows", absent: ["zebra"] });
       }
+      if (route === "sub_agent") {
+        const calls = sent.calls ?? [];
+        return send(200, { facts: calls.map((c, i) => ({ row: { call: i, tool: c.tool } })) });
+      }
       if (route === "cite") {
         return send(200, { answer: sent.answer, citations: 1, held: 0, unheld: ["https://x.example/1"] });
       }
@@ -498,4 +502,34 @@ test("find with queries runs each string, shares the other arguments, and report
   assert.ok(none.ok, none.text);
   for (const entry of JSON.parse(none.text).results)
     assert.match(entry.error, /^find failed: no column of accounts/);
+});
+
+test("finds with the question are one ask, graded once; without it each find runs alone", async () => {
+  const { svc, call } = await serve({ agent_apis: true });
+  const batch = await call("infino_find", {
+    table: "docs",
+    queries: ["indemnity", "fees"],
+    limit: 2,
+    question: "what is capped?",
+  });
+  assert.ok(batch.ok, batch.text);
+  const body = JSON.parse(batch.text);
+  assert.deepEqual(body.queries, ["indemnity", "fees"]);
+  assert.equal(body.facts.length, 2);
+  // No statement per string: the one ask carries both finds, the question and the limit.
+  assert.ok(!batch.routes.includes("query_sql"), batch.routes.join(","));
+  const ask = svc.seen.filter((r) => r.route === "sub_agent").at(-1);
+  assert.deepEqual([ask.body.question, ask.body.k], ["what is capped?", 2]);
+  assert.deepEqual(ask.body.calls, [
+    { tool: "find", args: { table: "docs", literal: "indemnity" } },
+    { tool: "find", args: { table: "docs", literal: "fees" } },
+  ]);
+
+  const plain = await call("infino_find", { table: "docs", queries: ["indemnity", "fees"], limit: 2 });
+  assert.ok(plain.ok, plain.text);
+  assert.deepEqual(
+    JSON.parse(plain.text).results.map((r) => r.query),
+    ["indemnity", "fees"],
+  );
+  assert.ok(!plain.routes.includes("sub_agent"), plain.routes.join(","));
 });

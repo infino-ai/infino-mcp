@@ -166,6 +166,14 @@ async function standIn() {
       if (binding) return send(400, { error: "the stand-in does not speak Arrow" });
       if (route === "schema") return send(200, DOCS);
       if (route === "join_keys") return send(200, { joins: [] });
+      // The sub-agent answers with a fact per call it was given.
+      if (route === "sub_agent") {
+        const calls = body.calls ?? [];
+        return send(200, {
+          facts: calls.map((c, i) => ({ row: { call: i, tool: c.tool } })),
+          coverage: { rows_total: calls.length },
+        });
+      }
       if (route === "query_sql") {
         if (body.query.includes("broken")) return send(400, { error: "no such column: broken" });
         let rows = [{ ran: body.query }];
@@ -216,17 +224,38 @@ test("with the agent tools on, the searches, sql and find take up to sixteen que
   }
 });
 
-test("a SQL batch runs every statement, in order, each as it runs alone, a failed one beside the rest", async () => {
+test("a SQL batch with the question is one ask: the statements run together and are graded once", async () => {
+  const { call } = await serve();
+  const queries = [search("fees"), search("broken"), search("indemnity")];
+  const batch = await call("infino_sql", { queries, question: "what is capped?" });
+  assert.ok(batch.ok, batch.text);
+  assert.deepEqual(batch.body.queries, queries);
+  assert.equal(batch.body.facts.length, 3);
+  assert.equal(typeof batch.body.took_ms, "number");
+  // No statement went alone: the one ask carries them all, and the question.
+  assert.deepEqual(
+    batch.sent.filter((r) => r.route === "query_sql"),
+    [],
+  );
+  const asks = batch.sent.filter((r) => r.route === "sub_agent");
+  assert.equal(asks.length, 1);
+  assert.equal(asks[0].body.question, "what is capped?");
+  assert.deepEqual(
+    asks[0].body.calls,
+    queries.map((sql) => ({ tool: "query_sql", args: { sql } })),
+  );
+});
+
+test("a SQL batch no grader reads runs every statement, in order, each as it runs alone, a failed one beside the rest", async () => {
   const { call } = await serve();
   const alone = await call("infino_sql", { query: search("indemnity") });
   assert.ok(alone.ok, alone.text);
   assert.deepEqual(Object.keys(alone.body), ["rows", "validation", "took_ms"]);
 
   const queries = [search("fees"), search("broken"), search("indemnity")];
-  const batch = await call("infino_sql", { queries, question: "what is capped?" });
+  const batch = await call("infino_sql", { queries });
   assert.ok(batch.ok, batch.text);
   assert.deepEqual(Object.keys(batch.body), ["results", "took_ms"]);
-  assert.equal(typeof batch.body.took_ms, "number");
   const [fees, broken, indemnity] = batch.body.results;
   assert.deepEqual(
     batch.body.results.map((r) => r.query),
@@ -236,10 +265,12 @@ test("a SQL batch runs every statement, in order, each as it runs alone, a faile
   assert.deepEqual(fees.rows, [{ ran: queries[0] }]);
   assert.deepEqual(Object.keys(broken), ["query", "error"]);
   assert.match(broken.error, /^sql failed: .*no such column: broken/);
-  // Every statement was sent, each with the question the call carries.
   const statements = batch.sent.filter((r) => r.route === "query_sql");
   assert.deepEqual(statements.map((r) => r.body.query).sort(), [...queries].sort());
-  for (const sent of statements) assert.equal(sent.body.validate.question, "what is capped?");
+  assert.deepEqual(
+    batch.sent.filter((r) => r.route === "sub_agent"),
+    [],
+  );
 });
 
 test("with both, queries is what runs; an empty queries leaves query to run alone; neither is refused", async () => {
@@ -362,20 +393,9 @@ test("the statements of a batch share the one size budget", async () => {
   }
 });
 
-test("a search batch returns each query's own result, in order, and reports a failed one beside the rest", async () => {
+test("a hybrid search batch with the question is one ask; a refused one reports each query", async () => {
   const { call } = await serve();
   const question = "what does the indemnity clause say?";
-  const alone = await call("infino_hybrid_search", { table: "docs", query: "indemnity", question });
-  assert.ok(alone.ok, alone.text);
-  assert.deepEqual(Object.keys(alone.body), [
-    "table",
-    "query",
-    "score_kind",
-    "ranking",
-    "results",
-    "took_ms",
-  ]);
-
   const batch = await call("infino_hybrid_search", {
     table: "docs",
     queries: ["fees", "indemnity"],
@@ -383,15 +403,21 @@ test("a search batch returns each query's own result, in order, and reports a fa
     question,
   });
   assert.ok(batch.ok, batch.text);
-  assert.deepEqual(Object.keys(batch.body), ["results", "took_ms"]);
-  const [fees, indemnity] = batch.body.results;
-  assert.equal(fees.query, "fees");
-  assert.deepEqual(fees.results, [{ _id: 1, body: "about fees", score: 0.9 }]);
-  assert.deepEqual(untimed(indemnity), untimed(alone.body));
-  // One search per query, each with the arguments the call carries.
-  const searches = batch.sent.filter((r) => r.route === "bm25_search");
-  assert.equal(searches.length, 2);
-  for (const sent of searches) assert.deepEqual(sent.body.rerank, { question, k: 3 });
+  assert.deepEqual(batch.body.queries, ["fees", "indemnity"]);
+  // One ask and no search per query: the service runs each query's search
+  // together, merges the hits and grades them once.
+  assert.deepEqual(
+    batch.sent.filter((r) => ["bm25_search", "hybrid_search"].includes(r.route)),
+    [],
+  );
+  const asks = batch.sent.filter((r) => r.route === "sub_agent");
+  assert.equal(asks.length, 1);
+  assert.deepEqual([asks[0].body.question, asks[0].body.k], [question, 3]);
+  // docs has no vector column, so each query is a keyword search.
+  assert.deepEqual(asks[0].body.calls, [
+    { tool: "bm25_search", args: { table: "docs", query: "fees" } },
+    { tool: "bm25_search", args: { table: "docs", query: "indemnity" } },
+  ]);
 
   // A refusal that holds for the call holds for each of its queries.
   const refused = await call("infino_hybrid_search", {
