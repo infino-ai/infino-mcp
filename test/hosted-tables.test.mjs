@@ -185,6 +185,9 @@ async function standIn({ features = { agent_apis: true }, tables = Object.keys(T
         return send(403, { error: "the agent APIs are not enabled for this account" });
       }
       if (route === "list_tables") return send(200, tables);
+      if (route === "sub_agent") {
+        return send(200, { facts: (body.calls ?? []).map((c) => ({ row: { tool: c.tool, ...c.args } })) });
+      }
       const held = table !== undefined && tables.includes(table);
       if (route === "schema") {
         if (!held) return send(404, { error: `table ${table} not found` });
@@ -349,14 +352,27 @@ test("on Infino Cloud a hybrid search of a table with no vector column ranks by 
     assert.ok(!hybrid.asked.some((r) => ["hybrid_search", "vector_search"].includes(r.route)), where);
 
     const several = await call("infino_hybrid_search", { table: "traces", queries: ["a", "b"] });
-    assert.deepEqual(
-      several.body.results.map((r) => [r.query, r.ranking, r.note]),
-      [
-        ["a", "keyword", NOTE],
-        ["b", "keyword", NOTE],
-      ],
-      where,
-    );
+    if (features.agent_apis) {
+      // With the agent tools the batch is one ask of keyword searches, graded once.
+      assert.deepEqual(several.body.queries, ["a", "b"], where);
+      assert.deepEqual(
+        last(several, "sub_agent").body.calls,
+        [
+          { tool: "bm25_search", args: { table: "traces", query: "a" } },
+          { tool: "bm25_search", args: { table: "traces", query: "b" } },
+        ],
+        where,
+      );
+    } else {
+      assert.deepEqual(
+        several.body.results.map((r) => [r.query, r.ranking, r.note]),
+        [
+          ["a", "keyword", NOTE],
+          ["b", "keyword", NOTE],
+        ],
+        where,
+      );
+    }
   }
 });
 
@@ -518,11 +534,11 @@ const PINNED = {
       hybrid: ", question?, expand?, database?",
       sql: ", question?, expand?, database?, table?, links?",
     }).filter((tool) => tool !== "infino_list_tables()" && tool !== "infino_describe_table(table)"),
-    "infino_describe_columns(question?, table?, pattern?, limit?, database?)",
+    "infino_describe_columns(question?, table?, tables?, pattern?, limit?, database?)",
     "infino_join_keys(tables, database?)",
     "infino_list_databases(database?, table?)",
     "infino_hydrate(database?, table?, kind, bucket?, prefix?, format?, fts?, embed?, no_embed?, chunk?, " +
-      "if_exists?, dry_run?, notify_email?, options?)",
+      "if_exists?, json_mode?, dry_run?, notify_email?, options?)",
     "infino_hydrate_status(table, database?)",
     "infino_hydrate_cancel(table, database?)",
     "infino_find(table, query?, queries?, limit?, skip?, question?, database?)",

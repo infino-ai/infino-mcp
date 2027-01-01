@@ -128,6 +128,15 @@ export function registerHydrateTools(server: McpServer, ctx: ToolContext): void 
           .enum(["refuse", "append"])
           .optional()
           .describe("When the table exists: refuse (the default) or append."),
+        json_mode: z
+          .enum(["promote", "paths"])
+          .optional()
+          .describe(
+            "How a column of JSON documents is stored: promote (the default) gives every field a column of its " +
+              "own; paths keeps the documents column alone, indexed by path with its common paths typed, read " +
+              "with json_get_str, json_get_int, json_get_float, json_get_bool and json_contains. Pick paths for " +
+              "documents with many or open-ended keys. A table loaded one way is appended to the same way.",
+          ),
         dry_run: z.boolean().optional().describe("Check the load without writing anything."),
         notify_email: z.string().optional().describe("An address the service mails when the load ends."),
         options: z
