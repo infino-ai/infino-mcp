@@ -51,8 +51,6 @@ function searchProjection(
   return [...new Set([...base, ...cite, "_id", "score"])];
 }
 
-// The columns a hit of a table of this shape is cited by: its link column and
-// the title that is the link's text. None where the table has no link column.
 // The columns a batch asked for `links` names as the ask's projection: the
 // row's key, so it can still be joined and cited, then its link and title.
 // The engine's own row id is not a column of the table and is left out.
@@ -60,6 +58,8 @@ function linkProjection(shape: TableShape): string[] {
   return [shape.keyColumn, ...citeColumns(shape)].filter((c) => c && c !== "_id");
 }
 
+// The columns a hit of a table of this shape is cited by: its link column and
+// the title that is the link's text. None where the table has no link column.
 function citeColumns(shape: TableShape): string[] {
   return shape.linkColumn ? [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])] : [];
 }
