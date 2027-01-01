@@ -318,6 +318,10 @@ export interface AskRequest {
   /** Retrieval calls the service runs together before its model's first
    * turn, their rows one result graded once for the question. */
   calls?: AskCall[];
+  /** The columns each search or find fact carries in place of its table's
+   * keys, applied to the tables that have them: a batch asked for `links`
+   * names the key, link and title columns here. */
+  projection?: string[];
 }
 
 /** One retrieval call of an ask (`AskRequest.calls`): a tool of the
@@ -1350,6 +1354,8 @@ export class PlatformDb {
     if (request.k !== undefined) body.k = request.k;
     if (request.maxWallSecs !== undefined) body.max_wall_secs = request.maxWallSecs;
     if (request.calls !== undefined && request.calls.length > 0) body.calls = request.calls;
+    if (request.projection !== undefined && request.projection.length > 0)
+      body.projection = request.projection;
     const timeoutMs =
       request.maxWallSecs !== undefined
         ? (request.maxWallSecs + ASK_MARGIN_SECS) * MS_PER_SEC

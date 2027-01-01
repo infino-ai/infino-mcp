@@ -53,6 +53,13 @@ function searchProjection(
 
 // The columns a hit of a table of this shape is cited by: its link column and
 // the title that is the link's text. None where the table has no link column.
+// The columns a batch asked for `links` names as the ask's projection: the
+// row's key, so it can still be joined and cited, then its link and title.
+// The engine's own row id is not a column of the table and is left out.
+function linkProjection(shape: TableShape): string[] {
+  return [shape.keyColumn, ...citeColumns(shape)].filter((c) => c && c !== "_id");
+}
+
 function citeColumns(shape: TableShape): string[] {
   return shape.linkColumn ? [shape.linkColumn, ...(shape.titleColumn ? [shape.titleColumn] : [])] : [];
 }
@@ -439,13 +446,13 @@ export function registerSearchTools(
       // On an account with the agent tools, a batch over the vector column
       // the service fills is one ask: the service embeds and searches each
       // query together, merges the hits and reranks
-      // them once for the queries together: the tool takes no question. Another vector column, a `filter` or `links` sends the batch
-      // one query at a time.
+      // them once for the queries together: the tool takes no question. Another vector column or a `filter` sends the batch
+      // one query at a time; `links` rides as the ask's projection.
       agent
         ? {
             ask: (request) => agent.ask(request),
-            call: async ({ table, vectorColumn, filter, links }, query) => {
-              if (filter || links) return null;
+            call: async ({ table, vectorColumn, filter }, query) => {
+              if (filter) return null;
               const shape = await shapeOf(table);
               if (!shape.vectorColumn) return null;
               if (vectorColumn !== undefined && vectorColumn !== shape.vectorColumn) return null;
@@ -453,6 +460,8 @@ export function registerSearchTools(
             },
             question: () => undefined,
             k: ({ k }) => k,
+            projection: async ({ table, links }) =>
+              links === true ? linkProjection(await shapeOf(table)) : undefined,
           }
         : null,
     ),
@@ -520,17 +529,19 @@ export function registerSearchTools(
       },
       // On an account with the agent tools, a batch is one ask: the service
       // runs the keyword searches together, merges the hits and reranks
-      // them once for the queries together: the tool takes no question. Mode 'and' or `links` sends the batch one query
+      // them once for the queries together: the tool takes no question. `links` rides as the ask's projection. Mode 'and' sends the batch one query
       // at a time.
       agent
         ? {
             ask: (request) => agent.ask(request),
-            call: ({ table, column, mode, links }, query) =>
-              mode === "and" || links
+            call: ({ table, column, mode }, query) =>
+              mode === "and"
                 ? null
                 : { tool: "bm25_search", args: { table, query, ...(column ? { column } : {}) } },
             question: () => undefined,
             k: ({ k }) => k,
+            projection: async ({ table, links }) =>
+              links === true ? linkProjection(await shapeOf(table)) : undefined,
           }
         : null,
     ),
@@ -774,14 +785,13 @@ export function registerSearchTools(
       // runs the queries' searches together, merges the hits and grades them
       // once for the question, or for the queries together without one. A query the
       // service would not search as this tool does (mode 'and', `expand`,
-      // `links`, another database, a vector column other than the one it
-      // fills) sends the batch one query at a time.
+      // another database, a vector column other than the one it fills) sends
+      // the batch one query at a time; `links` rides as the ask's projection.
       agent
         ? {
             ask: (request) => agent.ask(request),
-            call: async ({ table, column, vectorColumn, mode, expand, links, database }, query) => {
-              if (mode === "and" || expand || links || otherDatabase(data, database) !== undefined)
-                return null;
+            call: async ({ table, column, vectorColumn, mode, expand, database }, query) => {
+              if (mode === "and" || expand || otherDatabase(data, database) !== undefined) return null;
               const shape = await shapeOf(table);
               if (vectorColumn !== undefined && vectorColumn !== shape.vectorColumn) return null;
               return shape.vectorColumn
@@ -793,6 +803,8 @@ export function registerSearchTools(
             },
             question: ({ question }) => question,
             k: ({ k }) => k,
+            projection: async ({ table, links }) =>
+              links === true ? linkProjection(await shapeOf(table)) : undefined,
           }
         : null,
     ),

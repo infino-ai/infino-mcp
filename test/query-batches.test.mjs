@@ -137,6 +137,7 @@ test("on a local catalog the searches and SQL take queries, and a call with quer
 const DOCS = [
   { name: "body", type: "large_utf8" },
   { name: "path", type: "large_utf8" },
+  { name: "permalink", type: "large_utf8" },
 ];
 const search = (terms) => `SELECT path FROM bm25_search('docs', 'body', '${terms}', 10)`;
 const WIDE = "x".repeat(5_000);
@@ -244,6 +245,31 @@ test("a SQL batch with the question is one ask: the statements run together and 
     asks[0].body.calls,
     queries.map((sql) => ({ tool: "query_sql", args: { sql } })),
   );
+});
+
+test("a search batch asked for links is still one ask, naming the link column as its projection", async () => {
+  const { call } = await serve();
+  for (const [tool, extra] of [
+    ["infino_hybrid_search", { question: "what does the indemnity clause say?" }],
+    ["infino_keyword_search", {}],
+  ]) {
+    const batch = await call(tool, { table: "docs", queries: ["fees", "indemnity"], links: true, ...extra });
+    assert.ok(batch.ok, batch.text);
+    assert.deepEqual(batch.body.queries, ["fees", "indemnity"]);
+    // No search per query: links rides on the one ask.
+    assert.deepEqual(
+      batch.sent.filter((r) => ["bm25_search", "hybrid_search"].includes(r.route)),
+      [],
+    );
+    const asks = batch.sent.filter((r) => r.route === "sub_agent");
+    assert.equal(asks.length, 1);
+    assert.ok(asks[0].body.projection.includes("permalink"), JSON.stringify(asks[0].body.projection));
+    assert.ok(!asks[0].body.projection.includes("_id"));
+    assert.equal(asks[0].body.calls.length, 2);
+  }
+  // Without links the ask names no projection.
+  const plain = await call("infino_keyword_search", { table: "docs", queries: ["fees", "indemnity"] });
+  assert.ok(!("projection" in plain.sent.find((r) => r.route === "sub_agent").body));
 });
 
 test("a SQL batch with no question is one ask with none: the rows come back as the statements returned", async () => {
