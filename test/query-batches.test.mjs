@@ -139,6 +139,10 @@ const DOCS = [
   { name: "path", type: "large_utf8" },
   { name: "permalink", type: "large_utf8" },
 ];
+// A table whose vector column the service filled, so a semantic batch can be
+// one ask too; `docs` stays without one for the keyword fallbacks.
+const VECTOR_DOCS = "vector_docs";
+const VECTOR_SCHEMA = [...DOCS, { name: "embedding", type: "embedding", source: ["body"] }];
 const search = (terms) => `SELECT path FROM bm25_search('docs', 'body', '${terms}', 10)`;
 const WIDE = "x".repeat(5_000);
 
@@ -163,9 +167,11 @@ async function standIn() {
         res.end(JSON.stringify(value));
       };
       if (route === "account/features") return send(200, { agent_apis: true });
-      if (route === "list_tables") return send(200, ["docs"]);
+      if (route === "list_tables") return send(200, ["docs", VECTOR_DOCS]);
       if (binding) return send(400, { error: "the stand-in does not speak Arrow" });
-      if (route === "schema") return send(200, DOCS);
+      if (route === "schema") {
+        return send(200, body.table_name === VECTOR_DOCS ? VECTOR_SCHEMA : DOCS);
+      }
       if (route === "join_keys") return send(200, { joins: [] });
       // The sub-agent answers with a fact per call it was given.
       if (route === "sub_agent") {
@@ -182,6 +188,8 @@ async function standIn() {
         if (body.query.includes("token_match(")) rows = [{ __infino_total: 1, _id: 7, body: body.query }];
         return send(200, body.validate || body.rerank ? { rows, validation: { valid: true } } : rows);
       }
+      // The shape check for a column the service embeds queries for.
+      if (route === "vector_search") return send(200, [{ _id: 1, score: 0.26 }]);
       if (route === "hybrid_search" || route === "bm25_search") {
         return send(200, [{ _id: 1, body: `about ${body.query_text ?? body.query}`, score: 0.9 }]);
       }
@@ -252,6 +260,7 @@ test("a search batch asked for links is still one ask, naming the link column as
   for (const [tool, extra] of [
     ["infino_hybrid_search", { question: "what does the indemnity clause say?" }],
     ["infino_keyword_search", {}],
+    ["infino_semantic_search", { table: VECTOR_DOCS }],
   ]) {
     const batch = await call(tool, { table: "docs", queries: ["fees", "indemnity"], links: true, ...extra });
     assert.ok(batch.ok, batch.text);
