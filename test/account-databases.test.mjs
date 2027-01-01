@@ -502,6 +502,64 @@ test("describe_columns with a question and no table asks for the tables' cards",
   assert.equal(svc.seen.length, before, "a call the handler refused reached the service");
 });
 
+test("describe_columns with tables ranks only the tables they name or match", async () => {
+  const { client, call, svc } = await serve(ON);
+  const tool = (await client.listTools()).tools.find((t) => t.name === "infino_describe_columns");
+  assert.equal(tool.inputSchema.properties.tables.type, "array");
+  // A pattern and a name together: only the tables they reach are ranked, case ignored.
+  const scoped = await call("infino_describe_columns", {
+    question: "who visited last week?",
+    tables: ["V*", "events"],
+  });
+  assert.ok(scoped.ok, scoped.text);
+  assert.deepEqual(scoped.routes, ["list_tables/catalog", "table_card/catalog"]);
+  assert.deepEqual(scoped.sent.find((r) => r.route === "table_card").query, {
+    tables: "events,visitors",
+    tier: "enriched",
+    question: "who visited last week?",
+  });
+  assert.deepEqual(Object.keys(scoped.body.cards), ["events", "visitors"]);
+  // Another database's tables are scoped there.
+  const there = await call("infino_describe_columns", {
+    question: "which notes?",
+    tables: ["d*"],
+    database: "archive",
+  });
+  assert.ok(there.ok, there.text);
+  assert.deepEqual(there.routes.slice(0, 1), ["list_tables/archive"]);
+  // A table made since the kept listing is found: the list is read again
+  // before an entry is refused.
+  ACCOUNT.catalog.tables.sessions = [{ name: "visitor_id", type: "utf8" }];
+  try {
+    const made = await call("infino_describe_columns", {
+      question: "how long are sessions?",
+      tables: ["sessions", "events"],
+    });
+    assert.ok(made.ok, made.text);
+    assert.deepEqual(made.routes, ["list_tables/catalog", "table_card/catalog"]);
+    assert.equal(made.sent.find((r) => r.route === "table_card").query.tables, "events,sessions");
+  } finally {
+    delete ACCOUNT.catalog.tables.sessions;
+  }
+  // An entry that matches no table, read again, is named, and no card is asked for.
+  const none = await call("infino_describe_columns", {
+    question: "who visited?",
+    tables: ["visitors", "prod_*"],
+  });
+  assert.ok(!none.ok);
+  assert.equal(none.text, "describe_columns: no table matches `prod_*`");
+  assert.deepEqual(none.routes, ["list_tables/catalog"]);
+  // `tables` with `table`, or without a question, is refused before anything is sent.
+  const seen = svc.seen.length;
+  const both = await call("infino_describe_columns", { question: "q", table: "docs", tables: ["docs"] });
+  assert.ok(!both.ok);
+  assert.match(both.text, /`table` or `tables`, not both/);
+  const bare = await call("infino_describe_columns", { tables: ["docs"] });
+  assert.ok(!bare.ok);
+  assert.match(bare.text, /needs `question` with `tables`/);
+  assert.equal(svc.seen.length, seen, "a call the handler refused reached the service");
+});
+
 test("describe_columns and join_keys with a database ask that database", async () => {
   const { call } = await serve(ON);
   const columns = await call("infino_describe_columns", { table: "docs", pattern: "*", database: "archive" });

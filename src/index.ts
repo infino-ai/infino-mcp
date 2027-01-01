@@ -49,7 +49,7 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { connect } from "@infino-ai/infino";
-import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint } from "./agent-api.js";
+import { AgentApi, CALL_TIMEOUT_MS, hostedEndpoint, transientFailure } from "./agent-api.js";
 import { readConfig } from "./config.js";
 import { BlockingPlatform } from "./opensearch/blocking.js";
 import { OPENSEARCH_DATABASE, openSearchCatalog } from "./opensearch/connection.js";
@@ -156,12 +156,25 @@ const ctx: ToolContext = { db, hosted: isHosted || openSearch !== undefined, rea
 const endpoint = isHosted ? hostedEndpoint(uri) : null;
 const agentApi = endpoint && apiKey ? new AgentApi(endpoint, apiKey) : null;
 let agentTools = false;
+// Set when the check got no answer and the agent tools are served anyway:
+// the binding's own table tools are then served beside them.
+let agentToolsUnconfirmed = false;
 if (agentApi) {
   try {
     agentTools = await agentApi.agentApisEnabled();
   } catch (err) {
+    // A check that got no answer (no response, a dropped connection, the
+    // service busy or failing) says nothing about the account, and serving
+    // without the agent tools would quietly take the tables' cards from every
+    // answer this session gives. They are served, with infino_list_tables and
+    // infino_describe_table beside them for an account that turns out not to
+    // have them. A refusal is the service's answer: served without them.
+    agentTools = agentToolsUnconfirmed = transientFailure(err);
     console.error(
-      `Could not ask whether this account has the agent tools (${agentErrFor(isHosted)(err)}); serving without them.`,
+      `Could not ask whether this account has the agent tools (${agentErrFor(isHosted)(err)}); ` +
+        (agentTools
+          ? "serving them anyway, with infino_describe_table beside them in case it does not."
+          : "serving without them."),
     );
   }
 }
@@ -181,7 +194,9 @@ if (endpoint && apiKey && agentTools) {
 // Whether a table of the connected database has pages decides whether
 // infino_page is offered (tools/pages.ts). It is asked here, once and within
 // a budget, before the tools are registered.
-if (ctx.data) ctx.paged = await anyTablePaged(ctx.data, agentErrFor(isHosted));
+// Not where the features check got no answer: the service it asks is the one
+// that did not answer, and the time is the client's startup budget.
+if (ctx.data && !agentToolsUnconfirmed) ctx.paged = await anyTablePaged(ctx.data, agentErrFor(isHosted));
 
 // The repository whose code the code tools answer over, when the host named one.
 const codeRoot = codeRootFromEnv();
@@ -229,7 +244,7 @@ const server = new McpServer(
       "retrieve from a connected catalog of tables." +
       // SuperGrep's routing, word for word (tools/supergrep-text.ts); the
       // lines for the tools SuperGrep does not have are infino-mcp's own.
-      routingText({ rows: Boolean(ctx.data) }, [
+      routingText({ rows: Boolean(ctx.data), ask: Boolean(agentApi && agentTools && askTool) }, [
         // SuperGrep's OVERVIEW_PREAMBLE, its tool's name mapped: on an account with
         // infino_describe_columns the cards are how a table is read, and
         // infino_describe_table's names and types say nothing a card does not.
@@ -267,7 +282,9 @@ const server = new McpServer(
   },
 );
 
-registerCatalogTools(server, ctx, { describeTable: describeTool === "infino_describe_table" });
+registerCatalogTools(server, ctx, {
+  describeTable: describeTool === "infino_describe_table" || agentToolsUnconfirmed,
+});
 
 // The search tools come second in the list; on an account with the agent
 // tools on, the hybrid search can also be run by the service.
@@ -295,7 +312,7 @@ if (ctx.data) {
 }
 // infino_find and infino_read, and beside them, when asked for,
 // infino_table_card and infino_validate.
-registerPlatformTools(server, ctx, describeTool);
+registerPlatformTools(server, ctx, describeTool, agentApi && agentTools ? agentApi : null);
 
 // The code tools, over the index of a repository on this machine, when the
 // host named one (INFINO_MCP_CODE_ROOT). They read that index and no table of

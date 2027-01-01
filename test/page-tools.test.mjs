@@ -14,6 +14,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { FEATURES_ATTEMPTS } from "../dist/agent-api.js";
+import { PAGES_READ_CONCURRENCY, anyTablePaged } from "../dist/tools/pages.js";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
@@ -42,7 +44,8 @@ const FILINGS_CARD = {
 };
 const PNG = Buffer.from("not really a png").toString("base64");
 
-/** A stand-in for the service: answers the features route with `features`,
+/** A stand-in for the service: answers the features route with `features`
+ * (or fails it with that status, when a number),
  * the routes a table's shape is read through, and the page and fetch
  * routes, and records what it was asked. */
 async function standIn(features, tables = Object.keys(SCHEMAS)) {
@@ -59,7 +62,10 @@ async function standIn(features, tables = Object.keys(SCHEMAS)) {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(value));
       };
-      if (route === "account/features") return send(200, features);
+      // A number for `features` is the status the features route fails with.
+      if (route === "account/features") {
+        return typeof features === "number" ? send(features, { error: "unavailable" }) : send(200, features);
+      }
       if (route === "list_tables") {
         return tables ? send(200, tables) : send(500, { error: "the tables cannot be listed" });
       }
@@ -167,6 +173,45 @@ test("page is not offered where no table has pages, or where the tables cannot b
   const unlisted = await serve({ agent_apis: true }, {}, null);
   assert.ok(!(await unlisted.names()).includes("infino_page"), "page offered with the tables unlisted");
   assert.ok((await unlisted.names()).includes("infino_find"), "the server still serves");
+});
+
+test("a features check that gets no answer is tried again, and the agent tools are served", async () => {
+  const busy = await serve(503);
+  const offered = await busy.names();
+  assert.ok(offered.includes("infino_describe_columns"), "agent tools left out after a busy check");
+  // The binding's table tools beside them, for an account that turns out not to have them.
+  assert.ok(offered.includes("infino_describe_table") && offered.includes("infino_list_tables"));
+  // Startup asked nothing more of the service that did not answer.
+  assert.ok(!busy.svc.seen.some((r) => r.route === "list_tables"), "the tables were read at startup");
+  assert.equal(busy.svc.seen.filter((r) => r.route === "account/features").length, FEATURES_ATTEMPTS);
+
+  // A refusal is the service's answer: asked once, and served without them.
+  const refused = await serve(403);
+  const plain = await refused.names();
+  assert.ok(!plain.includes("infino_describe_columns"), "agent tools served after a refusal");
+  assert.ok(plain.includes("infino_describe_table"));
+  assert.equal(refused.svc.seen.filter((r) => r.route === "account/features").length, 1);
+});
+
+test("startup asks about the tables' pages a few at a time and stops at the first with pages", async () => {
+  const names = Array.from({ length: 40 }, (_, i) => `t${i}`);
+  let inFlight = 0;
+  let most = 0;
+  const asked = [];
+  const quick = {
+    listTables: async () => names,
+    tableCard: async (table) => {
+      asked.push(table);
+      most = Math.max(most, ++inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      return { pages: table === "t12" };
+    },
+  };
+  const data = { database: "db", quick: () => quick };
+  assert.equal(await anyTablePaged(data, String, 5_000), true);
+  assert.equal(most, PAGES_READ_CONCURRENCY);
+  assert.ok(asked.length < names.length, `asked about all ${names.length} tables`);
 });
 
 // --- page ---------------------------------------------------------------------------

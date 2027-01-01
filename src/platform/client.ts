@@ -234,6 +234,21 @@ export interface CheckedRows {
   rerank?: RowRecord;
 }
 
+/** A search's rows with the score that orders them. Reranked, that is the
+ * grader's, in percent (`rerank.scores`, beside the rows), and the search's
+ * own score comes off: the rows do not follow it, so the best one can carry
+ * the lowest. A row the service sent no grade for carries no score. */
+function gradedRows({ rows, rerank }: CheckedRows): RowRecord[] {
+  if (!rerank) return rows;
+  const scores: unknown[] = Array.isArray(rerank.scores) ? rerank.scores : [];
+  return rows.map((row, i) => {
+    const graded = { ...row };
+    delete graded.score;
+    if (typeof scores[i] === "number") graded.score = scores[i];
+    return graded;
+  });
+}
+
 /** Several tables' cards as the service's loop carries them in its prompt
  * (`GET /v1/table_card/{db}?tables=`): one rendering for the model inside
  * the loop and the one outside it. */
@@ -287,6 +302,8 @@ export interface PlatformIndexes {
 
 /** One ask: a question about the database, and how wide and how long. */
 export interface AskRequest {
+  /** The question, in the caller's words. Empty only beside `calls`, for
+   * queries no question came with. */
   question: string;
   /** Text the service's model reads beside the question, not as part of it. */
   context?: string;
@@ -298,6 +315,17 @@ export interface AskRequest {
   k?: number;
   /** A shorter wall-clock budget than the service allows, in seconds. */
   maxWallSecs?: number;
+  /** Retrieval calls the service runs together before its model's first
+   * turn, their rows one result graded once for the question. */
+  calls?: AskCall[];
+}
+
+/** One retrieval call of an ask (`AskRequest.calls`): a tool of the
+ * service's sub-agent (`hybrid_search`, `vector_search`, `bm25_search`,
+ * `query_sql`, `find`) with the arguments its model would give it. */
+export interface AskCall {
+  tool: string;
+  args: Record<string, unknown>;
 }
 
 /** A 400 that says the deployment does not offer validation on a read: the
@@ -1114,7 +1142,7 @@ export class PlatformDb {
           ...readChecks(asked),
         },
         true,
-      ).then((exchange) => this.checkedRows(exchange, "hybrid_search").rows),
+      ).then((exchange) => gradedRows(this.checkedRows(exchange, "hybrid_search"))),
     );
   }
 
@@ -1170,7 +1198,7 @@ export class PlatformDb {
         "bm25_search",
         { table_name: table, field_name: field, query, k, mode, projection, ...readChecks(asked) },
         true,
-      ).then((exchange) => this.checkedRows(exchange, "bm25_search").rows),
+      ).then((exchange) => gradedRows(this.checkedRows(exchange, "bm25_search"))),
     );
   }
 
@@ -1314,12 +1342,14 @@ export class PlatformDb {
    * The call's budget is the ask's own plus a margin, or ten minutes when it
    * names none. */
   async ask(request: AskRequest): Promise<RowRecord> {
-    const body: RowRecord = { question: request.question };
+    const body: RowRecord = {};
+    if (request.question.trim() !== "") body.question = request.question;
     if (request.context !== undefined) body.context = request.context;
     if (request.table !== undefined) body.table = request.table;
     if (request.tables !== undefined && request.tables.length > 0) body.tables = request.tables;
     if (request.k !== undefined) body.k = request.k;
     if (request.maxWallSecs !== undefined) body.max_wall_secs = request.maxWallSecs;
+    if (request.calls !== undefined && request.calls.length > 0) body.calls = request.calls;
     const timeoutMs =
       request.maxWallSecs !== undefined
         ? (request.maxWallSecs + ASK_MARGIN_SECS) * MS_PER_SEC

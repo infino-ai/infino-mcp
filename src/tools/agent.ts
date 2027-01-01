@@ -28,7 +28,25 @@ import {
   DESCRIBE_COLUMNS_DESCRIPTION,
   DESCRIBE_COLUMNS_PATTERN_PARAM,
   DESCRIBE_COLUMNS_QUESTION_PARAM,
+  PREFER_SEVERAL_ASKS,
+  TARGETED_ASKS,
 } from "./supergrep-text.js";
+
+/** The most tables named under a question's `other_tables`. */
+export const OTHER_TABLES_SHOWN = 5;
+
+/** The cards of a question with at most OTHER_TABLES_SHOWN of the tables the
+ * ranking did not pick, the first the service lists; `more` counts the rest.
+ * The service names every one, and on a database of many tables their lines
+ * alone pass the result budget and leave no room for a card. */
+function fewOtherTables(result: Record<string, unknown>): Record<string, unknown> {
+  const cards = result.cards as { other_tables?: unknown } | undefined;
+  const other = cards?.other_tables as { tables?: unknown } | undefined;
+  if (!Array.isArray(other?.tables) || other.tables.length <= OTHER_TABLES_SHOWN) return result;
+  const more = other.tables.length - OTHER_TABLES_SHOWN;
+  const other_tables = { ...other, tables: other.tables.slice(0, OTHER_TABLES_SHOWN), more };
+  return { ...result, cards: { ...cards, other_tables } };
+}
 
 /** The cards of a question held to the result budget (RESULT_CHAR_BUDGET),
  * so the client hands them to the model instead of keeping them in a file.
@@ -38,8 +56,10 @@ import {
  * room for a column. Every table left out, and every column (and the joins)
  * of the one cut, is named in `left_out` with the call that returns it, so
  * the whole card is a call away. Cards that are not the service's list of
- * tables come as they are. */
-export function fitCards(result: Record<string, unknown>): Record<string, unknown> {
+ * tables come as they are. The tables the ranking did not pick are cut to a
+ * few first (fewOtherTables), whatever the size. */
+export function fitCards(sent: Record<string, unknown>): Record<string, unknown> {
+  const result = fewOtherTables(sent);
   if (sentSize(result) <= RESULT_CHAR_BUDGET) return result;
   const cards = result.cards as { tables?: unknown } | undefined;
   if (!cards || typeof cards !== "object" || !Array.isArray(cards.tables)) return result;
@@ -154,6 +174,17 @@ export function registerAgentTools(
             "The table: one of the tables in the database. Absent with a question: the cards of the tables " +
               "the question needs.",
           ),
+        tables: z
+          .array(z.string().min(1))
+          .min(1)
+          .optional()
+          .describe(
+            "With a question and no table: rank only these tables' cards. Each entry is a table's " +
+              "name or a pattern where `*` matches any run of characters (`prod_*`); case does not " +
+              "matter. Pass it when the question is about one set of tables, such as one environment, " +
+              "tenant or source named in the tables' names, so that tables from other sets with the " +
+              "same kind of data are not ranked. Absent: every table in the database is ranked.",
+          ),
         pattern: z.string().min(1).optional().describe(DESCRIBE_COLUMNS_PATTERN_PARAM),
         limit: z
           .number()
@@ -164,8 +195,16 @@ export function registerAgentTools(
         ...(account ? { database: databaseArg() } : {}),
       },
     },
-    async ({ table: namedTable, pattern: named, limit, question, database }) => {
+    async ({ table: namedTable, tables: scope, pattern: named, limit, question, database }) => {
       const asked = question?.trim() || undefined;
+      // `tables` scopes the ranking of a question's cards; with `table` there
+      // is no ranking for it to scope, so the two together are refused.
+      if (scope !== undefined && namedTable !== undefined) {
+        return fail("describe_columns takes `table` or `tables`, not both");
+      }
+      if (scope !== undefined && !asked) {
+        return fail("describe_columns needs `question` with `tables`");
+      }
       // A table alone lists its columns, every one matched (`*`).
       if (named === undefined && !asked && namedTable === undefined) {
         return fail("describe_columns needs `table`, or `question` (what you need the columns for)");
@@ -181,7 +220,28 @@ export function registerAgentTools(
           return fail("describe_columns needs `table`, or `question` (what you need the columns for)");
         if (!data) return fail("describe_columns needs `table` on this connection");
         try {
-          const names = await data.tableNames(other);
+          let names = await data.tableNames(other);
+          if (scope !== undefined) {
+            // Every entry must match a table: one that matches none is named,
+            // never dropped, so a mistyped scope does not rank the rest alone.
+            const unmatchedIn = (listed: string[]) =>
+              scope.filter((entry) => !listed.some(columnMatcher(entry)));
+            let unmatched = unmatchedIn(names);
+            // A table the kept list lacks may have been made since it was
+            // read, so the list is read once more before an entry is refused.
+            if (unmatched.length > 0) {
+              names = await data.tableNames(other, true);
+              unmatched = unmatchedIn(names);
+            }
+            if (unmatched.length > 0) {
+              return fail(
+                `describe_columns: no table matches ${unmatched.map((e) => `\`${e}\``).join(", ")}` +
+                  (other === undefined ? "" : ` in database ${other}`),
+              );
+            }
+            const matchers = scope.map(columnMatcher);
+            names = names.filter((name) => matchers.some((match) => match(name)));
+          }
           if (names.length !== 1) {
             const rendered = await data.quick(other).tableCards(names, AGENT_CARD_TIER, asked);
             let cards: unknown = rendered.cards;
@@ -332,36 +392,46 @@ export function registerAgentTools(
     server.registerTool(
       "infino_ask",
       {
-        title: "Ask a question of the data: one retrieval, the rows back",
+        title: "Ask the database: one retrieval, the rows back",
         annotations: READ_ONLY,
         description:
-          "Ask a question about this database in plain language. A retrieval agent on Infino Cloud reads the " +
-          "tables' cards, chooses and runs the searches and SQL itself (joins included), checks the result " +
-          "against the question, and returns the rows it found (`facts`), the statement whose rows answer the " +
-          "question (`statement`), and how many rows that statement returned (`coverage`). It never writes a " +
-          "summary: read the rows, and reuse `statement` with infino_sql to go further. Use it for any question " +
-          "that is not one statement you already know how to write: where a value lives, which column holds a " +
-          "name, counts and rankings across tables. Several asks in one reply run at the same time. When the " +
-          "database holds several tables and the question is about one or a few, name them in `table` or " +
-          "`tables`. Each ask runs a model loop on the service: it takes seconds to a few minutes and its model " +
-          "calls are billed to the account, so when you already know the statement, run it with infino_sql " +
-          "instead. A loop that found no answer still returns, with `terminate` saying why; if an ask comes back " +
-          "thin, rephrase it, narrower or broader, and ask again.",
+          // SuperGrep's ask text, word for word, its tool names mapped and its
+          // code wording (repository, path:line, files, `under`) said of a
+          // database's tables and rows.
+          "Ask the database a question or task in plain language: a read-only retrieval subagent " +
+          "on the platform chooses and runs the searches itself - keyword, hybrid, vector and SQL, as the " +
+          "question needs - over the database's tables and returns the rows it found (`facts`), " +
+          "plus aggregate rows (counts, rankings) and the SQL whose rows answer the question (`statement`) - " +
+          "never a summary. " +
+          "Use it for most questions, before your own infino_sql or search. " +
+          `${PREFER_SEVERAL_ASKS} ${TARGETED_ASKS} ` +
+          "A question that spans tables is one ask per part: follow up from the rows they return. " +
+          "Leave `table` and `tables` out unless a result has already named the table: the ask reads the " +
+          "tables' cards and picks the tables itself. If an ask did not bring back what " +
+          "you wanted, rephrase it - more specific, or broader - and ask again; a second ask is cheaper than " +
+          "reading the rows yourself. Every row holding one exact string is infino_find's. Answer from the rows and " +
+          "cite each row by its link.",
         inputSchema: {
           question: z
             .string()
             .min(1)
             .describe(
-              "The question, about the data, in plain language. Its names, numbers and quoted terms are what " +
-                "the result is checked for, so put only the question here.",
+              "One targeted question or task, in plain language: what you need back, not your whole task.",
             ),
-          table: z.string().min(1).optional().describe("The one table the question is about."),
+          table: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("The one table the question is about, only when a result has already named it."),
           tables: z
             .array(z.string().min(1))
             .min(1)
             .max(8)
             .optional()
-            .describe("The few tables the question is about, which the agent may join."),
+            .describe(
+              "The few tables the question is about, which the agent may join, only when a result has already " +
+                "named them.",
+            ),
           k: z.number().int().min(1).max(1000).optional().describe("Rows to return at most (default 10)."),
           context: z
             .string()

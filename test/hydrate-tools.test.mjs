@@ -137,7 +137,7 @@ test("an account with the features on is offered the three tools, each annotated
 for (const [why, features] of [
   ["the account has the features switched off", { agent_apis: false }],
   ["the service has no features route (404)", 404],
-  ["the features check fails (500)", 500],
+  ["the features check is refused (403)", 403],
 ]) {
   test(`none of the three tools is offered when ${why}`, async () => {
     const { client } = await serve(features);
@@ -159,6 +159,7 @@ test("hydrate from a bucket posts the service's own request and returns the job"
     fts: ["message"],
     embed: { column: "emb", source: ["message"] },
     if_exists: "append",
+    json_mode: "paths",
     notify_email: "ops@example.com",
     options: { csv: { delimiter: ";" } },
   });
@@ -172,6 +173,7 @@ test("hydrate from a bucket posts the service's own request and returns the job"
     fts: [{ column: "message" }],
     embed: { column: "emb", source: ["message"] },
     if_exists: "append",
+    json_mode: "paths",
     notify: { email: "ops@example.com" },
   };
   assert.equal(loaded.sent[0].method, "POST");
