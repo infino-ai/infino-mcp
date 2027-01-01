@@ -323,6 +323,9 @@ export interface BatchAsk<R> {
   call: (args: R, query: string) => Promise<AskCall | null> | AskCall | null;
   question: (args: R) => string | undefined;
   k?: (args: R) => number | undefined;
+  /** The columns each fact carries, for a batch that asked for them
+   * (`links`): sent as the ask's `projection`. */
+  projection?: (args: R) => Promise<string[] | undefined> | string[] | undefined;
 }
 
 export function batched<A extends { query?: string; queries?: string[] }>(
@@ -338,10 +341,12 @@ export function batched<A extends { query?: string; queries?: string[] }>(
       if (calls.every((call): call is AskCall => call !== null)) {
         const t0 = performance.now();
         try {
+          const projection = await merged.projection?.(rest);
           const answer = await merged.ask({
             question: merged.question(rest)?.trim() ?? "",
             calls,
             ...(merged.k?.(rest) !== undefined ? { k: merged.k(rest) } : {}),
+            ...(projection && projection.length > 0 ? { projection } : {}),
           });
           return ok({ queries, ...answer, took_ms: Math.round((performance.now() - t0) * 1000) / 1000 });
         } catch (err) {
