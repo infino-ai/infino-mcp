@@ -173,20 +173,6 @@ export interface PlatformCallInfo {
   resultBytes?: number;
 }
 
-/** One line for the server's log per logical call: what the service billed
- * for it (its read and write tokens) and the bytes it returned, as its
- * response headers said, so a session's metered work can be added up from
- * the log. The tool results the model reads do not carry it. */
-export function callLine(info: PlatformCallInfo): string {
-  return (
-    `platform call ${info.op}: status ${info.status}, ${Math.round(info.rttMs)} ms` +
-    `${info.retries ? `, ${info.retries} retries` : ""}` +
-    `${info.readTokens !== undefined ? `, read_tokens ${info.readTokens}` : ""}` +
-    `${info.writeTokens !== undefined ? `, write_tokens ${info.writeTokens}` : ""}` +
-    `${info.resultBytes !== undefined ? `, result_bytes ${info.resultBytes}` : ""}`
-  );
-}
-
 export interface PlatformOptions {
   /** The fetch every call goes through; defaults to the global fetch, and
    * tests inject their own. Node's global fetch gives up on a response whose
@@ -1595,6 +1581,5 @@ export class PlatformDb {
   private record(info: PlatformCallInfo): void {
     this.last = info;
     this.onCall?.(info);
-    console.error(callLine(info));
   }
 }
