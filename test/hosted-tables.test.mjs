@@ -322,7 +322,13 @@ test("the API tool lines sit inside the routing list", async () => {
 test("with the agent tools on, the routing names infino_join_keys, which infino_sql sends the model to", async () => {
   const { instructions, tools } = await serve();
   assert.ok(tools.has("infino_join_keys"));
-  assert.ok(tools.get("infino_sql").description.includes("on a key infino_join_keys found"));
+  assert.ok(
+    tools
+      .get("infino_sql")
+      .description.includes("call infino_join_keys with them before querying the second"),
+  );
+  // Nothing in it sends the model away from a join: no graph over the tables to use instead.
+  assert.doesNotMatch(tools.get("infino_sql").description, /graph_walk|graph_rank|NOT A JOIN|keeps a graph/);
   assert.ok(instructions.includes("- infino_join_keys - "), "infino_join_keys is not in the routing");
   // infino_table_card and infino_validate are offered beside it, and named in the routing too.
   assert.match(instructions, /- infino_table_card - /);

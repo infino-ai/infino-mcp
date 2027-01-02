@@ -5,7 +5,7 @@
 // table has its rows checked against its question (against the column its text
 // search names, else its table's main text column), and on an
 // account with the agent tools on, a statement that joins tables without a key
-// the service found is refused with the keys. Unit-level over the join gate
+// the service found runs, and its result names the keys. Unit-level over the join gate
 // and the HTTPS client, and end to end: the built server spawned over stdio
 // against a local stand-in for the service.
 // Requires `npm run build` first (the pretest script handles that).
@@ -39,15 +39,37 @@ test("a join on the key the service found runs, aliases and either order include
   }
 });
 
-test("a join on another pair of columns is refused with the keys", async () => {
+test("a join on another pair of columns is found off the keys, with the keys", async () => {
   const verdict = await joinGate(
     "SELECT * FROM events e JOIN visitors v ON e.account = v.account",
     KNOWN,
     keys,
   );
-  assert.equal(verdict.kind, "refuse");
+  assert.equal(verdict.kind, "offKey");
   assert.deepEqual(verdict.tables, ["visitors", "events"]);
   assert.equal(verdict.keys[0].predicate, "events.visitor_id = visitors.id");
+});
+
+test("an IN subquery's column is the table its qualifier names, not the first after FROM", async () => {
+  const known = [...KNOWN, "orgs"];
+  for (const sql of [
+    "SELECT * FROM events e WHERE e.visitor_id IN (SELECT o.id FROM visitors v JOIN orgs o ON v.name = o.name)",
+    "DELETE FROM events WHERE events.visitor_id IN (SELECT o.id FROM visitors v JOIN orgs o ON v.name = o.name)",
+  ]) {
+    assert.equal((await joinGate(sql, known, keys)).kind, "offKey", sql);
+  }
+  const onKey =
+    "SELECT * FROM events e WHERE e.visitor_id IN (SELECT v.id FROM visitors v JOIN orgs o ON v.name = o.name)";
+  assert.equal((await joinGate(onKey, known, keys)).kind, "run");
+});
+
+test("a NOT IN subquery on the key is on the key", async () => {
+  for (const sql of [
+    "SELECT * FROM events WHERE visitor_id NOT IN (SELECT id FROM visitors)",
+    "DELETE FROM events WHERE visitor_id NOT IN (SELECT id FROM visitors)",
+  ]) {
+    assert.equal((await joinGate(sql, KNOWN, keys)).kind, "run", sql);
+  }
 });
 
 test("statements that join nothing run without asking for keys", async () => {
@@ -77,21 +99,21 @@ test("a key written between subqueries and CTEs, each over one table, is the tab
   ]) {
     assert.equal((await joinGate(sql, KNOWN, keys)).kind, "run", sql);
   }
-  // On another pair of columns, the subqueries are refused as the tables are.
+  // On another pair of columns, the subqueries are off the keys as the tables are.
   const off = grouped.replace("ON e.visitor_id = v.id", "ON e.events = v.n");
-  assert.equal((await joinGate(off, KNOWN, keys)).kind, "refuse");
+  assert.equal((await joinGate(off, KNOWN, keys)).kind, "offKey");
 });
 
 test("a column renamed inside a subquery or CTE is not read as the table's key", async () => {
   // Wrapping an off-key join in a subquery that renames a column does not
-  // get it past the gate: the plain form is refused, and so is this.
+  // pass for the key: the plain form is off the keys, and so is this.
   for (const sql of [
     "SELECT v.n FROM (SELECT account AS id, count(*) AS n FROM visitors GROUP BY account) v " +
       "JOIN (SELECT visitor_id FROM events) e ON e.visitor_id = v.id",
     "WITH e AS (SELECT account AS visitor_id FROM events) SELECT count(*) FROM e JOIN visitors v ON e.visitor_id = v.id",
     "WITH e AS (SELECT account AS visitor_id FROM events) SELECT count(*) FROM e x JOIN visitors v ON x.visitor_id = v.id",
   ]) {
-    assert.equal((await joinGate(sql, KNOWN, keys)).kind, "refuse", sql);
+    assert.equal((await joinGate(sql, KNOWN, keys)).kind, "offKey", sql);
   }
   // The column carried as itself, as `*`, or as `x AS x` still reads as the table's.
   for (const sql of [
@@ -112,13 +134,13 @@ test("a renamed column inside a key written as an expression is not read as the 
   ];
   const renamed =
     "SELECT count(*) FROM (SELECT account AS visitor_id FROM events) e JOIN visitors v ON lower(e.visitor_id) = v.id";
-  assert.equal((await joinGate(renamed, KNOWN, expressionKeys)).kind, "refuse");
+  assert.equal((await joinGate(renamed, KNOWN, expressionKeys)).kind, "offKey");
   // In a WHERE, and through a CTE, the same.
   for (const sql of [
     "SELECT count(*) FROM (SELECT account AS visitor_id FROM events) e, visitors v WHERE lower(e.visitor_id) = v.id",
     "WITH e AS (SELECT account AS visitor_id FROM events) SELECT count(*) FROM e JOIN visitors v ON lower(e.visitor_id) = v.id",
   ]) {
-    assert.equal((await joinGate(sql, KNOWN, expressionKeys)).kind, "refuse", sql);
+    assert.equal((await joinGate(sql, KNOWN, expressionKeys)).kind, "offKey", sql);
   }
   // The column carried as itself still reads as the table's, and a renamed
   // column only selected or sorted on changes nothing.
@@ -149,7 +171,7 @@ test("a derived name is judged column by column: a join on a carried key runs", 
   // table's own name, where it would otherwise read as the table's column.
   const shadowed =
     "SELECT count(*) FROM (SELECT account AS visitor_id FROM events) events JOIN visitors v ON lower(events.visitor_id) = v.id";
-  assert.equal((await joinGate(shadowed, KNOWN, expressionKeys)).kind, "refuse");
+  assert.equal((await joinGate(shadowed, KNOWN, expressionKeys)).kind, "offKey");
 });
 
 test("a subquery over two tables stands for neither", async () => {
@@ -158,7 +180,7 @@ test("a subquery over two tables stands for neither", async () => {
   const inner = "SELECT x.id FROM (SELECT v.id FROM visitors v JOIN events e ON e.visitor_id = v.id) x";
   assert.equal((await joinGate(inner, KNOWN, keys)).kind, "run");
   const innerOff = inner.replace("ON e.visitor_id = v.id", "ON e.account = v.account");
-  assert.equal((await joinGate(innerOff, KNOWN, keys)).kind, "refuse");
+  assert.equal((await joinGate(innerOff, KNOWN, keys)).kind, "offKey");
 });
 
 test("a subquery over another table is a join", () => {
@@ -423,15 +445,47 @@ test("the service's refusal of a statement reaches the caller in its words", asy
   assert.match(result.content[0].text, /ranks a share/);
 });
 
-test("on an account with the agent tools, a join off the key is refused with it", async () => {
+test("on an account with the agent tools, a read joined off the key runs, and names the key", async () => {
   const { client, svc } = await serve({ agent_apis: true });
   const result = await client.callTool({
     name: "infino_sql",
     arguments: { query: "SELECT * FROM events e JOIN visitors v ON e.account = v.account" },
   });
-  assert.ok(result.isError);
+  assert.ok(!result.isError, result.content[0].text);
+  assert.match(result.content[0].text, /on columns infino_join_keys did not find/);
   assert.match(result.content[0].text, /events\.visitor_id = visitors\.id/);
-  assert.ok(!svc.seen.some((r) => r.url === "/v1/query_sql/catalog"), "the refused statement never ran");
+  assert.ok(
+    svc.seen.some((r) => r.url.startsWith("/v1/query_sql/")),
+    "the statement ran",
+  );
+});
+
+test("on an account with the agent tools, an IN subquery on the key runs with no note", async () => {
+  const { client } = await serve({ agent_apis: true });
+  const result = await client.callTool({
+    name: "infino_sql",
+    arguments: { query: "SELECT * FROM events WHERE visitor_id IN (SELECT id FROM visitors)" },
+  });
+  assert.ok(!result.isError, result.content[0].text);
+  assert.doesNotMatch(result.content[0].text, /infino_join_keys did not find/);
+});
+
+test("on an account with the agent tools, a write joined off the key is sent, not refused for its join", async () => {
+  // The stand-in answers reads only, so a write's reply does not come back
+  // here; what shows is that the statement was sent and nothing refused it.
+  const { client, svc } = await serve({ agent_apis: true });
+  for (const query of [
+    "DELETE FROM events WHERE account IN (SELECT account FROM visitors)",
+    "WITH s AS (SELECT e.id FROM events e JOIN visitors v ON e.account = v.account) INSERT INTO accounts SELECT id FROM s",
+  ]) {
+    const before = svc.seen.length;
+    const result = await client.callTool({ name: "infino_sql", arguments: { query } });
+    assert.doesNotMatch(result.content[0].text, /refused/, result.content[0].text);
+    assert.ok(
+      svc.seen.slice(before).some((r) => r.body.includes(query.split(" ")[0])),
+      `the statement was sent: ${query}`,
+    );
+  }
 });
 
 test("without the agent tools, a join is not checked and the tool text does not mention it", async () => {

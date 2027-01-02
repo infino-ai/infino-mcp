@@ -726,7 +726,7 @@ test("a catalog read over another database is sent to the tools that read that d
   }
 });
 
-test("a join is held to the keys of the database it runs on, and the keys asked are kept by database", async () => {
+test("a join is checked against the keys of the database it runs on, and the keys asked are kept by database", async () => {
   const { call } = await serve(ON);
   // On the connected database the statement joins on its key and runs.
   const here = await call("infino_sql", { query: JOIN });
@@ -737,11 +737,14 @@ test("a join is held to the keys of the database it runs on, and the keys asked 
     "it ran",
   );
 
-  // On the other database the same tables join on another key: refused with it, and never run.
+  // On the other database the same tables join on another key: the read
+  // runs, and its result names that key.
   const there = await call("infino_sql", { query: JOIN, database: "archive" });
-  assert.ok(!there.ok);
+  assert.ok(there.ok, there.text);
+  assert.match(there.text, /on columns infino_join_keys did not find/);
   assert.match(there.text, /events\.person = visitors\.email/);
-  assert.deepEqual(there.routes, ["list_tables/archive", "join_keys/archive"]);
+  assert.deepEqual(there.routes.slice(0, 2), ["list_tables/archive", "join_keys/archive"]);
+  assert.ok(there.routes.includes("query_sql/archive"), "it ran");
 
   // Written on that database's key, it runs there.
   const keyed = await call("infino_sql", {
@@ -749,19 +752,15 @@ test("a join is held to the keys of the database it runs on, and the keys asked 
     database: "archive",
   });
   assert.ok(keyed.ok, keyed.text);
-  // Neither the table names nor the keys are asked for again, on either
-  // database: only the shape of the table it reads, for its check.
-  assert.deepEqual(keyed.routes, [
-    "schema/archive",
-    "table_card/archive",
-    "hydrate/archive",
-    "query_sql/archive",
-  ]);
+  // Neither the table names, the keys nor the table's shape (read when the
+  // read off the key ran) are asked for again: only the statement runs.
+  assert.deepEqual(keyed.routes, ["query_sql/archive"]);
   const again = await call("infino_sql", { query: JOIN });
   assert.ok(!again.routes.some((r) => r.startsWith("join_keys")));
-  const refused = await call("infino_sql", { query: JOIN, database: "archive" });
-  assert.ok(!refused.ok);
-  assert.deepEqual(refused.routes, []);
+  const offKey = await call("infino_sql", { query: JOIN, database: "archive" });
+  assert.ok(offKey.ok, offKey.text);
+  assert.match(offKey.text, /events\.person = visitors\.email/);
+  assert.ok(!offKey.routes.some((r) => r.startsWith("join_keys")));
 });
 
 test("hybrid search with a question and a database is run by the service on that database", async () => {
