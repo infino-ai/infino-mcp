@@ -4,7 +4,7 @@
 // The parts of the join check a statement is read with: which tables it
 // names, the aliases it gives them, whether a key's predicate is
 // written in it either way round, and what the check asks for and says when
-// it refuses. Unit-level over the built module.
+// a statement is joined off the keys. Unit-level over the built module.
 // Requires `npm run build` first (the pretest script handles that).
 
 import { test } from "node:test";
@@ -12,7 +12,6 @@ import assert from "node:assert/strict";
 import {
   aliasesOf,
   joinGate,
-  joinRefusal,
   offKeyNote,
   joinsTables,
   predicateHolds,
@@ -154,10 +153,10 @@ test("an IN subquery on a key found is a join on it, and runs", async () => {
     TABLES,
     keys([BY_ID]).fetch,
   );
-  assert.equal(off.kind, "refuse");
+  assert.equal(off.kind, "offKey");
 });
 
-test("a read off the keys is told the keys, with what to do when it returned nothing", () => {
+test("a statement off the keys is told the keys, with what to do when it returned or changed nothing", () => {
   const verdict = { tables: ["issues", "chunks_logs"], keys: [BY_ID] };
   const some = offKeyNote(verdict, 3);
   assert.ok(
@@ -168,22 +167,20 @@ test("a read off the keys is told the keys, with what to do when it returned not
   const none = offKeyNote(verdict, 0);
   assert.ok(none.includes("returning no rows"), none);
   assert.ok(none.endsWith("Rewrite the join on one of these."), none);
+  const write = offKeyNote(verdict, null);
+  assert.ok(!write.includes("returning no rows"), write);
+  assert.ok(write.endsWith("If it changed the wrong rows, rewrite the join on one of these."), write);
 });
 
-test("a refusal carries the keys between the statement's tables only, and says what to do", async () => {
+test("a statement off the keys carries the keys between its tables only", async () => {
   const k = keys([BY_ID, BY_PREFIX]);
   const v = await joinGate(
     "SELECT 1 FROM issues i JOIN chunks_logs l ON i.project = l.path",
     TABLES,
     k.fetch,
   );
-  assert.equal(v.kind, "refuse");
+  assert.equal(v.kind, "offKey");
   assert.deepEqual(v.keys, [BY_ID]);
-  const text = joinRefusal("infino_sql", v);
-  assert.match(text, /^infino_sql refused: /);
-  assert.ok(text.includes("spans issues, chunks_logs without a key"), text);
-  assert.ok(text.includes("  chunks_logs.issue_id = issues.issue_id"), text);
-  assert.ok(text.includes("Rewrite the statement with one of these"), text);
 });
 
 test("two tables with no key between them run, and the keys were asked for", async () => {

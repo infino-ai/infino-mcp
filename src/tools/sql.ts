@@ -15,7 +15,6 @@ import { embed } from "../embedding.js";
 import { guardSql } from "../guards.js";
 import {
   joinGate,
-  joinRefusal,
   offKeyNote,
   tablesNamed,
   withoutComments,
@@ -667,7 +666,7 @@ export function registerSqlTool(
     }
     const verdict = await joinGate(asked.code, names, (tables) => keysAmong(tables, other));
     // A read joined off the keys runs, and its rows say which keys hold.
-    if (verdict.kind === "refuse") asked = { ...asked, offKey: verdict };
+    if (verdict.kind === "offKey") asked = { ...asked, offKey: verdict };
     // What the rows are checked against: the main full-text column of the
     // table the call named, else the column the statement's own text search
     // names. A named table that cannot be described, or has no full-text
@@ -760,7 +759,7 @@ export function registerSqlTool(
           ? " When a question needs more than one table, call infino_join_keys with them before querying the " +
             "second, and join them in one statement on a key it found, with a JOIN or an IN subquery, rather " +
             "than one query per table; a read joined on other " +
-            "columns runs, and its result names the keys found. A write joined off the keys is refused with them." +
+            "columns runs, a read or a write, and its result names the keys found." +
             " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
             "`over_pool` then says when rows past the grader's pool were left out. " +
@@ -949,12 +948,9 @@ export function registerSqlTool(
           if (other !== undefined) return await readOnDatabase(other, extras, sent, question, about);
           if (agentApi && agentTools) {
             const verdict = await joinGate(code, knownTables(), keysAmong);
-            // A read joined off the keys runs, and its rows say which keys
-            // hold; a write is still refused, its rows being no answer.
-            if (verdict.kind === "refuse") {
-              if (!reads) return fail(joinRefusal("sql", verdict));
-              extras.offKey = verdict;
-            }
+            // A statement joined off the keys runs, a read or a write, and its
+            // result names the keys found.
+            if (verdict.kind === "offKey") extras.offKey = verdict;
           }
           // Every read over a table is checked on an account with the agent
           // tools; elsewhere only a statement's own text search is.
@@ -984,7 +980,12 @@ export function registerSqlTool(
               }
               return ok(
                 pageRows(
-                  { rows: checked.rows, validation: checked.validation ?? {}, took_ms: tookMs },
+                  {
+                    rows: checked.rows,
+                    validation: checked.validation ?? {},
+                    took_ms: tookMs,
+                    ...(extras.offKey ? { join_keys: offKeyNote(extras.offKey, null) } : {}),
+                  },
                   RESULT_CHAR_BUDGET / (share ?? 1),
                   { code, ...(share === undefined ? {} : { inBatch: query }) },
                 ),
@@ -1019,10 +1020,18 @@ export function registerSqlTool(
             );
           }
           return ok(
-            pageRows({ rows: rows as unknown[], took_ms: tookMs }, RESULT_CHAR_BUDGET / (share ?? 1), {
-              code,
-              ...(share === undefined ? {} : { inBatch: query }),
-            }),
+            pageRows(
+              {
+                rows: rows as unknown[],
+                took_ms: tookMs,
+                ...(extras.offKey ? { join_keys: offKeyNote(extras.offKey, null) } : {}),
+              },
+              RESULT_CHAR_BUDGET / (share ?? 1),
+              {
+                code,
+                ...(share === undefined ? {} : { inBatch: query }),
+              },
+            ),
           );
         } catch (err) {
           return fail(`sql failed: ${errText(err)}`);

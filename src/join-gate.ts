@@ -5,12 +5,12 @@
 // Infino Cloud account with the agent tools on: the service's `join_keys`
 // says which columns the tables join on, found on their values. A statement
 // joined on one of them - in its ON or WHERE, or as `col IN (SELECT col2 FROM
-// other ...)` - runs. A read joined on other columns runs too, and its result
-// names the keys found (`offKeyNote`), so a pairing on columns whose names
-// merely read well is one rewrite away; a write joined that way is refused
-// with the keys.
+// other ...)` - runs. A statement joined on other columns runs too, a read or
+// a write, and its result names the keys found (`offKeyNote`), so a pairing on
+// columns whose names merely read well is one rewrite away.
 //
-// A read is not refused for its join: refusals taught the model that
+// Nothing is refused for its join: the check tells the model which keys the
+// data supports and leaves the join to it. Refusals taught the model that
 // statements across tables are refused, and it stopped writing them, reading
 // each table apart and carrying values between them by hand. A join the
 // service's keys miss is still a join the data may hold.
@@ -23,10 +23,11 @@ export interface Join {
   predicate: string;
 }
 
-/** What the gate decided: the statement runs as written, or is refused with
- * the keys the service found and the tables the statement spans. */
+/** What the gate found: the statement runs as written either way; joined
+ * off the keys, it carries the keys the service found and the tables the
+ * statement spans, for its result to name. */
 export type JoinGateVerdict =
-  { kind: "run"; tables: string[]; keysAsked: boolean } | { kind: "refuse"; tables: string[]; keys: Join[] };
+  { kind: "run"; tables: string[]; keysAsked: boolean } | { kind: "offKey"; tables: string[]; keys: Join[] };
 
 /** Words that follow a table name in a statement and are not its alias. */
 const NOT_AN_ALIAS = new Set([
@@ -339,11 +340,13 @@ function plainSide(side: string): { table: string; column: string } | null {
 }
 
 /** Whether the statement holds `predicate` as a semi-join: one side's column
- * `IN (SELECT <the other side's column> FROM <its table> ...)`, either way
- * round. The subquery's rows are the other table's values of the key, so the
- * statement pairs the tables on it as a JOIN on it would. The outer column is
- * named through an alias, as its table's name, or bare when the statement's
- * other table is the only one left for it. */
+ * `IN (SELECT <the other side's column> FROM <its table> ...)`, or `NOT IN`,
+ * either way round. The subquery's rows are the other table's values of the
+ * key, so the statement pairs the tables on it as a JOIN on it would. The
+ * outer column is named through an alias, as its table's name, or bare when
+ * the statement's other table is the only one left for it. The subquery's
+ * column belongs to the table its qualifier names, else to the first table
+ * after its FROM. */
 export function semiJoinHolds(
   query: string,
   predicate: string,
@@ -362,9 +365,9 @@ export function semiJoinHolds(
     return lower.includes(n) ? n : null;
   };
   const semi =
-    /(?:"?([A-Za-z_]\w*)"?\s*\.\s*)?"?([A-Za-z_]\w*)"?\s+in\s*\(\s*select\s+(?:distinct\s+)?(?:"?([A-Za-z_]\w*)"?\s*\.\s*)?"?([A-Za-z_]\w*)"?\s+from\s+"?([A-Za-z_]\w*)"?/gi;
+    /(?:"?([A-Za-z_]\w*)"?\s*\.\s*)?"?([A-Za-z_]\w*)"?\s+(?:not\s+)?in\s*\(\s*select\s+(?:distinct\s+)?(?:"?([A-Za-z_]\w*)"?\s*\.\s*)?"?([A-Za-z_]\w*)"?\s+from\s+"?([A-Za-z_]\w*)"?/gi;
   for (const m of query.matchAll(semi)) {
-    const inner = tableOf(m[5]);
+    const inner = m[3] ? tableOf(m[3]) : tableOf(m[5]);
     if (!inner) continue;
     const innerColumn = m[4].toLowerCase();
     const outerColumn = m[2].toLowerCase();
@@ -515,31 +518,22 @@ export async function joinGate(
     return { kind: "run", tables, keysAsked: true };
   if (joins.some((j) => semiJoinHolds(query, j.predicate, tables, aliases)))
     return { kind: "run", tables, keysAsked: true };
-  return { kind: "refuse", tables, keys: joins };
+  return { kind: "offKey", tables, keys: joins };
 }
 
-/** What a read joined on other columns than the keys found comes back with:
- * it ran as written, and the keys found on the tables' values are named, so
- * a wrong pairing is one rewrite away. A read is never refused for its join:
- * a refusal taught the model that statements across tables are refused, and
- * it stopped writing them. */
-export function offKeyNote(verdict: { tables: string[]; keys: Join[] }, rows: number): string {
+/** What a statement joined on other columns than the keys found comes back
+ * with: it ran as written, and the keys found on the tables' values are
+ * named, so a wrong pairing is one rewrite away. `rows` is the count a read
+ * returned; `null` for a write, whose rows are the ones it changed. */
+export function offKeyNote(verdict: { tables: string[]; keys: Join[] }, rows: number | null): string {
   const list = verdict.keys.map((j) => j.predicate).join("; ");
   return (
     `The statement joins ${verdict.tables.join(", ")} on columns infino_join_keys did not find, and ran as ` +
     `written${rows === 0 ? ", returning no rows" : ""}. The keys found on their values: ${list}.` +
-    (rows === 0
-      ? " Rewrite the join on one of these."
-      : " If the rows look wrong, rewrite the join on one of these.")
-  );
-}
-
-/** The refusal's text: what was spanned, what joins it, what to do. */
-export function joinRefusal(tool: string, verdict: { tables: string[]; keys: Join[] }): string {
-  const list = verdict.keys.map((j) => `  ${j.predicate}`).join("\n");
-  return (
-    `${tool} refused: the statement spans ${verdict.tables.join(", ")} without a key Infino Cloud found on their ` +
-    `values. infino_join_keys says they join on:\n${list}\nRewrite the statement with one of these as its ON (or ` +
-    "WHERE) condition and run it again; a subquery or a condition on other columns is not a join the data supports."
+    (rows === null
+      ? " If it changed the wrong rows, rewrite the join on one of these."
+      : rows === 0
+        ? " Rewrite the join on one of these."
+        : " If the rows look wrong, rewrite the join on one of these.")
   );
 }
