@@ -48,18 +48,33 @@ function fewOtherTables(result: Record<string, unknown>): Record<string, unknown
   return { ...result, cards: { ...cards, other_tables } };
 }
 
+/** The cards with no joins. A join's keys come from infino_join_keys, which
+ * finds them on the tables' values when it is asked; joins laid out in the
+ * cards spend the result budget the columns need, and read as keys already
+ * found, so the model never asks. */
+export function withoutJoins(result: Record<string, unknown>): Record<string, unknown> {
+  const cards = result.cards as { tables?: unknown } | undefined;
+  if (!cards || typeof cards !== "object" || !Array.isArray(cards.tables)) return result;
+  const tables = (cards.tables as unknown[]).map((t) => {
+    if (!t || typeof t !== "object" || !("joins" in t)) return t;
+    const rest = { ...(t as Record<string, unknown>) };
+    delete rest.joins;
+    return rest;
+  });
+  return { ...result, cards: { ...cards, tables } };
+}
+
 /** The cards of a question held to the result budget (RESULT_CHAR_BUDGET),
  * so the client hands them to the model instead of keeping them in a file.
  * The service ranks the tables for the question, most relevant first: they
  * are kept whole in that order while they fit, and the first that does not
- * fit keeps the columns that do, leaving its joins out when they leave no
- * room for a column. Every table left out, and every column (and the joins)
- * of the one cut, is named in `left_out` with the call that returns it, so
+ * fit keeps the columns that do. Every table left out, and every column of
+ * the one cut, is named in `left_out` with the call that returns it, so
  * the whole card is a call away. Cards that are not the service's list of
  * tables come as they are. The tables the ranking did not pick are cut to a
  * few first (fewOtherTables), whatever the size. */
 export function fitCards(sent: Record<string, unknown>): Record<string, unknown> {
-  const result = fewOtherTables(sent);
+  const result = fewOtherTables(withoutJoins(sent));
   if (sentSize(result) <= RESULT_CHAR_BUDGET) return result;
   const cards = result.cards as { tables?: unknown } | undefined;
   if (!cards || typeof cards !== "object" || !Array.isArray(cards.tables)) return result;
@@ -73,8 +88,6 @@ export function fitCards(sent: Record<string, unknown>): Record<string, unknown>
     table: string;
     columns?: string[];
     call: string;
-    joins?: string[];
-    joins_call?: string;
   }[] = tables.map((t) => ({
     table: nameOf(t),
     call: call(nameOf(t)),
@@ -82,7 +95,6 @@ export function fitCards(sent: Record<string, unknown>): Record<string, unknown>
   const shaped = () => ({ ...result, cards: { ...cards, tables: kept }, left_out: leftOut });
   const fits = () => sentSize(shaped()) <= RESULT_CHAR_BUDGET;
   for (const table of tables) {
-    const name = nameOf(table);
     const entry = leftOut.shift()!;
     kept.push(table);
     if (fits()) continue;
@@ -93,50 +105,21 @@ export function fitCards(sent: Record<string, unknown>): Record<string, unknown>
     const columns = schema.map((c) => String(c.name ?? ""));
     leftOut.unshift({ ...entry, columns });
     kept.push(part);
-    // A wide table's joins can outweigh its columns: when they leave no room
-    // for one, they are left out and named with the call that returns them.
-    const joined = Array.isArray(table.joins) && table.joins.length > 0;
-    const leaveJoinsOut = () => {
-      delete part.joins;
-      const others = [
-        ...new Set(
-          (table.joins as Record<string, unknown>[])
-            .flatMap((j) => [j.from_table, j.to_table])
-            .filter((t): t is string => typeof t === "string" && t !== name),
-        ),
-      ];
-      leftOut[0] = {
-        ...leftOut[0]!,
-        joins: others,
-        joins_call: `infino_join_keys with tables ["${name}", "<a table in joins>"]: the keys the two join on`,
-      };
-    };
     // The columns that fit, in the card's order, up to the first that does not.
-    const keepColumns = () => {
-      for (const column of schema) {
-        (part.schema as unknown[]).push(column);
-        columns.shift();
-        if (!fits()) {
-          (part.schema as unknown[]).pop();
-          columns.unshift(String(column.name ?? ""));
-          break;
-        }
+    for (const column of schema) {
+      (part.schema as unknown[]).push(column);
+      columns.shift();
+      if (!fits()) {
+        (part.schema as unknown[]).pop();
+        columns.unshift(String(column.name ?? ""));
+        break;
       }
-    };
-    if (!fits() && joined) leaveJoinsOut();
-    keepColumns();
-    // Joins that fit alone can still leave no room for the first column.
-    if ((part.schema as unknown[]).length === 0 && joined && "joins" in part) {
-      leaveJoinsOut();
-      keepColumns();
     }
     if ((part.schema as unknown[]).length === 0) {
       kept.pop();
       leftOut[0] = entry;
     } else if (columns.length === 0) {
-      // Every column kept: what is left to name is the joins, if they were left out.
-      if (leftOut[0]!.joins === undefined) leftOut.shift();
-      else delete leftOut[0]!.columns;
+      leftOut.shift();
     }
     break;
   }
@@ -357,13 +340,14 @@ export function registerAgentTools(
         "The keys the named tables join on, found by Infino Cloud on the tables' values, never by matching " +
         "column names: which columns hold each other's values, and through which expression where they meet " +
         "only through one. Each join comes back with its two sides, the share of the referencing side's values " +
-        "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it before " +
-        "writing a statement across tables. When a table has no card yet there are no keys (`card: false`): " +
-        "write the join from infino_describe_columns, and infino_sql runs it as written. A call may ask a " +
-        "language model, and so spend model tokens on the account." +
+        "found on the other, and `predicate`, the ON clause ready to paste into infino_sql. Call it as soon as " +
+        "a question needs more than one table, before querying the second, even when you mean to ask each table " +
+        "on its own, and join them on its predicate in one statement rather than carrying values from one " +
+        "table's rows into a query of the other. When a table has no card yet there are no keys (`card: false`): " +
+        "write the join from infino_describe_columns, and infino_sql runs it as written." +
         databaseNote,
       inputSchema: {
-        tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the statement will span."),
+        tables: z.array(z.string().min(1)).min(2).max(8).describe("The tables the question needs."),
         ...(account ? { database: databaseArg() } : {}),
       },
     },

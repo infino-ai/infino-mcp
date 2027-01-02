@@ -16,6 +16,7 @@ import { guardSql } from "../guards.js";
 import {
   joinGate,
   joinRefusal,
+  offKeyNote,
   tablesNamed,
   withoutComments,
   withoutGraphCalls,
@@ -546,6 +547,8 @@ export function registerSqlTool(
       share?: number;
       // Whether each row's link is looked up where the statement left it out.
       links?: boolean;
+      // A join on other columns than the keys found: said beside the rows.
+      offKey?: { tables: string[]; keys: Join[] };
     },
     rows: RowRecord[],
     tookMs: number,
@@ -600,6 +603,7 @@ export function registerSqlTool(
           ...(connected ? { connected } : graph ? { graph } : {}),
           ...(validation ? { validation } : {}),
           ...(linked.links ? { links: linked.links } : {}),
+          ...(asked.offKey ? { join_keys: offKeyNote(asked.offKey, rows.length) } : {}),
           took_ms: tookMs,
         },
         RESULT_CHAR_BUDGET / (asked.share ?? 1),
@@ -662,7 +666,8 @@ export function registerSqlTool(
       }
     }
     const verdict = await joinGate(asked.code, names, (tables) => keysAmong(tables, other));
-    if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
+    // A read joined off the keys runs, and its rows say which keys hold.
+    if (verdict.kind === "refuse") asked = { ...asked, offKey: verdict };
     // What the rows are checked against: the main full-text column of the
     // table the call named, else the column the statement's own text search
     // names. A named table that cannot be described, or has no full-text
@@ -752,8 +757,10 @@ export function registerSqlTool(
             "than the table."
           : "") +
         (agentTools
-          ? " A statement that joins tables must join them on a key infino_join_keys found; one that does not is " +
-            "refused with the keys." +
+          ? " When a question needs more than one table, call infino_join_keys with them before querying the " +
+            "second, and join them in one statement on a key it found, with a JOIN or an IN subquery, rather " +
+            "than one query per table; a read joined on other " +
+            "columns runs, and its result names the keys found. A write joined off the keys is refused with them." +
             " With `question`, a read's rows are also ordered for it by the service's " +
             "grader, unless the statement groups them or orders them by anything but a search's score; " +
             "`over_pool` then says when rows past the grader's pool were left out. " +
@@ -931,7 +938,7 @@ export function registerSqlTool(
           const code = withoutComments(sql);
           // What an account with the agent tools on adds applies to reads alone.
           const reads = agentApi !== null && agentTools && READ_STATEMENT.test(code);
-          const extras = {
+          const extras: Parameters<typeof readResult>[0] = {
             statement: query,
             code,
             embeds: texts,
@@ -942,7 +949,12 @@ export function registerSqlTool(
           if (other !== undefined) return await readOnDatabase(other, extras, sent, question, about);
           if (agentApi && agentTools) {
             const verdict = await joinGate(code, knownTables(), keysAmong);
-            if (verdict.kind === "refuse") return fail(joinRefusal("sql", verdict));
+            // A read joined off the keys runs, and its rows say which keys
+            // hold; a write is still refused, its rows being no answer.
+            if (verdict.kind === "refuse") {
+              if (!reads) return fail(joinRefusal("sql", verdict));
+              extras.offKey = verdict;
+            }
           }
           // Every read over a table is checked on an account with the agent
           // tools; elsewhere only a statement's own text search is.

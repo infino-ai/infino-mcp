@@ -13,6 +13,7 @@ import {
   aliasesOf,
   joinGate,
   joinRefusal,
+  offKeyNote,
   joinsTables,
   predicateHolds,
   tablesNamed,
@@ -131,10 +132,48 @@ test("the keys of the tables named are asked for, and a statement on one of them
   assert.deepEqual(k.asked, [["issues", "chunks_logs"]]);
 });
 
+test("an IN subquery on a key found is a join on it, and runs", async () => {
+  for (const sql of [
+    "SELECT i.issue_id FROM issues i WHERE i.issue_id IN (SELECT issue_id FROM chunks_logs WHERE resolved = 'false')",
+    "SELECT issue_id FROM issues WHERE issue_id IN (SELECT DISTINCT l.issue_id FROM chunks_logs l)",
+    "SELECT count(*) FROM chunks_logs WHERE issue_id IN (SELECT issue_id FROM issues WHERE project = 'x')",
+  ]) {
+    assert.deepEqual(
+      await joinGate(sql, TABLES, keys([BY_ID, BY_PREFIX]).fetch),
+      {
+        kind: "run",
+        tables: ["issues", "chunks_logs"],
+        keysAsked: true,
+      },
+      sql,
+    );
+  }
+  // On another column it is not the key.
+  const off = await joinGate(
+    "SELECT 1 FROM issues WHERE project IN (SELECT path FROM chunks_logs)",
+    TABLES,
+    keys([BY_ID]).fetch,
+  );
+  assert.equal(off.kind, "refuse");
+});
+
+test("a read off the keys is told the keys, with what to do when it returned nothing", () => {
+  const verdict = { tables: ["issues", "chunks_logs"], keys: [BY_ID] };
+  const some = offKeyNote(verdict, 3);
+  assert.ok(
+    some.includes("joins issues, chunks_logs on columns infino_join_keys did not find, and ran as written."),
+    some,
+  );
+  assert.ok(some.includes("chunks_logs.issue_id = issues.issue_id"), some);
+  const none = offKeyNote(verdict, 0);
+  assert.ok(none.includes("returning no rows"), none);
+  assert.ok(none.endsWith("Rewrite the join on one of these."), none);
+});
+
 test("a refusal carries the keys between the statement's tables only, and says what to do", async () => {
   const k = keys([BY_ID, BY_PREFIX]);
   const v = await joinGate(
-    "SELECT i.issue_id FROM issues i WHERE i.issue_id IN (SELECT issue_id FROM chunks_logs WHERE resolved = 'false')",
+    "SELECT 1 FROM issues i JOIN chunks_logs l ON i.project = l.path",
     TABLES,
     k.fetch,
   );

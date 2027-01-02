@@ -142,24 +142,7 @@ export const CALL_BY_LISTED_NAME =
 
 /** SuperGrep's JOIN_KEYS_RULE, its tools' names mapped. */
 export const JOIN_KEYS_RULE =
-  "YOU MUST CALL infino_join_keys BEFORE ANY infino_sql CALL IF THE QUERY INVOLVES MORE THAN ONE TABLE.";
-
-/** SuperGrep's GRAPH_WALK_SENTENCE, its tools' names mapped. */
-export const GRAPH_WALK_SENTENCE =
-  " The platform also keeps a graph over these tables: each row is linked to the rows it shares a " +
-  "key value with and, where a text column was read, to the names its text mentions (a test, a " +
-  "module, an error type), so rows that mention the same thing are linked through it. USE " +
-  "graph_walk, NOT A JOIN, WHEN THE QUESTION STARTS FROM PARTICULAR ROWS AND ASKS WHAT IS " +
-  "CONNECTED TO THEM across more than one table or more than one link: the log of an issue and " +
-  "the code that log names, the issues that mention the same failing test or module as these, " +
-  "the code behind these failures. First get the seeds - SELECT _id, ... FROM <table> WHERE ... - " +
-  "then SELECT * FROM graph_walk('<table to return>', '<table of the seeds>', [<_id>, ...], hops, " +
-  "k): the rows of that table within `hops` links of the seeds, with their columns and a score, " +
-  "the hop count; two hops is one shared key or one shared mention, four is two. USE graph_rank " +
-  "WITH THE SAME ARGUMENTS WHEN THE QUESTION ASKS WHICH ROWS MATTER MOST FOR THOSE SEEDS - the " +
-  "files or tests behind the most of these issues: the same rows ordered by how strongly the " +
-  "seeds point at them. Neither needs a infino_join_keys call, and WHERE, GROUP BY and a JOIN compose " +
-  "with both like with a search.";
+  "YOU MUST CALL infino_join_keys BEFORE ANY infino_sql CALL IF THE QUESTION NEEDS MORE THAN ONE TABLE.";
 
 // What SuperGrep fills in from one table's shape, named instead. In a SQL
 // argument the name stands where the table's own would, quoted as it would be.
@@ -281,7 +264,8 @@ export const TABLE_CARD_LINE =
   "their index roles, per-column statistics and sample rows, as the platform measured them.\n";
 export const JOIN_KEYS_LINE =
   "- infino_join_keys - the keys two or more tables join on, found on their values: name the tables, get each join's " +
-  "ON clause ready to paste. Call it before writing a statement across tables; never guess a key from a column name.\n";
+  "ON clause ready to paste. Call it as soon as a question needs more than one table, and join them in one " +
+  "statement on its predicate rather than one query per table; never guess a key from a column name.\n";
 export const VALIDATE_LINE =
   "- infino_validate - did this result answer this question? The same check the platform's own retrieval loop " +
   "gates itself on: pass the question, the statement that ran and the rows it returned; a refusal names " +
@@ -378,8 +362,7 @@ export function sqlRulesText(o: SqlRulesOptions): string {
         "and the search functions take any of them as their first argument and their rows join like a table's: " +
         `write the JOIN - FROM hybrid_search('<other table>', '<text column>', '<terms>', 'embedding', {{q}}, 50) AS other ` +
         `JOIN ${table} ON <the predicate infino_join_keys returned> WHERE ... - and not one query per table. ` +
-        "The keys are not written here: call infino_join_keys with the tables first and paste its predicate into ON." +
-        GRAPH_WALK_SENTENCE
+        "The keys are not written here: call infino_join_keys with the tables first and paste its predicate into ON."
       : "")
   );
 }

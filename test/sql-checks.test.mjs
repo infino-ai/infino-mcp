@@ -423,15 +423,29 @@ test("the service's refusal of a statement reaches the caller in its words", asy
   assert.match(result.content[0].text, /ranks a share/);
 });
 
-test("on an account with the agent tools, a join off the key is refused with it", async () => {
+test("on an account with the agent tools, a read joined off the key runs, and names the key", async () => {
   const { client, svc } = await serve({ agent_apis: true });
   const result = await client.callTool({
     name: "infino_sql",
     arguments: { query: "SELECT * FROM events e JOIN visitors v ON e.account = v.account" },
   });
-  assert.ok(result.isError);
+  assert.ok(!result.isError, result.content[0].text);
+  assert.match(result.content[0].text, /on columns infino_join_keys did not find/);
   assert.match(result.content[0].text, /events\.visitor_id = visitors\.id/);
-  assert.ok(!svc.seen.some((r) => r.url === "/v1/query_sql/catalog"), "the refused statement never ran");
+  assert.ok(
+    svc.seen.some((r) => r.url.startsWith("/v1/query_sql/")),
+    "the statement ran",
+  );
+});
+
+test("on an account with the agent tools, an IN subquery on the key runs with no note", async () => {
+  const { client } = await serve({ agent_apis: true });
+  const result = await client.callTool({
+    name: "infino_sql",
+    arguments: { query: "SELECT * FROM events WHERE visitor_id IN (SELECT id FROM visitors)" },
+  });
+  assert.ok(!result.isError, result.content[0].text);
+  assert.doesNotMatch(result.content[0].text, /infino_join_keys did not find/);
 });
 
 test("without the agent tools, a join is not checked and the tool text does not mention it", async () => {

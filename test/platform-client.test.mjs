@@ -10,7 +10,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PlatformDb, PlatformError, retryAfterMs, serverMessage } from "../dist/platform/client.js";
+import { PlatformDb, PlatformError, callLine, retryAfterMs, serverMessage } from "../dist/platform/client.js";
 import { jsonify } from "../dist/platform/json.js";
 
 // --- the stand-in fetch -------------------------------------------------------
@@ -541,6 +541,30 @@ test("a non-JSON success body is an error naming the op", async () => {
 });
 
 // --- telemetry ----------------------------------------------------------------
+
+test("each call's billed tokens and returned bytes go to the log, one line a call", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(String(line));
+  try {
+    const { db } = client([
+      json([], { "x-infino-read-tokens": "0.050", "x-infino-result-bytes": "2" }),
+      json([]),
+    ]);
+    await db.querySql("SELECT 1");
+    await db.querySql("SELECT 1");
+  } finally {
+    console.error = original;
+  }
+  const calls = lines.filter((line) => line.startsWith("platform call "));
+  assert.equal(calls.length, 2);
+  assert.match(calls[0], /^platform call query_sql: status 200, \d+ ms, read_tokens 0\.05, result_bytes 2$/);
+  assert.match(calls[1], /^platform call query_sql: status 200, \d+ ms$/);
+  assert.equal(
+    callLine({ op: "ask", status: 200, rttMs: 12.4, retries: 1, readTokens: 3, writeTokens: 0 }),
+    "platform call ask: status 200, 12 ms, 1 retries, read_tokens 3, write_tokens 0",
+  );
+});
 
 test("the token and result-bytes headers are recorded when present and left off when absent", async () => {
   const { db } = client([

@@ -461,13 +461,12 @@ test("describe_columns with a question ranks the columns for it, and needs no pa
   assert.equal(schema.properties.question.type, "string");
 });
 
-test("join_keys says a call may spend model tokens", async () => {
+test("join_keys' text tells the model to call it once a question needs two tables, and warns of no cost", async () => {
   const { client } = await serve({ agent_apis: true });
   const { tools } = await client.listTools();
-  assert.match(
-    tools.find((t) => t.name === "infino_join_keys").description,
-    /A call may ask a language model, and so spend model tokens on the account\./,
-  );
+  const text = tools.find((t) => t.name === "infino_join_keys").description;
+  assert.match(text, /Call it as soon as a question needs more than one table, before querying the second/);
+  assert.doesNotMatch(text, /model tokens/);
 });
 
 test("describe_columns passes on the dataset rules the card carries for the table, and only text", async () => {
